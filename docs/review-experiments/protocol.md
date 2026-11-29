@@ -118,6 +118,22 @@ The stop rule was fixed before the pilot run and compares `f1` against `f0` at e
 
 Tuning the entries or the triage prompt after seeing pilot results and re-running on the same fixtures is not allowed. A change means a new version, and conclusions come from the validation split.
 
+### F1 results so far
+
+All runs are Anthropic only, adjudicated by Anthropic judges with no OpenAI check, so most verdicts are single-family. Every run is directional. The test split is still closed.
+
+| Run | PRs | `a` | `f0` | `f1` |
+|---|---|---|---|---|
+| Pilot, per-round: precision / recall | 14 | 0.485 / 0.225 | 0.604 / 0.046 | 0.676 / 0.180 |
+| Validation, per-round: precision / recall | 17 | 0.512 / 0.083 | 0.574 / 0.035 | 0.695 / 0.114 |
+| Chained, rounds to converge | 31 | 2.35 | n/a | 1.90 |
+
+- Both per-round runs pass the stop rule: `f1` recall is at least 3 points above `f0` and its precision is higher. Full runbooks beat the digest, so runbook injection stays.
+- `f1` against `a` on validation is precision +0.128 [-0.015, 0.262] and recall +3.1 points at the same median cost. The interval includes zero.
+- Chained, `f1` converges 0.45 rounds sooner than `a` (paired interval [-0.84, -0.13]) at similar recall (0.207 against 0.226). Convergence is the first round with no posted findings, so a quieter strategy converges sooner. Read it together with recall.
+- Chained recycling reads 0.000 for both strategies. Do not take that as "neither recycles". The chained runner gives each round a ledger built from the strategy's own earlier posted findings, and the recorded production runs also show almost no recycling (the snapshot counts 3 of 34 on one fixture and 0 elsewhere), so this harness does not reproduce the repeats seen in long review threads. Fixtures hold 1 to 5 recorded rounds, so reviews that run for 10 or more rounds are not covered. Testing repeats of dismissed or fixed findings needs a harness that replays the real bot's event aggregation and diff trimming (bead ai-review-bot-9nv).
+- `f0` is a noisy comparator. Its pilot recall moved from 0.263 to 0.046 on identical code and the same PRs.
+
 ## Metrics
 
 Computed per PR, then aggregated by macro mean over PRs:
