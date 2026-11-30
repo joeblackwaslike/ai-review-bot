@@ -5,6 +5,7 @@ import {
 	classifyRepeats,
 } from "../src/baseline/classify.js";
 import { parseReviewMarkers } from "../src/baseline/markers.js";
+import { formatSpend } from "../src/baseline/spend.js";
 
 const BOT_PREFIXES = [
 	"anthropicreviewbot[bot]",
@@ -91,9 +92,6 @@ const mergedPulls = (): ClosedPull[] => {
 	return merged.slice(0, limit);
 };
 
-const sum = (values: (number | undefined)[]): number =>
-	values.reduce<number>((total, v) => total + (v ?? 0), 0);
-
 for (const pull of mergedPulls()) {
 	const raw = gh<ReviewComment>(
 		`repos/${repo}/pulls/${pull.number}/comments`,
@@ -114,10 +112,7 @@ for (const pull of mergedPulls()) {
 	);
 	const spend = [...botReviews].map(([bot, reviews]) => {
 		const markers = reviews.map((r) => parseReviewMarkers(r.body ?? ""));
-		const cost = sum(markers.map((m) => m.cost)).toFixed(2);
-		const agents = sum(markers.map((m) => m.agents));
-		const tokens = sum(markers.map((m) => m.tokens));
-		return `${bot}[cost=$${cost} agents=${agents} tokens=${tokens}]`;
+		return `${bot}[${formatSpend(markers)}]`;
 	});
 	const comments: BaselineComment[] = [];
 	for (const c of raw) {
