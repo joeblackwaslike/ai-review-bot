@@ -139,11 +139,11 @@ async function takeOver(path: string, owner: string): Promise<Takeover> {
 		return "held";
 	}
 	try {
-		await guardFile.writeFile(owner);
-	} finally {
-		await guardFile.close();
-	}
-	try {
+		try {
+			await guardFile.writeFile(owner);
+		} finally {
+			await guardFile.close();
+		}
 		const current = await readOwner(path);
 		if (current === null) return "gone";
 		if (ownerIsLive(current)) return "held";
