@@ -13,6 +13,7 @@ export interface RepoOverrides {
 	repoDisabledSkills: ReadonlySet<string>;
 	extraSensitivePatterns: string[];
 	minSeverity: MinSeverity;
+	repoMinSeverity?: MinSeverity;
 	ignoredKeys: string[];
 	customPrompt?: string;
 	command?: string;
@@ -70,12 +71,13 @@ export function mergeRepoConfig(args: {
 	if (disabledSkills.size >= SKILL_NAMES.size) reviewerDisabled = true;
 
 	const repoFloor = repo?.review?.minSeverity;
-	const minSeverity =
+	const repoMinSeverity =
 		repoFloor &&
 		SEVERITY_ORDER.indexOf(repoFloor) >
 			SEVERITY_ORDER.indexOf(deployment.review.minSeverity)
 			? repoFloor
-			: deployment.review.minSeverity;
+			: undefined;
+	const minSeverity = repoMinSeverity ?? deployment.review.minSeverity;
 
 	const ignoredKeys: string[] = [];
 	if (
@@ -96,6 +98,7 @@ export function mergeRepoConfig(args: {
 		repoDisabledSkills,
 		extraSensitivePatterns,
 		minSeverity,
+		repoMinSeverity,
 		ignoredKeys,
 		customPrompt:
 			repoMayOverride(sources["review.customPrompt"]) &&
@@ -109,18 +112,18 @@ export function mergeRepoConfig(args: {
 }
 
 /** One fixed-text line for the review body when the repo disables skills or the
- * effective severity floor is above P3. Built only from bare skill names in
+ * repo raises the severity floor above the deployment's. Built only from bare skill names in
  * SKILL_NAMES and the floor value. */
 export function repoCoverageNotice(
-	overrides: Pick<RepoOverrides, "repoDisabledSkills" | "minSeverity">,
+	overrides: Pick<RepoOverrides, "repoDisabledSkills" | "repoMinSeverity">,
 ): string | null {
 	const parts: string[] = [];
 	if (overrides.repoDisabledSkills.size) {
 		const names = [...overrides.repoDisabledSkills].sort().join(", ");
 		parts.push(`skills ${names} disabled`);
 	}
-	if (overrides.minSeverity !== "P3") {
-		parts.push(`findings below ${overrides.minSeverity} are hidden`);
+	if (overrides.repoMinSeverity) {
+		parts.push(`findings below ${overrides.repoMinSeverity} are hidden`);
 	}
 	return parts.length === 0
 		? null

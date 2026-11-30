@@ -3639,7 +3639,7 @@ async function buildReviewInner(
 			repoIgnoredNotice(repoOverrides?.ignoredKeys ?? []),
 			repoCoverageNotice({
 				repoDisabledSkills: repoOverrides?.repoDisabledSkills ?? new Set(),
-				minSeverity: severityFloor,
+				repoMinSeverity: repoOverrides?.repoMinSeverity,
 			}),
 		]
 			.filter(Boolean)

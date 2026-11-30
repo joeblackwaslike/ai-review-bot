@@ -12943,7 +12943,11 @@ describe("per-repo overrides", () => {
 			}),
 			...baseContext,
 			headSha: "1234567890abcdef",
-			repoOverrides: { ...noOverrides, minSeverity: "P2" },
+			repoOverrides: {
+				...noOverrides,
+				minSeverity: "P2",
+				repoMinSeverity: "P2",
+			},
 		});
 		expect(review?.event).toBe("APPROVE");
 		expect(review?.body).toContain(
@@ -13038,6 +13042,16 @@ describe("per-repo overrides", () => {
 		expect(review?.body).not.toContain("Repository override active");
 	});
 
+	it("does not disclose a deployment-only severity floor as a repository override", async () => {
+		runAgents();
+		const review = await buildReview({
+			octokit: buildOctokit(),
+			...baseContext,
+			repoOverrides: { ...noOverrides, minSeverity: "P2" },
+		});
+		expect(review?.body).not.toContain("Repository override active");
+	});
+
 	it("discloses a coverage-reducing override in one fixed line", async () => {
 		runAgents();
 		const review = await buildReview({
@@ -13048,6 +13062,7 @@ describe("per-repo overrides", () => {
 				disabledSkills: new Set(["security-sast"]),
 				repoDisabledSkills: new Set(["security-sast"]),
 				minSeverity: "P2",
+				repoMinSeverity: "P2",
 			},
 		});
 		const lines = (review?.body ?? "")

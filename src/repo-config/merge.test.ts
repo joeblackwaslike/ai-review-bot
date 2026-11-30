@@ -134,6 +134,9 @@ describe("mergeRepoConfig", () => {
 		const dep = deployment({ minSeverity: "P2" });
 		expect(merge(repo("P1"), { dep }).minSeverity).toBe("P1");
 		expect(merge(repo("P3"), { dep }).minSeverity).toBe("P2");
+		expect(merge(repo("P1"), { dep }).repoMinSeverity).toBe("P1");
+		expect(merge(repo("P3"), { dep }).repoMinSeverity).toBeUndefined();
+		expect(merge(undefined, { dep }).repoMinSeverity).toBeUndefined();
 	});
 
 	it("sensitive patterns are appended and deduplicated", () => {
@@ -279,7 +282,7 @@ describe("repoCoverageNotice", () => {
 			repoCoverageNotice({
 				...none,
 				repoDisabledSkills: new Set(["security-sast", "code-reviewer"]),
-				minSeverity: "P2",
+				repoMinSeverity: "P2",
 			}),
 		).toBe(
 			"Repository override active: skills code-reviewer, security-sast disabled; findings below P2 are hidden.",
@@ -289,7 +292,7 @@ describe("repoCoverageNotice", () => {
 		expect(
 			repoCoverageNotice({
 				...none,
-				minSeverity: "P1",
+				repoMinSeverity: "P1",
 			}),
 		).toBe("Repository override active: findings below P1 are hidden.");
 	});
