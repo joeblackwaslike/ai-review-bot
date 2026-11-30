@@ -44,15 +44,18 @@ Not known: whether 17-round threads still occur after the code changes since Aug
 
 Phase 0, baseline. Add a script under `scripts/` that, for a list of PRs, prints rounds per bot, comments per round by severity, repeat share (title and body similarity against earlier comments of the same bot) and agent count. Run it on the last 30 merged PRs. Re-run it after each phase. The script is a read-only `gh` reader.
 
-Phase 1, config. Two lines in `.ai-review.yaml`.
+Phase 1, config and skill list.
 
-- `tier2Enabled: false` removes up to 4 agents per reviewer. `architect-review`, one of the four, is advisory only.
-- `review.minSeverity: P2` drops P3 findings. P0 and P1 are never dropped by this key.
+- Add a deployment key `review.disabledSkills` (skill names). It is merged into the existing per-repo `disabledSkills` set (`src/repo-config/merge.ts`), so the pending-coverage filter (`src/review.ts:2341`) already drops those skills and an old PR is never left waiting on a skill that no longer runs. Set it to `type-design-analyzer`, `comment-analyzer` and `architect-review`. `security-auditor` keeps running, so a P0 or P1 found only by it is not lost. `tier2Enabled` stays true. (A cross-model review found that switching Tier 2 off leaves pending Tier 2 coverage that blocks approval, and drops `security-auditor`.)
+- `review.minSeverity: P2` in `.ai-review.yaml` drops P3 findings. P0 and P1 are never dropped by this key.
 
-Phase 2, repeats.
+Phase 2, repeats. Resolution history is authoritative: nothing below reopens an entry the bot or a reply already resolved.
 
-- Widen reply classification so a bare "fixed", "done" or "addressed" reply marks the entry `fixed`. The pattern is anchored to short replies, so "this is not fixed" does not match.
-- Include open entries in `holdableLedger` whether or not they are carried, unless the code at the entry's anchor changed since it was raised (compare line fingerprints with `src/ledger/fingerprint.ts`). A held entry posts no new comment, as `suppressOpenRestatements` already does for carried ones. A finding that blocks the verdict where the held entry does not stays.
+- A bare "fixed", "done" or "addressed" short reply marks the entry `fixed`. The pattern is anchored to short replies, so "this is not fixed" does not match. The newest decider reply wins: a later "not fixed" or "still broken" reverts the entry to `open`, so a bare reply cannot permanently settle it.
+- A bare-reply `fixed` entry suppresses a restatement only at P2 or lower. A restatement at P0 or P1 posts, so an unverified "Done." cannot hide a live blocker. Replies with a commit reference keep today's behavior.
+- `holdableLedger` also admits entries whose status is still `open` (not resolved) when the entry's anchor fingerprint (`src/ledger/fingerprint.ts`) equals the current one. A missing fingerprint (off-patch, short or general finding) means not held. Whitespace inside string literals is not distinguished by the fingerprint, which is accepted.
+- `withHeld` inserts a held entry that is not in the carried list, so the finding stays in the review body, in the carry marker and in the next baseline. A held finding that blocks the verdict keeps blocking.
+- A same-title match across different paths (`src/ledger/match.ts:94`) still counts as a repeat. That is existing behavior and is left alone.
 
 Phase 3, single reviewer, only if phases 1 and 2 leave the token cost too high. Add `review.singleAgent`. When true, each reviewer runs one agent with the `f1` runbook prompt in place of the fan-out. The test-split confirmation of `f1` runs before this phase ships and is the one place OpenAI quota is used.
 
@@ -60,17 +63,24 @@ Each phase is a separate commit on one branch and goes through `/self-review` an
 
 ## Tests
 
-Tests are written first. Phase 2 gets unit tests for the reply patterns (match "fixed", "Done.", "addressed in abc123", no match on "not fixed" or "fixed? no") and for suppression (open uncarried entry held when the anchor is unchanged, posted when the anchor changed, verdict-blocking finding kept). Phase 1 gets a config-load test. Phase 0's script gets a fixture-based test of its classifier.
+Tests are written first and watched failing.
+
+- Phase 0: a fixture-based test of the script's classifier.
+- Phase 1: a config-load test for `review.disabledSkills`, a merge test that it joins the per-repo set, and a review test that a PR with pending `comment-analyzer` coverage reaches approval once it is disabled.
+- Phase 2, replies: "fixed", "Done.", "addressed in abc123" match; "not fixed", "fixed? no" do not; "fixed" followed by "actually, this is not fixed" ends `open`.
+- Phase 2, suppression: a bare-fixed entry suppresses a P2 restatement and posts a P1 one; an open uncarried entry is held when the anchor is unchanged and posted when it changed; a missing fingerprint is not held; a resolved entry is never held.
+- Phase 2, durability, in one integration test: a held finding stays in the body and carry marker, and a following clean round does not approve over it.
+- Phase 0, retained defects: the script also reports P0 and P1 counts per PR, so a drop in activity that hides blockers shows up.
 
 ## Risks
 
 - `minSeverity: P2` hides P3 findings that a reader values. One-line revert. The Phase 0 script shows how many were dropped.
-- Holding open findings could hide a real regression at the same location. The anchor-change check and the verdict-blocking exception cover the common cases. A finding that moves to different code is treated as new.
+- Holding open findings could hide a real regression at the same location. The anchor-fingerprint check, the P0 and P1 exception and the durability test cover the common cases. A fix made outside the anchor window leaves an old open entry held, which is why resolved entries are never re-admitted.
 - The August evidence may not describe today. Phase 0 checks before any code change ships.
 
 ## Calls I made
 
 - Phase 0 first, so we know whether the problem persists before changing behavior.
 - P2 as the floor, not P1, because P2 findings include real bugs.
-- Disabling Tier 2 as the first token saving, because it is one line and reversible.
+- Disabling three named Tier 2 skills, not all of Tier 2, because `security-auditor` can find P0 and P1 issues nothing else does.
 - `f1` stays a Phase 3 candidate and does not replace the fan-out now.
