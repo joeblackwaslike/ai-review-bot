@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -41,12 +41,17 @@ afterEach(async () => {
 	await Promise.all(readers.splice(0).map((r) => r.aclose()));
 	await origin.cleanup();
 	await rm(home, { recursive: true, force: true });
+	await Promise.all(
+		shimDirs.splice(0).map((d) => rm(d, { recursive: true, force: true })),
+	);
 });
 
 function open(
 	opts: {
 		poolSize?: number;
 		maxBytes?: number;
+		timeoutMs?: number;
+		closeGraceMs?: number;
 		env?: Record<string, string>;
 	} = {},
 ): BlobReader {
@@ -55,6 +60,8 @@ function open(
 		env: opts.env ?? ctx.env,
 		poolSize: opts.poolSize,
 		maxBytes: opts.maxBytes,
+		timeoutMs: opts.timeoutMs,
+		closeGraceMs: opts.closeGraceMs,
 	});
 	readers.push(reader);
 	return reader;
@@ -84,6 +91,26 @@ async function childPids(): Promise<number[]> {
 	} catch {
 		return [];
 	}
+}
+
+const shimDirs: string[] = [];
+
+async function makeShim(
+	body: string,
+	extra: Record<string, string> = {},
+): Promise<Record<string, string>> {
+	const dir = await mkdtemp(join(tmpdir(), "blob-reader-shim-"));
+	shimDirs.push(dir);
+	const realGit = (await execFileAsync("which", ["git"])).stdout.trim();
+	const script = join(dir, "git");
+	await writeFile(script, `#!/bin/sh\nREAL=${realGit}\n${body}\n`);
+	await chmod(script, 0o755);
+	return {
+		...ctx.env,
+		PATH: `${dir}:${ctx.env.PATH}`,
+		SHIM_STATE: join(dir, "state"),
+		...extra,
+	};
 }
 
 describe("createGitBlobReader", () => {
@@ -367,18 +394,43 @@ describe("createGitBlobReader", () => {
 	});
 
 	it.each([
-		["an empty path", false, ""],
-		["a rev starting with a dash", true, "a.txt"],
-		["a ./ path", false, "./a.txt"],
-	])("survives %s and the next read still works", async (_name, dashRev, path) => {
+		["an empty path", ""],
+		["a ./ path", "./a.txt"],
+		["a path over 4096 bytes", `${"d/".repeat(2049)}x`],
+		["a nested .git segment", "sub/.git/x"],
+		["a trailing .git segment", "a/.git"],
+	])("rejects %s with null and the next read still works", async (_name, path) => {
 		const { head } = await prepare({ "a.txt": "fine" });
 		const reader = open({ poolSize: 1 });
 
-		const odd = await reader.read(dashRev ? "-x" : head, path);
+		expect(await reader.read(head, path)).toBeNull();
 
-		expect(odd === null || typeof odd.oid === "string").toBe(true);
 		expect((await reader.read(head, "a.txt"))?.content?.toString()).toBe(
 			"fine",
+		);
+	});
+
+	it.each([
+		"HEAD",
+		"HEAD:..",
+		"-x",
+		"refs/rb/pr/5/head",
+		"stash@{0}",
+		":/head",
+		"A".repeat(40),
+	])("rejects the non-SHA rev %s without spawning a child", async (rev) => {
+		await prepare({ "a.txt": "fine" });
+		const reader = open();
+
+		await expect(reader.read(rev, "a.txt")).rejects.toThrow(/invalid rev/);
+		expect(await childPids()).toEqual([]);
+	});
+
+	it("rejects a rev containing a NUL", async () => {
+		const { head } = await prepare({ "a.txt": "fine" });
+
+		await expect(open().read(`${head}\0`, "a.txt")).rejects.toThrow(
+			/invalid rev/,
 		);
 	});
 
@@ -418,5 +470,84 @@ describe("createGitBlobReader", () => {
 		await first;
 
 		expect(await childPids()).toEqual([]);
+	});
+
+	it("times out a child that never answers, kills it, and a later read works", async () => {
+		const { head } = await prepare({ "a.txt": "alive" });
+		const env = await makeShim(
+			'if [ ! -e "$SHIM_STATE" ]; then : > "$SHIM_STATE"; cat >/dev/null; exit 0; fi\nexec "$REAL" "$@"',
+		);
+		const reader = open({
+			poolSize: 1,
+			timeoutMs: 400,
+			closeGraceMs: 200,
+			env,
+		});
+
+		await expect(reader.read(head, "a.txt")).rejects.toThrow(/timed out/);
+
+		expect((await reader.read(head, "a.txt"))?.content?.toString()).toBe(
+			"alive",
+		);
+		await reader.aclose();
+		expect(await childPids()).toEqual([]);
+	});
+
+	it("does not retry a timeout", async () => {
+		const { head } = await prepare({ "a.txt": "alive" });
+		const env = await makeShim('echo x >> "$SHIM_STATE.count"\ncat >/dev/null');
+		const reader = open({
+			poolSize: 1,
+			timeoutMs: 400,
+			closeGraceMs: 200,
+			env,
+		});
+
+		await expect(reader.read(head, "a.txt")).rejects.toThrow(/timed out/);
+
+		const spawns = (await readFile(`${env.SHIM_STATE}.count`, "utf8"))
+			.trim()
+			.split("\n");
+		expect(spawns).toHaveLength(1);
+	});
+
+	it("aclose kills a child that ignores stdin EOF after the grace period", async () => {
+		const { head } = await prepare({ "a.txt": "alive" });
+		const env = await makeShim('"$REAL" "$@"\nsleep 30');
+		const reader = open({ poolSize: 1, closeGraceMs: 200, env });
+		await reader.read(head, "a.txt");
+
+		await reader.aclose();
+
+		expect(await childPids()).toEqual([]);
+	});
+
+	it("carries exit code and stderr tail and attaches the first failure as cause", async () => {
+		const { head } = await prepare({ "a.txt": "alive" });
+		const env = await makeShim('echo "boom: bad thing" >&2\nexit 3');
+		const reader = open({ poolSize: 1, env });
+
+		const err = await reader.read(head, "a.txt").catch((e: unknown) => e);
+
+		expect(err).toMatchObject({
+			name: "PipeClosedError",
+			exitCode: 3,
+			stderrTail: expect.stringContaining("boom: bad thing"),
+			message: expect.stringMatching(/exit 3.*boom: bad thing/s),
+		});
+		expect((err as Error).cause).toMatchObject({
+			name: "PipeClosedError",
+			exitCode: 3,
+		});
+	});
+
+	it("rejects with an unexpected-header error on a garbled response", async () => {
+		const { head } = await prepare({ "a.txt": "alive" });
+		const env = await makeShim("printf 'garbage\\0'\ncat >/dev/null");
+		const reader = open({ poolSize: 1, closeGraceMs: 200, env });
+
+		await expect(reader.read(head, "a.txt")).rejects.toThrow(
+			/unexpected cat-file header/,
+		);
 	});
 });
