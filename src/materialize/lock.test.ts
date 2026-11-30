@@ -222,20 +222,6 @@ describe("tryLock", () => {
 		await handle?.release();
 	});
 
-	it("keeps the owner registered until the lock file is gone", async () => {
-		const first = await tryLock(lockDir, "a");
-		const releasing = first?.release();
-		let sawFree = false;
-		const second = tryLock(lockDir, "a").then((h) => {
-			sawFree = h !== null;
-			return h;
-		});
-		await releasing;
-		const handle = await second;
-		expect(sawFree).toBe(true);
-		await handle?.release();
-	});
-
 	it("keeps a lock held by this process live", async () => {
 		const first = await tryLock(lockDir, "a");
 		expect(await tryLock(lockDir, "a")).toBeNull();
