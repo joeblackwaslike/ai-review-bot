@@ -82,7 +82,6 @@ export function runGit(
 		});
 		const out: Buffer[] = [];
 		const err: Buffer[] = [];
-		let size = 0;
 		let timedOut = false;
 		let overflow = false;
 		let spawnError: Error | null = null;
@@ -93,14 +92,17 @@ export function runGit(
 				process.kill(-child.pid, "SIGKILL");
 			} catch {}
 		};
-		const collect = (chunks: Buffer[]) => (chunk: Buffer) => {
-			size += chunk.length;
-			if (size > maxBuffer) {
-				overflow = true;
-				killGroup();
-				return;
-			}
-			chunks.push(chunk);
+		const collect = (chunks: Buffer[]) => {
+			let size = 0;
+			return (chunk: Buffer) => {
+				size += chunk.length;
+				if (size > maxBuffer) {
+					overflow = true;
+					killGroup();
+					return;
+				}
+				chunks.push(chunk);
+			};
 		};
 		child.stdout.on("data", collect(out));
 		child.stderr.on("data", collect(err));

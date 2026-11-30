@@ -163,6 +163,18 @@ describe("runGit", () => {
 		expect(Object.keys(err.cause as object)).not.toContain("cmd");
 	});
 
+	it("caps stdout and stderr independently", async () => {
+		const both = await shim(
+			`head -c 60 /dev/zero | tr '\\0' 'x'; head -c 60 /dev/zero | tr '\\0' 'y' >&2`,
+		);
+		const { stdout } = await runGit(["status"], { env: both, maxBuffer: 100 });
+		expect(stdout.length).toBe(60);
+		const noisy = await shim(`head -c 150 /dev/zero | tr '\\0' 'y' >&2`);
+		const err = await failure(["status"], { env: noisy, maxBuffer: 100 });
+		expect(err.code).toBe("ERR_CHILD_PROCESS_STDIO_MAXBUFFER");
+		expect(err.message).not.toMatch(/timed out/);
+	});
+
 	it("does not call a maxBuffer kill a timeout", async () => {
 		const loud = await shim(`head -c 5000 /dev/zero | tr '\\0' 'x'`);
 		const err = await failure(["status"], { env: loud, maxBuffer: 100 });
