@@ -1,4 +1,6 @@
+import { execFile } from "node:child_process";
 import {
+	chmod,
 	mkdir,
 	mkdtemp,
 	readdir,
@@ -10,12 +12,15 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type CacheContext, ensureCache, fetchPr } from "./cache.js";
-import { computeDiff } from "./diff.js";
+import { computeDiff, parseNameStatus } from "./diff.js";
 import { buildEnv } from "./env.js";
 import { layoutFor } from "./paths.js";
 import { makeOrigin, type Origin } from "./test-fixture.js";
+
+const execFileAsync = promisify(execFile);
 
 let origin: Origin;
 let home: string;
@@ -292,5 +297,130 @@ describe("computeDiff", () => {
 			jobDir,
 		});
 		expect(files).toEqual([{ status: "T", path: "l", oldPath: null }]);
+	});
+
+	it.each([
+		["empty", ""],
+		["the repo root", "."],
+		["absolute", "/etc/secret-token"],
+		["a parent segment", "dir/../secret-token"],
+		["a leading parent segment", "../secret-token"],
+		["a NUL", "secret\0token"],
+		["a newline", "secret\ntoken"],
+		["over 4096 bytes", `secret-token${"x".repeat(4100)}`],
+	])("rejects an exclude path that is %s without echoing it", async (_n, bad) => {
+		const err = await computeDiff(ctx, {
+			mergeBase: "a".repeat(40),
+			headSha: "b".repeat(40),
+			excludePaths: ["ok", bad],
+			jobDir,
+		}).catch((e: unknown) => e);
+
+		expect(err).toBeInstanceOf(Error);
+		expect((err as Error).message).toMatch(/invalid excludePaths/);
+		expect((err as Error).message).not.toContain("secret-token");
+	});
+
+	it("keeps exclusions out of argv for the name-status call above 1000", async () => {
+		const { mergeBase, headSha } = await prepare(
+			{ "a.txt": "1\n", "dir/x.txt": "1\n", "other.txt": "1\n" },
+			{ "a.txt": "2\n", "dir/x.txt": "2\n", "other.txt": "2\n" },
+		);
+		const shimDir = await mkdtemp(join(tmpdir(), "diff-shim-"));
+		const log = join(shimDir, "argc.log");
+		const realGit = (await execFileAsync("which", ["git"])).stdout.trim();
+		await writeFile(
+			join(shimDir, "git"),
+			`#!/bin/sh\necho $# >> "${log}"\nexec ${realGit} "$@"\n`,
+		);
+		await chmod(join(shimDir, "git"), 0o755);
+		const env = { ...ctx.env, PATH: `${shimDir}:${ctx.env.PATH}` };
+		const junk = Array.from({ length: 1000 }, (_, i) => `gen/f${i}.txt`);
+
+		const small = await computeDiff(ctx, {
+			mergeBase,
+			headSha,
+			excludePaths: ["dir", "other.txt"],
+			jobDir,
+		});
+		const big = await computeDiff(
+			{ ...ctx, env },
+			{
+				mergeBase,
+				headSha,
+				excludePaths: ["dir", "other.txt", ...junk],
+				jobDir,
+			},
+		);
+
+		const argcs = (await readFile(log, "utf8")).trim().split("\n").map(Number);
+		await rm(shimDir, { recursive: true, force: true });
+		expect(Math.max(...argcs)).toBeLessThan(100);
+		expect(big.patchPath).toBeNull();
+		expect(big.files).toEqual(small.files);
+		expect(big.files.map((f) => f.path)).toEqual(["a.txt"]);
+	});
+
+	it.each([
+		["a status without a path", "M\0"],
+		["a rename with one path", "R100\0old\0"],
+		["a status with no paths at all", "R100\0"],
+		["data with no trailing NUL", "M\0a.txt"],
+		["an empty status", "\0a.txt\0"],
+	])("parseNameStatus rejects %s", (_n, raw) => {
+		expect(() => parseNameStatus(raw)).toThrow(/malformed name-status output/);
+	});
+
+	it("parseNameStatus parses empty output and mixed entries", () => {
+		expect(parseNameStatus("")).toEqual([]);
+		expect(parseNameStatus("M\0a\0R087\0old\0new\0A\0b\0")).toEqual([
+			{ status: "M", path: "a", oldPath: null },
+			{ status: "R", path: "new", oldPath: "old" },
+			{ status: "A", path: "b", oldPath: null },
+		]);
+	});
+
+	it("a failed patch rename leaves no temp file and rethrows", async () => {
+		const { mergeBase, headSha } = await prepare(
+			{ "a.txt": "1\n" },
+			{ "a.txt": "2\n" },
+		);
+		await mkdir(join(jobDir, "pr.patch", "blocker"), { recursive: true });
+
+		await expect(
+			computeDiff(ctx, { mergeBase, headSha, excludePaths: [], jobDir }),
+		).rejects.toThrow();
+
+		expect(await readdir(jobDir)).toEqual(["pr.patch"]);
+	});
+
+	it("concurrent computeDiff calls into one jobDir do not collide", async () => {
+		const { mergeBase, headSha } = await prepare(
+			{ "a.txt": "1\n" },
+			{ "a.txt": "2\n" },
+		);
+
+		const results = await Promise.all(
+			Array.from({ length: 4 }, () =>
+				computeDiff(ctx, { mergeBase, headSha, excludePaths: [], jobDir }),
+			),
+		);
+
+		expect(results.every((r) => r.patchPath === join(jobDir, "pr.patch"))).toBe(
+			true,
+		);
+		expect(await readdir(jobDir)).toEqual(["pr.patch"]);
+	});
+
+	it("creates jobDir 0700 and pr.patch 0600", async () => {
+		const { mergeBase, headSha } = await prepare(
+			{ "a.txt": "1\n" },
+			{ "a.txt": "2\n" },
+		);
+
+		await computeDiff(ctx, { mergeBase, headSha, excludePaths: [], jobDir });
+
+		expect((await stat(jobDir)).mode & 0o777).toBe(0o700);
+		expect((await stat(join(jobDir, "pr.patch"))).mode & 0o777).toBe(0o600);
 	});
 });

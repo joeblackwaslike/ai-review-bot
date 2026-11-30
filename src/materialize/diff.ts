@@ -1,9 +1,11 @@
+import { randomUUID } from "node:crypto";
 import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { assertSha, type CacheContext } from "./cache.js";
 import { runGit } from "./git.js";
 
 const MAX_EXCLUSIONS_FOR_PATCH = 1000;
+const MAX_EXCLUDE_PATH_BYTES = 4096;
 
 /** One changed file; `status` is git's first status letter and `oldPath` is set for renames. */
 export interface DiffFile {
@@ -12,25 +14,55 @@ export interface DiffFile {
 	oldPath: string | null;
 }
 
-function parseNameStatus(raw: string): DiffFile[] {
+function malformed(): Error {
+	return new Error("malformed name-status output");
+}
+
+/** Parses `git diff -z --name-status -M` output; throws on any malformed entry. */
+export function parseNameStatus(raw: string): DiffFile[] {
 	const fields = raw.split("\0");
+	if (fields.pop() !== "") throw malformed();
 	const files: DiffFile[] = [];
 	let i = 0;
-	while (i < fields.length && fields[i] !== "") {
+	while (i < fields.length) {
 		const status = (fields[i] as string).charAt(0);
-		if (status === "R" || status === "C") {
-			files.push({
-				status,
-				oldPath: fields[i + 1] as string,
-				path: fields[i + 2] as string,
-			});
-			i += 3;
-		} else {
-			files.push({ status, path: fields[i + 1] as string, oldPath: null });
-			i += 2;
+		if (status === "") throw malformed();
+		const pathCount = status === "R" ? 2 : 1;
+		const paths = fields.slice(i + 1, i + 1 + pathCount);
+		if (paths.length < pathCount || paths.some((p) => p === "")) {
+			throw malformed();
 		}
+		files.push(
+			status === "R"
+				? { status, oldPath: paths[0] as string, path: paths[1] as string }
+				: { status, path: paths[0] as string, oldPath: null },
+		);
+		i += 1 + pathCount;
 	}
 	return files;
+}
+
+function assertExcludePath(index: number, path: string): void {
+	const reason =
+		path === ""
+			? "empty path"
+			: Buffer.byteLength(path) > MAX_EXCLUDE_PATH_BYTES
+				? "path too long"
+				: /[\0\n]/.test(path)
+					? "path contains NUL or newline"
+					: path === "." || path.startsWith("/")
+						? "path must be relative to a subdirectory"
+						: path.split("/").includes("..")
+							? "path contains a parent segment"
+							: null;
+	if (reason)
+		throw new Error(`invalid excludePaths entry #${index}: ${reason}`);
+}
+
+function isExcluded(path: string, excluded: string[]): boolean {
+	return excluded.some(
+		(ex) => path === ex || path.startsWith(ex.endsWith("/") ? ex : `${ex}/`),
+	);
 }
 
 /**
@@ -50,14 +82,15 @@ export async function computeDiff(
 ): Promise<{ files: DiffFile[]; patchPath: string | null }> {
 	assertSha("mergeBase", a.mergeBase);
 	assertSha("headSha", a.headSha);
-	if (a.excludePaths.some((p) => p === "")) {
-		throw new Error("invalid excludePaths: empty path");
-	}
+	a.excludePaths.forEach((p, i) => {
+		assertExcludePath(i, p);
+	});
 	const gitDir = ctx.layout.cacheDir(ctx.repoId);
+	const skipPatch = a.excludePaths.length > MAX_EXCLUSIONS_FOR_PATCH;
 	const pathspecs = [
 		"--",
 		".",
-		...a.excludePaths.map((p) => `:(exclude,literal)${p}`),
+		...(skipPatch ? [] : a.excludePaths.map((p) => `:(exclude,literal)${p}`)),
 	];
 	const common = ["diff", "--no-ext-diff", "--no-textconv", "-M"];
 	const revs = [a.mergeBase, a.headSha];
@@ -66,10 +99,17 @@ export async function computeDiff(
 		[...common, "-z", "--name-status", ...revs, ...pathspecs],
 		{ gitDir, env: ctx.env },
 	);
-	const files = parseNameStatus(names.toString("utf8"));
+	const parsed = parseNameStatus(names.toString("utf8"));
+	const files = skipPatch
+		? parsed.filter(
+				(f) =>
+					!isExcluded(f.path, a.excludePaths) &&
+					!(f.oldPath !== null && isExcluded(f.oldPath, a.excludePaths)),
+			)
+		: parsed;
 
 	const patchPath = join(a.jobDir, "pr.patch");
-	if (a.excludePaths.length > MAX_EXCLUSIONS_FOR_PATCH) {
+	if (skipPatch) {
 		await rm(patchPath, { force: true });
 		return { files, patchPath: null };
 	}
@@ -77,9 +117,14 @@ export async function computeDiff(
 		gitDir,
 		env: ctx.env,
 	});
-	await mkdir(a.jobDir, { recursive: true });
-	const tmpPath = `${patchPath}.${process.pid}.tmp`;
-	await writeFile(tmpPath, patch);
-	await rename(tmpPath, patchPath);
+	await mkdir(a.jobDir, { recursive: true, mode: 0o700 });
+	const tmpPath = `${patchPath}.${randomUUID()}.tmp`;
+	try {
+		await writeFile(tmpPath, patch, { flag: "wx", mode: 0o600 });
+		await rename(tmpPath, patchPath);
+	} catch (err) {
+		await rm(tmpPath, { force: true });
+		throw err;
+	}
 	return { files, patchPath };
 }
