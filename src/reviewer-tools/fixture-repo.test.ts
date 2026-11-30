@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { makeFixtureRepo } from "./fixture-repo.js";
+import { gitShowReader } from "./git-show-reader.js";
 
 const run = promisify(execFile);
 const dirs: string[] = [];
@@ -53,6 +54,15 @@ describe("makeFixtureRepo", () => {
 			cwd: repo.dir,
 		});
 		expect(stdout.trim()).toBe("2");
+	});
+
+	it("keeps the blob reader working with GIT_DIR and GIT_INDEX_FILE pointing nowhere", async () => {
+		const repo = await makeFixtureRepo({ "a.ts": "x\n" });
+		dirs.push(repo.dir);
+		vi.stubEnv("GIT_DIR", "/nonexistent/.git");
+		vi.stubEnv("GIT_INDEX_FILE", "/nonexistent/index");
+		const result = await gitShowReader(repo.dir, repo).read("head", "a.ts");
+		expect(result).toMatchObject({ kind: "text", text: "x\n" });
 	});
 
 	it("ignores a global core.hooksPath and signing config", async () => {

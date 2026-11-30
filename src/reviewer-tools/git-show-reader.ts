@@ -5,40 +5,91 @@ import type { BlobReader, BlobResult, Ref } from "./types.js";
 
 const run = promisify(execFile);
 const MAX_BYTES = 2 * 1024 * 1024;
+const GIT_TIMEOUT_MS = 30_000;
 const LFS_PREFIX = "version https://git-lfs.github.com/spec/v1";
+const SHA = /^[0-9a-f]{40,64}$/;
+const ABSENT_PATH =
+	/does not exist|exists on disk, but not in|bad revision|Not a valid object name|invalid object name/i;
 
-async function git(dir: string, args: string[]): Promise<Buffer> {
+async function git(
+	dir: string,
+	args: string[],
+	signal?: AbortSignal,
+): Promise<Buffer> {
 	const { stdout } = await run("git", args, {
 		cwd: dir,
 		env: isolatedEnv(),
 		encoding: "buffer",
 		maxBuffer: MAX_BYTES + 1024,
+		signal,
+		timeout: GIT_TIMEOUT_MS,
+		killSignal: "SIGKILL",
 	});
 	return stdout;
 }
 
-/** BlobReader that reads both refs from a repo's object store with `git cat-file`; used by the tests and by the replay CLI. */
+function isAbsentPath(err: unknown): boolean {
+	if (typeof err !== "object" || err === null) return false;
+	const { code, stderr } = err as { code?: unknown; stderr?: unknown };
+	return code === 128 && ABSENT_PATH.test(String(stderr));
+}
+
+async function commitExists(
+	dir: string,
+	sha: string,
+	signal?: AbortSignal,
+): Promise<boolean> {
+	try {
+		await git(dir, ["cat-file", "-e", `${sha}^{commit}`], signal);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+function requireSha(label: string, sha: string): void {
+	if (!SHA.test(sha)) {
+		throw new Error(`${label} must be a lowercase hex object id, got "${sha}"`);
+	}
+}
+
+/** BlobReader that reads both refs from a repo's object store with `git cat-file`; used by the read_file tests now and by the replay CLI in PR 6 of the reviewer-tools stack. */
 export function gitShowReader(
 	dir: string,
 	shas: { baseSha: string; headSha: string },
 ): BlobReader {
+	requireSha("baseSha", shas.baseSha);
+	requireSha("headSha", shas.headSha);
 	return {
-		async read(ref: Ref, path: string): Promise<BlobResult> {
-			const rev = `${ref === "base" ? shas.baseSha : shas.headSha}:${path}`;
+		async read(
+			ref: Ref,
+			path: string,
+			signal?: AbortSignal,
+		): Promise<BlobResult> {
+			if (ref !== "base" && ref !== "head") {
+				throw new Error(`ref must be "base" or "head", got "${String(ref)}"`);
+			}
+			const sha = ref === "base" ? shas.baseSha : shas.headSha;
+			const rev = `${sha}:${path}`;
 			let type: string;
 			try {
-				type = (await git(dir, ["cat-file", "-t", rev])).toString().trim();
-			} catch {
-				return { kind: "missing" };
+				type = (await git(dir, ["cat-file", "-t", rev], signal))
+					.toString()
+					.trim();
+			} catch (err) {
+				if (isAbsentPath(err) && (await commitExists(dir, sha, signal))) {
+					return { kind: "missing" };
+				}
+				throw err;
 			}
 			if (type === "tree") return { kind: "directory" };
 			if (type === "commit") return { kind: "submodule" };
 			const bytes = Number(
-				(await git(dir, ["cat-file", "-s", rev])).toString(),
+				(await git(dir, ["cat-file", "-s", rev], signal)).toString(),
 			);
 			if (bytes > MAX_BYTES) return { kind: "too_large", bytes };
-			const buf = await git(dir, ["cat-file", "blob", rev]);
-			if (buf.subarray(0, 8000).includes(0)) return { kind: "binary" };
+			const buf = await git(dir, ["cat-file", "blob", rev], signal);
+			if (buf.includes(0)) return { kind: "binary" };
 			const text = new TextDecoder("utf-8").decode(buf);
 			if (text.startsWith(LFS_PREFIX)) return { kind: "lfs_pointer" };
 			return { kind: "text", text, bytes };

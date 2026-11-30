@@ -1,21 +1,19 @@
-const REPO_REDIRECTING = [
-	"GIT_DIR",
-	"GIT_INDEX_FILE",
-	"GIT_WORK_TREE",
-	"GIT_CONFIG_PARAMETERS",
-	"GIT_CONFIG_COUNT",
-	"GIT_COMMON_DIR",
-	"GIT_OBJECT_DIRECTORY",
-	"GIT_ALTERNATE_OBJECT_DIRECTORIES",
-];
+const INHERITED = ["PATH", "TMPDIR", "SYSTEMROOT", "LANG"];
 
-/** Process env with git config and repo-redirecting variables neutralized. */
+/** Minimal env for a git child: an allowlist from process.env plus isolation settings, so no parent secret or repo-redirecting GIT_* variable reaches git. */
 export function isolatedEnv(): NodeJS.ProcessEnv {
-	const env: NodeJS.ProcessEnv = {
-		...process.env,
+	const env: NodeJS.ProcessEnv = {};
+	for (const name of INHERITED) {
+		const value = process.env[name];
+		if (value !== undefined) env[name] = value;
+	}
+	return {
+		...env,
 		GIT_CONFIG_GLOBAL: "/dev/null",
 		GIT_CONFIG_NOSYSTEM: "1",
+		GIT_NO_REPLACE_OBJECTS: "1",
+		GIT_TERMINAL_PROMPT: "0",
+		GIT_LFS_SKIP_SMUDGE: "1",
+		LC_ALL: "C",
 	};
-	for (const name of REPO_REDIRECTING) delete env[name];
-	return env;
 }

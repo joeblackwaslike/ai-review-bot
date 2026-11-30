@@ -40,7 +40,7 @@ export type BlobResult =
 	| { kind: "too_large"; bytes: number };
 
 export interface BlobReader {
-	read(ref: Ref, path: string): Promise<BlobResult>;
+	read(ref: Ref, path: string, signal?: AbortSignal): Promise<BlobResult>;
 }
 
 export interface Workspace {
