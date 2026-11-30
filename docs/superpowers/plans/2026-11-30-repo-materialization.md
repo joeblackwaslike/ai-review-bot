@@ -21,7 +21,7 @@
 - Always use SHAs, never branch names (§1). Lock files are deleted on release by their owner (§3 deviation).
 - Tests build a real fixture repo with `git` in a temp dir and a local `file://` origin; no network.
 - `CACHE` is blobless, non-shallow: `git clone --bare --filter=blob:none --no-tags --single-branch`, config `gc.auto 0`, `maintenance.auto false`, `fetch.writeCommitGraph true`, `core.symlinks false`, `core.hooksPath /dev/null` (§6).
-- Lock decision (not in spec): Node has no flock. `withLock` uses an O_EXCL lock file holding the owner pid; a lock whose pid is dead is stale and is taken over.
+- Lock decision (not in spec): Node has no flock. `withLock` uses a lock file holding a `pid:token` owner, created atomically with `link()` from a temp file; a lock whose pid is dead (or whose token this process does not hold) is stale and is taken over through a `<name>.lock.takeover` guard file that also records its owner. `clearLockDir` wipes lock, temp and guard files at startup or resume. See the spec's "TypeScript port deviations" notes in sections 3 and 6 for what shipped.
 
 ## Review Focus
 
@@ -50,14 +50,14 @@
 
 - [ ] **Step 1: Write failing tests.** lock.test.ts: `serializes two withLock calls on one name`; `tryLock returns null while held and a handle after release`; `takes over a lock file whose pid is dead` (write a lock file containing a dead pid, e.g. a just-reaped child's pid); `different names do not block each other`. env.test.ts: `buildEnv never includes ANTHROPIC_API_KEY or other process.env keys` (set a sentinel in `process.env`, assert absent), `sets GIT_CONFIG_GLOBAL under XDG_CONFIG_HOME/ai-review-bot/gitconfig`.
 - [ ] **Step 2: Run `pnpm vitest run src/materialize` and confirm FAIL (modules missing).**
-- [ ] **Step 3: Implement.** Lock file `$lockDir/<name>.lock`, created with `open(path, "wx")` and the pid written; on EEXIST read the pid, `process.kill(pid, 0)` to test liveness (ESRCH means dead), take over by overwriting via `rename` of a temp file. Create `lockDir` first.
+- [ ] **Step 3: Implement.** Superseded by the shipped design (see the Global Constraints lock decision and the spec's "TypeScript port deviations"): `link()`-created `pid:token` lock file, guard-file takeover, `clearLockDir`. Original step text: lock file `$lockDir/<name>.lock` with the pid written, `process.kill(pid, 0)` for liveness, takeover via `rename`. Create `lockDir` first.
 - [ ] **Step 4: Run tests, confirm PASS.**
 - [ ] **Step 5: Commit** `feat(materialize): lock, env and layout helpers`.
 
 ### Task 2: git cache (bootstrap, fetch, merge-base)
 
 **Files:**
-- Create: `src/materialize/git.ts`, `src/materialize/cache.ts`, `src/materialize/fixture.test-helper.ts` (test-only helper: `makeOrigin(): Promise<{ url: string; commit(files: Record<string,string|Buffer>, msg: string): Promise<string>; branch(name, from): ...; dir: string }>`; sets `uploadpack.allowFilter` and `uploadpack.allowAnySHA1InWant` true)
+- Create: `src/materialize/git.ts`, `src/materialize/cache.ts`, `src/materialize/test-fixture.ts` (planned as `fixture.test-helper.ts`) (test-only helper: `makeOrigin(): Promise<{ url: string; commit(files: Record<string,string|Buffer>, msg: string): Promise<string>; branch(name, from): ...; dir: string }>`; sets `uploadpack.allowFilter` and `uploadpack.allowAnySHA1InWant` true)
 - Test: `src/materialize/cache.test.ts`
 
 **Interfaces:**
