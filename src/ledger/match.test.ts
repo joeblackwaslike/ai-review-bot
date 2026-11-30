@@ -32,6 +32,15 @@ describe("findSettledMatch with a bare-fixed entry", () => {
 	});
 });
 
+describe("findSettledMatch with two settled entries", () => {
+	it("matches the second when the first is a bare fix a P1 re-verifies", () => {
+		const bare = entry({ id: "e1", status: "fixed", bare: true });
+		const rejected = entry({ id: "e2", status: "rejected" });
+		const f = { path: "src/a.ts", line: 10, title: bare.title, severity: "P1" };
+		expect(findSettledMatch(f, [bare, rejected])).toBe(rejected);
+	});
+});
+
 describe("findSettledMatch", () => {
 	it("matches a reworded repeat 12 lines away (tier 1)", () => {
 		const e = entry({

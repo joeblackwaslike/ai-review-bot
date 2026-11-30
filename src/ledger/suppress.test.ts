@@ -214,7 +214,7 @@ describe("suppressInReview with open entries", () => {
 		]);
 	});
 
-	it("holds when a P0 finding restates a general P3 entry", () => {
+	it("posts a P0 finding that restates a general P3 entry", () => {
 		const out = suppressInReview(
 			{
 				event: "REQUEST_CHANGES",
@@ -223,7 +223,7 @@ describe("suppressInReview with open entries", () => {
 			},
 			[generalOpen],
 		);
-		expect(out.review.general_findings).toEqual([]);
+		expect(out.review.general_findings).toHaveLength(1);
 		expect(out.review.event).toBe("REQUEST_CHANGES");
 	});
 });
@@ -374,5 +374,36 @@ describe("bare-fixed entries", () => {
 			[{ ...bareFixed, bare: undefined }],
 		);
 		expect(kept).toEqual([]);
+	});
+});
+
+describe("open entry severity", () => {
+	const p3 = { ...open, severity: "P3" };
+
+	it("posts a P0 or P1 restatement more severe than the held entry", () => {
+		for (const severity of ["P0", "P1"]) {
+			const finding = { ...repeat, severity };
+			expect(suppressOpenRestatements([finding], [p3]).kept).toEqual([finding]);
+		}
+	});
+
+	it("still holds a same-severity or lower restatement", () => {
+		const same = { ...repeat, severity: "P3" };
+		expect(suppressOpenRestatements([same], [p3]).kept).toEqual([]);
+		const p1 = { ...open, severity: "P1" };
+		const lower = { ...repeat, severity: "P2" };
+		expect(suppressOpenRestatements([lower], [p1]).kept).toEqual([]);
+		const equalP1 = { ...repeat, severity: "P1" };
+		expect(suppressOpenRestatements([equalP1], [p1]).kept).toEqual([]);
+	});
+});
+
+describe("declared bare-fixed entries", () => {
+	it("keeps a P1 finding whose declared entry is bare fixed", () => {
+		const bare: LedgerEntry = { ...settled, status: "fixed", bare: true };
+		const finding = { ...repeat, severity: "P1" };
+		const { kept, suppressed } = suppressSettled([finding], [bare], () => bare);
+		expect(kept).toEqual([finding]);
+		expect(suppressed).toEqual([]);
 	});
 });

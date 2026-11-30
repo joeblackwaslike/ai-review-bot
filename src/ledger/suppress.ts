@@ -1,5 +1,5 @@
 import type { ClaimLike } from "../claim-dedupe.js";
-import { recoverLocation } from "../review-state.js";
+import { moreSevere, recoverLocation } from "../review-state.js";
 import { findOpenMatch, findSettledMatch, reVerifies } from "./match.js";
 import { isSettled, type Ledger, type LedgerEntry } from "./types.js";
 
@@ -52,7 +52,14 @@ export function suppressOpenRestatements<T extends ClaimLike>(
 			entry !== null &&
 			blocksVerdict(finding) &&
 			!holdsVerdict({ finding, entry });
-		if (entry && !wouldLoseBlock) suppressed.push({ finding, entry });
+		const escalates =
+			entry !== null &&
+			!finding.advisory &&
+			isBlockingSeverity(finding.severity) &&
+			entry.severity !== finding.severity &&
+			moreSevere(entry.severity, finding.severity ?? "") === finding.severity;
+		if (entry && !wouldLoseBlock && !escalates)
+			suppressed.push({ finding, entry });
 		else kept.push(finding);
 	}
 	return { kept, suppressed };

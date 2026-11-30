@@ -202,8 +202,11 @@ export function findSettledMatch(
 	finding: ClaimLike,
 	ledger: Ledger,
 ): LedgerEntry | null {
-	const entry = findMatch(finding, ledger, isSettled);
-	return entry && !reVerifies(entry, finding) ? entry : null;
+	return findMatch(
+		finding,
+		ledger,
+		(e) => isSettled(e) && !reVerifies(e, finding),
+	);
 }
 
 /** A bare-reply fix is unverified, so a P0 or P1 restatement is posted again. */
