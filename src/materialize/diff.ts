@@ -52,8 +52,11 @@ function assertExcludePath(index: number, path: string): void {
 					? "path contains NUL or newline"
 					: path === "." || path.startsWith("/")
 						? "path must be relative to a subdirectory"
-						: path.split("/").includes("..")
-							? "path contains a parent segment"
+						: path
+									.replace(/\/$/, "")
+									.split("/")
+									.some((seg) => seg === ".." || seg === "." || seg === "")
+							? "path contains an empty, current or parent segment"
 							: null;
 	if (reason)
 		throw new Error(`invalid excludePaths entry #${index}: ${reason}`);
@@ -65,11 +68,23 @@ function isExcluded(path: string, excluded: string[]): boolean {
 	);
 }
 
+function applyExclusions(file: DiffFile, excluded: string[]): DiffFile[] {
+	const newGone = isExcluded(file.path, excluded);
+	if (file.oldPath === null) return newGone ? [] : [file];
+	const oldGone = isExcluded(file.oldPath, excluded);
+	if (newGone && oldGone) return [];
+	if (oldGone) return [{ status: "A", path: file.path, oldPath: null }];
+	if (newGone) return [{ status: "D", path: file.oldPath, oldPath: null }];
+	return [file];
+}
+
 /**
  * Computes the PR diff against the blobless cache (spec section 8). Returns
  * the changed files (renames carry `oldPath`) and the path of `pr.patch` in
  * `jobDir`, or a null `patchPath` when there are more than 1000 exclusions.
- * Excluded paths are matched literally and appear in neither output.
+ * Excluded paths are matched literally and appear in neither output. A rename
+ * with only one side excluded appears as an add (old side excluded) or a
+ * delete (new side excluded), in both the git and the over-1000 code paths.
  */
 export async function computeDiff(
 	ctx: CacheContext,
@@ -101,11 +116,7 @@ export async function computeDiff(
 	);
 	const parsed = parseNameStatus(names.toString("utf8"));
 	const files = skipPatch
-		? parsed.filter(
-				(f) =>
-					!isExcluded(f.path, a.excludePaths) &&
-					!(f.oldPath !== null && isExcluded(f.oldPath, a.excludePaths)),
-			)
+		? parsed.flatMap((f) => applyExclusions(f, a.excludePaths))
 		: parsed;
 
 	const patchPath = join(a.jobDir, "pr.patch");

@@ -311,6 +311,10 @@ describe("computeDiff", () => {
 		["a NUL", "secret\0token"],
 		["a newline", "secret\ntoken"],
 		["over 4096 bytes", `secret-token${"x".repeat(4100)}`],
+		["a leading ./ segment", "./secret-token"],
+		["a middle . segment", "a/./secret-token"],
+		["an empty middle segment", "a//secret-token"],
+		["a double trailing slash", "secret-token//"],
 	])("rejects an exclude path that is %s without echoing it", async (_n, bad) => {
 		const err = await computeDiff(ctx, {
 			mergeBase: "a".repeat(40),
@@ -612,5 +616,67 @@ describe("computeDiff", () => {
 				jobDir,
 			}),
 		).rejects.toBeInstanceOf(GitError);
+	});
+
+	it.each([
+		[
+			"the old path",
+			["old.txt"],
+			[{ status: "A", path: "new.txt", oldPath: null }],
+		],
+		[
+			"the new path",
+			["new.txt"],
+			[{ status: "D", path: "old.txt", oldPath: null }],
+		],
+		["both paths", ["old.txt", "new.txt"], []],
+	])("above 1000 exclusions a rename with %s excluded matches git", async (_n, excluded, expected) => {
+		const content = "line of content\n".repeat(20);
+		const { mergeBase, headSha } = await prepare(
+			{ "old.txt": content },
+			{ "new.txt": content },
+			["old.txt"],
+		);
+		const junk = Array.from({ length: 1000 }, (_, i) => `gen/f${i}.txt`);
+
+		const small = await computeDiff(ctx, {
+			mergeBase,
+			headSha,
+			excludePaths: excluded,
+			jobDir,
+		});
+		const big = await computeDiff(ctx, {
+			mergeBase,
+			headSha,
+			excludePaths: [...excluded, ...junk],
+			jobDir,
+		});
+
+		expect(small.files).toEqual(expected);
+		expect(big.files).toEqual(expected);
+	});
+
+	it("allows one trailing slash on a directory exclusion in both modes", async () => {
+		const { mergeBase, headSha } = await prepare(
+			{ "dir/x.txt": "1\n", "keep.txt": "1\n" },
+			{ "dir/x.txt": "2\n", "keep.txt": "2\n" },
+		);
+		const junk = Array.from({ length: 1000 }, (_, i) => `gen/f${i}.txt`);
+
+		const small = await computeDiff(ctx, {
+			mergeBase,
+			headSha,
+			excludePaths: ["dir/"],
+			jobDir,
+		});
+		const big = await computeDiff(ctx, {
+			mergeBase,
+			headSha,
+			excludePaths: ["dir/", ...junk],
+			jobDir,
+		});
+
+		expect(small.files.map((f) => f.path)).toEqual(["keep.txt"]);
+		expect(big.files.map((f) => f.path)).toEqual(["keep.txt"]);
 	});
 });
