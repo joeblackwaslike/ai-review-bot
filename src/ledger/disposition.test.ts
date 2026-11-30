@@ -318,4 +318,29 @@ describe("bare fixed replies", () => {
 		);
 		expect(d).toBeNull();
 	});
+
+	it.each([
+		"Не исправлено",
+		"まだ直っていない",
+	])("does not treat %s as chatter", (later) => {
+		const d = classifyReplies(
+			[reply("Fixed.", "dev", "2026-01-01"), reply(later, "dev", "2026-01-02")],
+			anyone,
+		);
+		expect(d).toBeNull();
+	});
+
+	it.each([
+		["a long emoji run before words", `${"\u2705".repeat(10000)} still broken`],
+		["a long punctuation run before a letter", `${"!".repeat(30000)}x`],
+		["a long punctuation run after fixed", `fixed${"!".repeat(30000)}x`],
+		["a long space run after fixed", `fixed${" ".repeat(30000)}x`],
+	])("classifies %s quickly", (_name, later) => {
+		const started = performance.now();
+		classifyReplies(
+			[reply("Fixed.", "dev", "2026-01-01"), reply(later, "dev", "2026-01-02")],
+			anyone,
+		);
+		expect(performance.now() - started).toBeLessThan(200);
+	});
 });

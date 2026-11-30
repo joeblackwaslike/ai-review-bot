@@ -91,8 +91,35 @@ export function classifyReplies(
 
 const straightQuotes = (text: string): string => text.replaceAll("\u2019", "'");
 
-const CHATTER =
-	/^[^\w]*(?:thanks|thank you|thx|ty|lgtm|ok|okay|sounds good|\+1|\p{Extended_Pictographic}|\u2705|\s|[,.!-])*$/iu;
+const CHATTER_WORDS = new Set([
+	"thanks",
+	"thank you",
+	"thx",
+	"ty",
+	"lgtm",
+	"ok",
+	"okay",
+	"sounds good",
+	"+1",
+	"nice",
+	"great",
+]);
+const WORD_CHAR = /[\p{L}\p{N}]/u;
+
+const isChatter = (body: string): boolean => {
+	const text = body.toLowerCase();
+	let start = 0;
+	let end = text.length;
+	while (
+		start < end &&
+		!WORD_CHAR.test(text[start] as string) &&
+		text[start] !== "+"
+	)
+		start += 1;
+	while (end > start && !WORD_CHAR.test(text[end - 1] as string)) end -= 1;
+	if (start === end) return !WORD_CHAR.test(text);
+	return CHATTER_WORDS.has(text.slice(start, end));
+};
 
 const isNewer = (a: DecisionReply, b: DecisionReply): boolean =>
 	!a.createdAt || !b.createdAt || a.createdAt >= b.createdAt;
@@ -100,7 +127,7 @@ const isNewer = (a: DecisionReply, b: DecisionReply): boolean =>
 function classifyBare(deciders: DecisionReply[]): ReplyDisposition | null {
 	let newest: DecisionReply | undefined;
 	for (const r of deciders)
-		if (!CHATTER.test(r.body) && (!newest || isNewer(r, newest))) newest = r;
+		if (!isChatter(r.body) && (!newest || isNewer(r, newest))) newest = r;
 	if (!newest || !BARE_FIXED.test(newest.body)) return null;
 	return {
 		status: "fixed",
