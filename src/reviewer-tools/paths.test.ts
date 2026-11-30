@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { normalizeRepoPath, safeGlob } from "./paths.js";
+import { escapeGlobPath, normalizeRepoPath, safeGlob } from "./paths.js";
 
 describe("normalizeRepoPath", () => {
 	it("drops a leading ./", () => {
@@ -16,6 +16,27 @@ describe("normalizeRepoPath", () => {
 		"a/.git/x",
 	])("rejects %j as bad_path", (p) => {
 		expect(normalizeRepoPath(p)).toMatchObject({ error: "bad_path" });
+	});
+
+	it.each([
+		"a\tb",
+		"a\nb",
+		"a\rb",
+		"a\x01b",
+		"a\x1fb",
+		"a\x7fb",
+	])("rejects control characters in %j", (p) => {
+		expect(normalizeRepoPath(p)).toEqual({
+			error: "bad_path",
+			message: "control characters are not allowed",
+		});
+	});
+
+	it("keeps the NUL message for NUL", () => {
+		expect(normalizeRepoPath("a\0b")).toEqual({
+			error: "bad_path",
+			message: "NUL is not allowed",
+		});
 	});
 
 	it.each([
@@ -46,5 +67,32 @@ describe("safeGlob", () => {
 	it("passes through a normal glob and undefined", () => {
 		expect(safeGlob("src/**/*.ts")).toEqual({ ok: true, glob: "src/**/*.ts" });
 		expect(safeGlob(undefined)).toEqual({ ok: true });
+	});
+});
+
+describe("escapeGlobPath", () => {
+	it("escapes every glob metacharacter so the path matches only itself", () => {
+		expect(escapeGlobPath("a*b?c[d]e{f}.ts")).toBe(
+			"a\\*b\\?c\\[d\\]e\\{f\\}.ts",
+		);
+	});
+
+	it.each([
+		["!neg.ts", "\\!neg.ts"],
+		["#comment.ts", "\\#comment.ts"],
+	])("escapes a leading %j", (input, expected) => {
+		expect(escapeGlobPath(input)).toBe(expected);
+	});
+
+	it("leaves ! and # alone when they are not leading", () => {
+		expect(escapeGlobPath("a!b#c.ts")).toBe("a!b#c.ts");
+	});
+
+	it("escapes a backslash", () => {
+		expect(escapeGlobPath("a\\b")).toBe("a\\\\b");
+	});
+
+	it("leaves an ordinary path unchanged", () => {
+		expect(escapeGlobPath("src/a-b_c.test.ts")).toBe("src/a-b_c.test.ts");
 	});
 });

@@ -77,6 +77,19 @@ describe("gitShowReader arguments", () => {
 });
 
 describe("gitShowReader blob classification", () => {
+	it("reports a gitlink whose commit is not in this object store as a submodule", async () => {
+		const repo = await makeFixtureRepo(
+			{ "a.txt": "x\n" },
+			{ gitlinks: { sub: "1".repeat(40) } },
+		);
+		dirs.push(repo.dir);
+		const blobs = gitShowReader(repo.dir, repo);
+		expect(await blobs.read("head", "sub")).toEqual({ kind: "submodule" });
+		expect(await blobs.read("head", "sub/inner.txt")).toEqual({
+			kind: "missing",
+		});
+	});
+
 	it.each([7999, 8001])("treats a NUL at byte %i as binary", async (at) => {
 		const buf = Buffer.alloc(at + 1, "a");
 		buf[at] = 0;

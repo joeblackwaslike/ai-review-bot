@@ -43,13 +43,17 @@ const badArgs = (message: string): ToolError => ({
 const isInt = (v: number | undefined, min: number): boolean =>
 	v === undefined || (Number.isInteger(v) && v >= min);
 
-function splitLines(text: string): string[] {
-	if (text === "") return [];
-	const lines = text.split("\n");
-	if (lines[lines.length - 1] === "") lines.pop();
-	return lines.map((line) =>
-		(line.endsWith("\r") ? line.slice(0, -1) : line).slice(0, MAX_LINE_CHARS),
-	);
+function splitLines(text: string): { lines: string[]; cut: Set<number> } {
+	if (text === "") return { lines: [], cut: new Set() };
+	const raw = text.split("\n");
+	if (raw[raw.length - 1] === "") raw.pop();
+	const cut = new Set<number>();
+	const lines = raw.map((line, i) => {
+		const clean = line.endsWith("\r") ? line.slice(0, -1) : line;
+		if (clean.length > MAX_LINE_CHARS) cut.add(i + 1);
+		return clean.slice(0, MAX_LINE_CHARS);
+	});
+	return { lines, cut };
 }
 
 function fileError(blob: Exclude<BlobResult, { kind: "text" }>): ToolError {
@@ -96,9 +100,19 @@ function capPageBytes<T extends { text: string }>(page: Page<T>): Page<T> {
 
 /** Read one page of a file from the git object store on either side of the PR. */
 export async function readFile(
-	env: { blobs: BlobReader; ws: Workspace },
+	env: {
+		blobs: BlobReader;
+		ws: Pick<Workspace, "excluded" | "renamedFrom">;
+		signal?: AbortSignal;
+	},
 	input: ReadFileInput,
 ): Promise<ReadFileResult> {
+	if (typeof input.path !== "string") {
+		return { error: "bad_path", message: "path must be a string" };
+	}
+	if (input.ref !== "base" && input.ref !== "head") {
+		return badArgs('ref must be "base" or "head"');
+	}
 	const byLine = input.around_line !== undefined || input.window !== undefined;
 	const byRange = input.offset !== undefined || input.limit !== undefined;
 	if (byLine && byRange) {
@@ -126,13 +140,16 @@ export async function readFile(
 	let blob: BlobResult;
 	let renamedFrom: string | undefined;
 	try {
-		blob = await env.blobs.read(input.ref, path);
+		blob = await env.blobs.read(input.ref, path, env.signal);
 		if (blob.kind === "missing" && input.ref === "base") {
 			const old = env.ws.renamedFrom(path);
 			if (old !== undefined) {
 				if (env.ws.excluded(old)) return excludedError();
-				blob = await env.blobs.read("base", old);
-				if (blob.kind === "text") renamedFrom = old;
+				const oldBlob = await env.blobs.read("base", old, env.signal);
+				if (oldBlob.kind === "text") {
+					blob = oldBlob;
+					renamedFrom = old;
+				}
 			}
 		}
 	} catch (err) {
@@ -143,7 +160,8 @@ export async function readFile(
 	}
 	if (blob.kind !== "text") return fileError(blob);
 
-	const lines = splitLines(blob.text).map((text, i) => ({ n: i + 1, text }));
+	const split = splitLines(blob.text);
+	const lines = split.lines.map((text, i) => ({ n: i + 1, text }));
 	let offset = input.offset;
 	let limit = input.limit;
 	const notes: string[] =
@@ -165,5 +183,13 @@ export async function readFile(
 		maxLimit: MAX_LIMIT,
 		notes,
 	});
-	return { ...capPageBytes(page), bytes: blob.bytes };
+	const capped = capPageBytes(page);
+	const cutCount = capped.items.filter((item) => split.cut.has(item.n)).length;
+	if (cutCount > 0) {
+		capped.notes = [
+			...capped.notes,
+			`${cutCount} ${cutCount === 1 ? "line" : "lines"} cut at ${MAX_LINE_CHARS} characters`,
+		];
+	}
+	return { ...capped, bytes: blob.bytes };
 }

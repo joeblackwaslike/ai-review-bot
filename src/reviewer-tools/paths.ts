@@ -5,6 +5,14 @@ const badPath = (message: string): ToolError => ({
 	message,
 });
 
+function hasControlCharacter(path: string): boolean {
+	for (let i = 0; i < path.length; i++) {
+		const code = path.charCodeAt(i);
+		if (code < 0x20 || code === 0x7f) return true;
+	}
+	return false;
+}
+
 /** Normalize a repo-relative path, rejecting anything that could escape the repo or touch .git. */
 export function normalizeRepoPath(
 	path: string,
@@ -12,6 +20,9 @@ export function normalizeRepoPath(
 	if (path.startsWith("/")) return badPath("absolute paths are not allowed");
 	if (path.includes("\\")) return badPath("backslashes are not allowed");
 	if (path.includes("\0")) return badPath("NUL is not allowed");
+	if (hasControlCharacter(path)) {
+		return badPath("control characters are not allowed");
+	}
 	const segments: string[] = [];
 	for (const segment of path.split("/")) {
 		if (segment === "" || segment === ".") continue;

@@ -10,6 +10,7 @@ const run = promisify(execFile);
 interface FixtureOptions {
 	symlinks?: Record<string, string>;
 	second?: Record<string, string | Buffer | null>;
+	gitlinks?: Record<string, string>;
 }
 
 async function git(dir: string, ...args: string[]): Promise<string> {
@@ -39,7 +40,22 @@ async function put(
 	await writeFile(full, content);
 }
 
-/** Build a real git repo in a temp dir with a base commit (`files`, `symlinks`) and a head commit (`second`; null deletes). */
+async function stageGitlinks(
+	dir: string,
+	gitlinks: Record<string, string>,
+): Promise<void> {
+	for (const [rel, sha] of Object.entries(gitlinks)) {
+		await git(
+			dir,
+			"update-index",
+			"--add",
+			"--cacheinfo",
+			`160000,${sha},${rel}`,
+		);
+	}
+}
+
+/** Build a real git repo in a temp dir with a base commit (`files`, `symlinks`, `gitlinks` as path to commit sha) and a head commit (`second`; null deletes) that keeps the gitlinks. */
 export async function makeFixtureRepo(
 	files: Record<string, string | Buffer>,
 	opts: FixtureOptions = {},
@@ -56,6 +72,7 @@ export async function makeFixtureRepo(
 			await symlink(target, join(dir, rel));
 		}
 		await git(dir, "add", "-A");
+		await stageGitlinks(dir, opts.gitlinks ?? {});
 		await git(dir, "commit", "-q", "--allow-empty", "-m", "base");
 		const baseSha = await git(dir, "rev-parse", "HEAD");
 		for (const [rel, content] of Object.entries(opts.second ?? {})) {
@@ -63,6 +80,7 @@ export async function makeFixtureRepo(
 			else await put(dir, rel, content);
 		}
 		await git(dir, "add", "-A");
+		await stageGitlinks(dir, opts.gitlinks ?? {});
 		await git(dir, "commit", "-q", "--allow-empty", "-m", "head");
 		const headSha = await git(dir, "rev-parse", "HEAD");
 		return { dir, baseSha, headSha };

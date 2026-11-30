@@ -2,7 +2,7 @@ import { rm } from "node:fs/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { makeFixtureRepo } from "./fixture-repo.js";
 import { gitShowReader } from "./git-show-reader.js";
-import { readFile } from "./read-file.js";
+import { type ReadFileInput, readFile } from "./read-file.js";
 import type { BlobReader, Workspace } from "./types.js";
 
 const dirs: string[] = [];
@@ -221,6 +221,22 @@ describe("readFile content", () => {
 		const page = await readFile(env, { path: "a.txt", ref: "head" });
 		if ("error" in page) throw new Error(page.message);
 		expect(page.items[0]?.text).toHaveLength(500);
+		expect(page.notes).toEqual(["1 line cut at 500 characters"]);
+	});
+
+	it("counts every cut line on the page in the note", async () => {
+		const long = "y".repeat(501);
+		const { env } = await setup({ "a.txt": `${long}\nshort\n${long}\n` });
+		const page = await readFile(env, { path: "a.txt", ref: "head" });
+		if ("error" in page) throw new Error(page.message);
+		expect(page.notes).toEqual(["2 lines cut at 500 characters"]);
+	});
+
+	it("adds no cut note when no line is cut", async () => {
+		const { env } = await setup({ "a.txt": `${"z".repeat(500)}\n` });
+		const page = await readFile(env, { path: "a.txt", ref: "head" });
+		if ("error" in page) throw new Error(page.message);
+		expect(page.notes).toEqual([]);
 	});
 
 	it("reads each side from its own commit", async () => {
@@ -246,6 +262,40 @@ describe("readFile renames", () => {
 		const page = await readFile(env, { path: "new.ts", ref: "base" });
 		if ("error" in page) throw new Error(page.message);
 		expect(page.items[0]?.text).toBe("content");
+		expect(page.notes).toEqual(["read base path old.ts (renamed from)"]);
+	});
+
+	it("returns not_found when the renamed-from path is missing on base too", async () => {
+		const { env } = await setup(
+			{ "a.txt": "x\n" },
+			{ second: { "new.ts": "content\n" } },
+			{ renamedFrom: (p) => (p === "new.ts" ? "old.ts" : undefined) },
+		);
+		expect(await readFile(env, { path: "new.ts", ref: "base" })).toMatchObject({
+			error: "not_found",
+		});
+	});
+
+	it("keeps not_found for the requested path when the renamed-from path is binary", async () => {
+		const { env } = await setup(
+			{ "old.bin": "ab\0cd" },
+			{ second: { "old.bin": null, "new.ts": "content\n" } },
+			{ renamedFrom: (p) => (p === "new.ts" ? "old.bin" : undefined) },
+		);
+		expect(await readFile(env, { path: "new.ts", ref: "base" })).toMatchObject({
+			error: "not_found",
+		});
+	});
+
+	it("keeps not_found for the requested path when the renamed-from path is a directory", async () => {
+		const { env } = await setup(
+			{ "d/a.txt": "x\n" },
+			{},
+			{ renamedFrom: (p) => (p === "new.ts" ? "d" : undefined) },
+		);
+		expect(await readFile(env, { path: "new.ts", ref: "base" })).toMatchObject({
+			error: "not_found",
+		});
 	});
 
 	it("reads base's own file when the path exists there even if it was also a rename target", async () => {
@@ -305,27 +355,10 @@ describe("readFile errors", () => {
 	});
 
 	it("returns submodule for a gitlink", async () => {
-		const repo = await makeFixtureRepo({ "a.txt": "x\n" });
-		dirs.push(repo.dir);
-		const { execFileSync } = await import("node:child_process");
-		const opts = { cwd: repo.dir };
-		execFileSync(
-			"git",
-			["update-index", "--add", "--cacheinfo", `160000,${repo.baseSha},sub`],
-			opts,
+		const { env } = await setup(
+			{ "a.txt": "x\n" },
+			{ gitlinks: { sub: "1".repeat(40) } },
 		);
-		execFileSync(
-			"git",
-			["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "sub"],
-			opts,
-		);
-		const headSha = execFileSync("git", ["rev-parse", "HEAD"], opts)
-			.toString()
-			.trim();
-		const env = {
-			blobs: gitShowReader(repo.dir, { ...repo, headSha }),
-			ws: workspace(),
-		};
 		expect(await readFile(env, { path: "sub", ref: "head" })).toMatchObject({
 			error: "submodule",
 		});
@@ -409,8 +442,135 @@ describe("readFile errors", () => {
 			expect(result).toMatchObject({ error: code });
 			expect(read).not.toHaveBeenCalled();
 		} else {
-			expect(read).toHaveBeenCalledWith("head", "a.txt");
+			expect(read).toHaveBeenCalledWith("head", "a.txt", undefined);
 		}
+	});
+});
+
+describe("readFile input validation", () => {
+	it.each([
+		["missing path", { ref: "head" }, "bad_path"],
+		["numeric path", { path: 5, ref: "head" }, "bad_path"],
+		["unknown ref", { path: "a.txt", ref: "bogus" }, "bad_args"],
+		["missing ref", { path: "a.txt" }, "bad_args"],
+	])("returns %s as a ToolError without reading", async (_n, input, code) => {
+		const read = vi.fn();
+		const { env } = await setup({ "a.txt": "x\n" });
+		const result = await readFile(
+			{ ...env, blobs: { read } },
+			input as unknown as ReadFileInput,
+		);
+		expect(result).toMatchObject({ error: code });
+		expect(read).not.toHaveBeenCalled();
+	});
+
+	it("checks exclusion after normalizing the path", async () => {
+		const read = vi.fn();
+		const { env } = await setup(
+			{ "a.txt": "x\n" },
+			{},
+			{ excluded: (p) => p === "secret.ts" },
+		);
+		const result = await readFile(
+			{ ...env, blobs: { read } },
+			{ path: "./secret.ts", ref: "head" },
+		);
+		expect(result).toMatchObject({ error: "excluded" });
+		expect(read).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		{ around_line: 0 },
+		{ around_line: 1.5 },
+		{ limit: Number.NaN },
+		{ window: 3 },
+		{ around_line: 5, window: -1 },
+		{ around_line: "5" },
+		{ offset: "1" },
+		{ limit: "5" },
+	])("returns bad_args for %j", async (extra) => {
+		const { env } = await setup({ "a.txt": numbered(20) });
+		const result = await readFile(env, {
+			path: "a.txt",
+			ref: "head",
+			...extra,
+		} as unknown as ReadFileInput);
+		expect(result).toMatchObject({ error: "bad_args" });
+	});
+
+	it("passes the abort signal to the blob reader", async () => {
+		const read = vi.fn().mockResolvedValue({ kind: "missing" });
+		const signal = new AbortController().signal;
+		await readFile(
+			{ blobs: { read }, ws: workspace(), signal },
+			{ path: "a.txt", ref: "head" },
+		);
+		expect(read).toHaveBeenCalledWith("head", "a.txt", signal);
+	});
+});
+
+describe("readFile around_line arithmetic", () => {
+	const ns = async (extra: Partial<ReadFileInput>, lines = 300) => {
+		const { env } = await setup({ "a.txt": numbered(lines) });
+		const page = await readFile(env, {
+			path: "a.txt",
+			ref: "head",
+			...extra,
+		});
+		if ("error" in page) throw new Error(page.message);
+		return page.items.map((i) => i.n);
+	};
+
+	it("starts at line 1 for around_line 2 with window 5", async () => {
+		expect(await ns({ around_line: 2, window: 5 })).toEqual([
+			1, 2, 3, 4, 5, 6, 7,
+		]);
+	});
+
+	it("returns exactly the target line for window 0", async () => {
+		expect(await ns({ around_line: 5, window: 0 })).toEqual([5]);
+	});
+
+	it("uses the default window of 60 on each side", async () => {
+		const got = await ns({ around_line: 100 });
+		expect(got[0]).toBe(40);
+		expect(got.at(-1)).toBe(160);
+		expect(got).toHaveLength(121);
+	});
+});
+
+describe("readFile real repository paths", () => {
+	it("reads a path with dot segments and a space after normalizing it", async () => {
+		const { env } = await setup({ "d/a b.txt": "spaced\n" });
+		const page = await readFile(env, { path: "d/./a b.txt", ref: "head" });
+		if ("error" in page) throw new Error(page.message);
+		expect(page.items[0]?.text).toBe("spaced");
+	});
+
+	it("reads a non-ASCII file name", async () => {
+		const { env } = await setup({ "é.txt": "accent\n" });
+		const page = await readFile(env, { path: "é.txt", ref: "head" });
+		if ("error" in page) throw new Error(page.message);
+		expect(page.items[0]?.text).toBe("accent");
+	});
+
+	it("reads a file name containing a colon", async () => {
+		const { env } = await setup({ "x:y.txt": "colon\n" });
+		const page = await readFile(env, { path: "x:y.txt", ref: "head" });
+		if ("error" in page) throw new Error(page.message);
+		expect(page.items[0]?.text).toBe("colon");
+	});
+
+	it("returns a committed symlink as its target text, never the target's content", async () => {
+		const { env } = await setup(
+			{ "real.txt": "REAL CONTENT\n" },
+			{ symlinks: { "link.txt": "real.txt", "out.txt": "/etc/hosts" } },
+		);
+		const link = await readFile(env, { path: "link.txt", ref: "head" });
+		const out = await readFile(env, { path: "out.txt", ref: "head" });
+		if ("error" in link || "error" in out) throw new Error("read failed");
+		expect(link.items.map((i) => i.text)).toEqual(["real.txt"]);
+		expect(out.items.map((i) => i.text)).toEqual(["/etc/hosts"]);
 	});
 });
 
@@ -430,5 +590,31 @@ describe("readFile byte cap", () => {
 		expect(page.returned).toBeLessThan(500);
 		expect(page.next_offset).toBe(page.returned);
 		expect(page.notes.join(" ")).toMatch(/64 KiB/);
+	});
+
+	it("returns exactly 163 lines of 400 bytes under the 64 KiB cap", async () => {
+		const wide = `${Array.from({ length: 500 }, () => "x".repeat(400)).join("\n")}\n`;
+		const { env } = await setup({ "wide.txt": wide });
+		const page = await readFile(env, {
+			path: "wide.txt",
+			ref: "head",
+			limit: 500,
+		});
+		if ("error" in page) throw new Error(page.message);
+		expect(page.returned).toBe(163);
+		expect(page.next_offset).toBe(163);
+	});
+
+	it("counts bytes, not characters, for multibyte lines", async () => {
+		const wide = `${Array.from({ length: 200 }, () => "é".repeat(500)).join("\n")}\n`;
+		const { env } = await setup({ "wide.txt": wide });
+		const page = await readFile(env, {
+			path: "wide.txt",
+			ref: "head",
+			limit: 200,
+		});
+		if ("error" in page) throw new Error(page.message);
+		expect(page.returned).toBe(65);
+		expect(page.next_offset).toBe(65);
 	});
 });

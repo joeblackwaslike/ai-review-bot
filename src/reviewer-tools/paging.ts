@@ -11,12 +11,16 @@ interface PaginateOptions {
 
 /** Slice `all` into one page, clamping `limit` to `maxLimit` and reporting the effective values. */
 export function paginate<T>(all: T[], opts: PaginateOptions): Page<T> {
-	const offset = Number.isFinite(opts.offset)
-		? Math.max(0, Math.floor(opts.offset as number))
-		: 0;
-	const requested = Number.isFinite(opts.limit)
-		? Math.floor(opts.limit as number)
-		: opts.defaultLimit;
+	const rawOffset = opts.offset;
+	const rawLimit = opts.limit;
+	const offset =
+		rawOffset !== undefined && Number.isFinite(rawOffset)
+			? Math.max(0, Math.floor(rawOffset))
+			: 0;
+	const requested =
+		rawLimit !== undefined && Number.isFinite(rawLimit)
+			? Math.floor(rawLimit)
+			: opts.defaultLimit;
 	const limit = Math.min(Math.max(1, requested), opts.maxLimit);
 	const notes = [...(opts.notes ?? [])];
 	if (limit !== requested) notes.push(`limit clamped to ${limit}`);

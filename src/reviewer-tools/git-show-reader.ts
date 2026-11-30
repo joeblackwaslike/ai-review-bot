@@ -34,6 +34,30 @@ function isAbsentPath(err: unknown): boolean {
 	return code === 128 && ABSENT_PATH.test(String(stderr));
 }
 
+async function isGitlink(
+	dir: string,
+	sha: string,
+	path: string,
+	signal?: AbortSignal,
+): Promise<boolean> {
+	try {
+		const out = await git(
+			dir,
+			["--literal-pathspecs", "ls-tree", sha, "--", path],
+			signal,
+		);
+		return out.toString().startsWith("160000 commit ");
+	} catch {
+		return false;
+	}
+}
+
+function isGitlinkMiss(err: unknown): boolean {
+	if (typeof err !== "object" || err === null) return false;
+	const { code, stderr } = err as { code?: unknown; stderr?: unknown };
+	return code === 128 && /could not get object info/i.test(String(stderr));
+}
+
 async function commitExists(
 	dir: string,
 	sha: string,
@@ -77,6 +101,9 @@ export function gitShowReader(
 					.toString()
 					.trim();
 			} catch (err) {
+				if (isGitlinkMiss(err) && (await isGitlink(dir, sha, path, signal))) {
+					return { kind: "submodule" };
+				}
 				if (isAbsentPath(err) && (await commitExists(dir, sha, signal))) {
 					return { kind: "missing" };
 				}
