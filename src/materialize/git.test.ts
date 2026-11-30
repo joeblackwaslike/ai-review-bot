@@ -82,6 +82,7 @@ describe("runGit", () => {
 		expect(err.message).not.toContain("s3cret");
 		expect(err.message).toContain("https://***@example.invalid/x.git");
 		expect(err.args.join(" ")).not.toContain("s3cret");
+		expect(err.stderr).not.toContain("s3cret");
 	});
 
 	it("redacts credentials echoed in stderr", async () => {
@@ -95,11 +96,13 @@ describe("runGit", () => {
 
 	it("truncates the message stderr to 4096 chars but keeps the full stderr field", async () => {
 		const loud = await shim(
-			`head -c 10000 /dev/zero | tr '\\0' 'x' >&2\nexit 1`,
+			`printf BEGIN- >&2; head -c 10000 /dev/zero | tr '\\0' 'x' >&2\nexit 1`,
 		);
 		const err = await failure(["fetch"], { env: loud });
-		expect(err.stderr.length).toBe(10_000);
-		expect(err.message.length).toBeLessThan(4096 + 200);
+		expect(err.stderr.length).toBe(10_006);
+		const shown = err.message.slice(err.message.indexOf("): ") + 3);
+		expect(shown.startsWith("BEGIN-xxx")).toBe(true);
+		expect(shown.length).toBe(4096);
 		expect(err.exitCode).toBe(1);
 	});
 
@@ -109,6 +112,7 @@ describe("runGit", () => {
 		});
 		expect(err.code).toBe("ENOENT");
 		expect(err.cause).toBeInstanceOf(Error);
+		expect((err.cause as Error).message).toMatch(/ENOENT/);
 	});
 
 	it("does not crash when git exits before reading stdin", async () => {
