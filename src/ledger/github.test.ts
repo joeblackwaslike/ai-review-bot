@@ -574,7 +574,7 @@ describe("reviewer identity in the ledger", () => {
 		resolvedBy: { login: "joe" },
 		comments: {
 			pageInfo: { hasNextPage: false },
-			nodes: [node(commentId), node(commentId + 1, { body: "fixed" })],
+			nodes: [node(commentId), node(commentId + 1, { body: "ok" })],
 		},
 	});
 	const octokitFor = (

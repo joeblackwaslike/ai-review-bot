@@ -27,6 +27,8 @@ export interface LedgerEntry {
 	decidedBy: "author" | "reviewer" | null;
 	reason: string | null;
 	evidence: string[];
+	/** Fixed only by a bare reply with no commit reference; a P0/P1 restatement still posts. */
+	bare?: boolean;
 }
 
 export type Ledger = LedgerEntry[];

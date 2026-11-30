@@ -10,6 +10,8 @@ export interface ReplyDisposition {
 	status: "deferred" | "rejected" | "fixed" | "acknowledged";
 	reason: string;
 	evidence: string[];
+	/** Set when only a bare "fixed" reply, with no commit reference, settled it. */
+	bare?: boolean;
 }
 
 const FIX_VERBS =
@@ -24,6 +26,12 @@ export const REJECTED =
 	/\bintentional(ly)?\b|\bno change\b|\bby design\b|no defect|working as intended|won'?t fix|not a (bug|problem|issue)|\bkept (it |this )?as[- ]is\b|\balready done\b/i;
 export const FIX_REF =
 	/\bfixed in\b|\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b/i;
+
+/** A short reply that says only fixed, done, addressed or resolved. */
+export const BARE_FIXED =
+	/^\W*(?:(?:all\s+)?(?:fixed|done|addressed|resolved))(?:\s+(?:now|thanks|thank you))?\W*$/i;
+const REOPENED =
+	/\bnot (?:been )?(?:fixed|addressed|resolved|done)\b|\b(?:isn'?t|wasn'?t|hasn'?t been) (?:fixed|addressed|resolved)\b|\bstill (?:broken|an? (?:issue|problem|bug)|not (?:fixed|working)|failing)\b/i;
 
 const AGREES =
 	/(?:^|[.!?\n]\s*)(?:good catch|you'?re (?:absolutely |totally )?right|agreed|makes sense|fair point|thanks for catching)\b/gi;
@@ -68,6 +76,10 @@ export function classifyReplies(
 ): ReplyDisposition | null {
 	const deciders = replies.filter(isDecider);
 	for (const [status, re] of PATTERNS) {
+		if (status === "acknowledged") {
+			const bare = classifyBare(deciders);
+			if (bare) return bare;
+		}
 		const hits = deciders.filter((r) => re.test(r.body));
 		if (hits.length) {
 			return {
@@ -78,4 +90,19 @@ export function classifyReplies(
 		}
 	}
 	return null;
+}
+
+function classifyBare(deciders: DecisionReply[]): ReplyDisposition | null {
+	const newest = deciders
+		.filter((r) => BARE_FIXED.test(r.body) || REOPENED.test(r.body))
+		.sort((a, b) => (a.createdAt || "").localeCompare(b.createdAt || ""))
+		.at(-1);
+	if (!newest || !BARE_FIXED.test(newest.body) || REOPENED.test(newest.body))
+		return null;
+	return {
+		status: "fixed",
+		reason: newest.body,
+		evidence: [`${newest.createdAt || "unknown"}|${newest.body}`],
+		bare: true,
+	};
 }

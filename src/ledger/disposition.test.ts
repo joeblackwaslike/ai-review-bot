@@ -143,3 +143,64 @@ describe("classifyReplies", () => {
 		});
 	});
 });
+
+describe("bare fixed replies", () => {
+	it.each([
+		"fixed",
+		"Done.",
+		"Addressed!",
+		"resolved",
+	])("marks %s fixed and bare", (body) => {
+		const d = classifyReplies([reply(body)], anyone);
+		expect(d?.status).toBe("fixed");
+		expect(d?.bare).toBe(true);
+	});
+
+	it("does not flag a commit-ref fix as bare", () => {
+		const d = classifyReplies([reply("addressed in abc123d")], anyone);
+		expect(d?.status).toBe("fixed");
+		expect(d?.bare).toBeUndefined();
+	});
+
+	it.each([
+		"not fixed",
+		"fixed? no",
+		"this is not fixed yet",
+	])("does not match %s", (body) => {
+		expect(classifyReplies([reply(body)], anyone)).toBeNull();
+	});
+
+	it.each([
+		"actually, this is not fixed",
+		"still broken",
+		"still an issue",
+	])("lets a later %s reopen the entry", (later) => {
+		const d = classifyReplies(
+			[reply("fixed", "dev", "2026-01-01"), reply(later, "dev", "2026-01-02")],
+			anyone,
+		);
+		expect(d).toBeNull();
+	});
+
+	it("lets a later bare fixed win over an earlier reopen", () => {
+		const d = classifyReplies(
+			[
+				reply("still broken", "dev", "2026-01-01"),
+				reply("done", "dev", "2026-01-02"),
+			],
+			anyone,
+		);
+		expect(d?.status).toBe("fixed");
+	});
+
+	it("keeps a commit-ref fix even when a later reply says not fixed", () => {
+		const d = classifyReplies(
+			[
+				reply("fixed in a1b2c3d4", "dev", "2026-01-01"),
+				reply("not fixed", "dev", "2026-01-02"),
+			],
+			anyone,
+		);
+		expect(d?.status).toBe("fixed");
+	});
+});

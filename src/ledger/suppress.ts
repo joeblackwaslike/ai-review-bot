@@ -1,6 +1,6 @@
 import type { ClaimLike } from "../claim-dedupe.js";
 import { recoverLocation } from "../review-state.js";
-import { findOpenMatch, findSettledMatch } from "./match.js";
+import { findOpenMatch, findSettledMatch, reVerifies } from "./match.js";
 import { isSettled, type Ledger, type LedgerEntry } from "./types.js";
 
 export interface Suppressed<T> {
@@ -21,7 +21,7 @@ export function suppressSettled<T extends ClaimLike>(
 	for (const finding of findings) {
 		const named = declared?.(finding);
 		const entry = named
-			? isSettled(named)
+			? isSettled(named) && !reVerifies(named, finding)
 				? named
 				: null
 			: findSettledMatch(finding, ledger);

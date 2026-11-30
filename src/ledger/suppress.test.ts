@@ -345,3 +345,34 @@ describe("declared repeats", () => {
 		expect(out.review.inline_comments).toEqual([unrelated]);
 	});
 });
+
+describe("bare-fixed entries", () => {
+	const bareFixed: LedgerEntry = {
+		...settled,
+		severity: "P2",
+		status: "fixed",
+		bare: true,
+	};
+
+	it("suppresses a P2 restatement", () => {
+		const { kept } = suppressSettled(
+			[{ ...repeat, severity: "P2" }],
+			[bareFixed],
+		);
+		expect(kept).toEqual([]);
+	});
+
+	it("lets a P1 restatement post", () => {
+		const finding = { ...repeat, severity: "P1" };
+		const { kept } = suppressSettled([finding], [bareFixed]);
+		expect(kept).toEqual([finding]);
+	});
+
+	it("still suppresses a P1 restatement of a commit-ref fix", () => {
+		const { kept } = suppressSettled(
+			[{ ...repeat, severity: "P1" }],
+			[{ ...bareFixed, bare: undefined }],
+		);
+		expect(kept).toEqual([]);
+	});
+});
