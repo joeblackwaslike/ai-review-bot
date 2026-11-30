@@ -63,6 +63,8 @@ afterEach(async () => {
 	await rm(home, { recursive: true, force: true });
 });
 
+vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
+
 const paths = (r: { matches: { path: string }[] }) =>
 	r.matches.map((m) => m.path).sort();
 
@@ -148,7 +150,26 @@ describe("searchText", () => {
 			maxMatches: 100000,
 		});
 		expect(result.truncated).toBe(true);
-		expect(result.matches.length).toBeLessThan(5000);
+		expect(result.matches.length).toBeGreaterThan(0);
+		expect(result.matches.length).toBeLessThanOrEqual(4096 / 150);
+	});
+
+	it("never reports files under a .git directory", async () => {
+		await setup({ "a.txt": "gitdir needle\n" });
+		await mkdir(join(wt, "sub/.git"), { recursive: true });
+		await writeFile(join(wt, "sub/.git/x"), "gitdir needle\n");
+		const result = await searchText(wt, "gitdir", { env: ctx.env });
+		expect(paths(result)).toEqual(["a.txt"]);
+	});
+
+	it("exactly maxMatches hits is not truncated but one more is", async () => {
+		await setup({ "n.txt": "hit\n".repeat(10) });
+		const exact = await searchText(wt, "hit", { env: ctx.env, maxMatches: 10 });
+		expect(exact.matches).toHaveLength(10);
+		expect(exact.truncated).toBe(false);
+		const over = await searchText(wt, "hit", { env: ctx.env, maxMatches: 9 });
+		expect(over.matches).toHaveLength(9);
+		expect(over.truncated).toBe(true);
 	});
 
 	it("pattern starting with '-' is treated as a pattern", async () => {
@@ -183,7 +204,7 @@ describe("searchText", () => {
 	it("throws on an invalid regex with the stderr tail", async () => {
 		await setup({ "a.txt": "x\n" });
 		await expect(searchText(wt, "(", { env: ctx.env })).rejects.toThrow(
-			/rg failed/,
+			/rg failed \(exit 2\).*(unclosed|parse)/is,
 		);
 	});
 

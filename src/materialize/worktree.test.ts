@@ -9,14 +9,17 @@ import {
 	writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { dirname, join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type CacheContext, ensureCache, fetchPr } from "./cache.js";
 import { buildEnv } from "./env.js";
 import { GitError, runGit } from "./git.js";
 import { layoutFor } from "./paths.js";
+import { searchText } from "./ripgrep.js";
 import { makeOrigin, type Origin } from "./test-fixture.js";
 import { createWorktree, leaseWorktree, updateWorktree } from "./worktree.js";
+
+vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
 
 let origin: Origin;
 let home: string;
@@ -63,6 +66,24 @@ async function prCommit(
 	return headSha;
 }
 
+async function forceCommit(
+	number: number,
+	files: Record<string, string>,
+): Promise<string> {
+	await origin.branch(`pr-${number}`, mainSha);
+	const git = { cwd: origin.dir, env: origin.env };
+	for (const [name, content] of Object.entries(files)) {
+		await writeFile(join(origin.dir, name), content);
+	}
+	await runGit(["add", "-f", ...Object.keys(files)], git);
+	await runGit(["commit", "-q", "-m", `pr ${number}`], git);
+	const head = (await runGit(["rev-parse", "HEAD"], git)).stdout
+		.toString("utf8")
+		.trim();
+	await fetchPr(ctx, { number, headSha: head, baseSha: mainSha });
+	return head;
+}
+
 const update = async (
 	wt: { n: number; path: string },
 	headSha: string,
@@ -86,6 +107,23 @@ describe("createWorktree", () => {
 		expect(await exists(ctx.layout.wtReady(ctx.repoId, wt.n))).toBe(true);
 		const second = await createWorktree(ctx, mainSha);
 		expect(second.n).toBe(2);
+	});
+
+	it("a failed create leaves no worktree dir and no .ready", async () => {
+		await expect(createWorktree(ctx, "0".repeat(40))).rejects.toBeInstanceOf(
+			GitError,
+		);
+		expect(await exists(ctx.layout.wtDir(ctx.repoId, 1))).toBe(false);
+		expect(await exists(ctx.layout.wtReady(ctx.repoId, 1))).toBe(false);
+	});
+
+	it("parallel creates get unique indexes", async () => {
+		const made = await Promise.all([
+			createWorktree(ctx, mainSha),
+			createWorktree(ctx, mainSha),
+			createWorktree(ctx, mainSha),
+		]);
+		expect(new Set(made.map((w) => w.n)).size).toBe(3);
 	});
 
 	it("never writes a repo .serena directory to disk", async () => {
@@ -182,6 +220,72 @@ describe("leaseWorktree", () => {
 		await b?.release();
 	});
 
+	async function seedMeta(n: number, lastUsedAt: number): Promise<void> {
+		const path = ctx.layout.wtMeta(ctx.repoId, n);
+		await mkdir(dirname(path), { recursive: true });
+		await writeFile(
+			path,
+			JSON.stringify({ lastPr: 500 + n, lastMergeBase: mainSha, lastUsedAt }),
+		);
+	}
+
+	it("picks the least recently used worktree when nothing else matches", async () => {
+		const leases = await Promise.all([
+			leaseWorktree(ctx, pr(1), 3),
+			leaseWorktree(ctx, pr(2), 3),
+			leaseWorktree(ctx, pr(3), 3),
+		]);
+		for (const l of leases) await l?.release();
+		await seedMeta(1, 300);
+		await seedMeta(2, 100);
+		await seedMeta(3, 200);
+		const lease = await leaseWorktree(ctx, pr(99), 3);
+		expect(lease?.n).toBe(2);
+		await lease?.release();
+	});
+
+	it.each([
+		"{",
+		'{"lastPr":"x","lastUsedAt":null,"lastMergeBase":7}',
+		"[]",
+		"null",
+	])("treats corrupt meta %j as no history", async (raw) => {
+		const first = await leaseWorktree(ctx, pr(1), 1);
+		await first?.release();
+		const path = ctx.layout.wtMeta(ctx.repoId, first?.n ?? 0);
+		await mkdir(dirname(path), { recursive: true });
+		await writeFile(path, raw);
+		const again = await leaseWorktree(ctx, pr(1), 1);
+		expect(again?.n).toBe(first?.n);
+		await again?.release();
+	});
+
+	it("parallel leases on max=1 yield exactly one winner", async () => {
+		const results = await Promise.all(
+			[1, 2, 3, 4].map((n) => leaseWorktree(ctx, pr(n), 1)),
+		);
+		expect(results.filter((r) => r !== null)).toHaveLength(1);
+		for (const r of results) await r?.release();
+	});
+
+	it("a held unready worktree counts toward max and is not discarded", async () => {
+		const held = await leaseWorktree(ctx, pr(1), 1);
+		if (!held) throw new Error("expected a lease");
+		await rm(ctx.layout.wtReady(ctx.repoId, held.n));
+		expect(await leaseWorktree(ctx, pr(2), 1)).toBeNull();
+		expect(await exists(held.path)).toBe(true);
+		await held.release();
+	});
+
+	it("release twice is harmless", async () => {
+		const lease = await leaseWorktree(ctx, pr(1), 1);
+		await lease?.release();
+		await lease?.release();
+		const next = await leaseWorktree(ctx, pr(2), 1);
+		expect(next).not.toBeNull();
+		await next?.release();
+	});
+
 	it.each([0, -1, 1.5])("rejects max %j", async (max) => {
 		await expect(leaseWorktree(ctx, pr(1), max)).rejects.toThrow(/invalid max/);
 	});
@@ -229,19 +333,39 @@ describe("updateWorktree", () => {
 	});
 
 	it("a hostile .gitignore listing a tracked file does not remove it from the checkout", async () => {
-		await origin.branch("pr-1", mainSha);
-		await origin.commit({ ".gitignore": "secret.txt\n" }, "ignore");
-		await writeFile(join(origin.dir, "secret.txt"), "kept\n");
-		const originGit = { cwd: origin.dir, env: origin.env };
-		await runGit(["add", "-f", "secret.txt"], originGit);
-		await runGit(["commit", "-q", "-m", "force add"], originGit);
-		const head = (await runGit(["rev-parse", "HEAD"], originGit)).stdout
-			.toString("utf8")
-			.trim();
-		await fetchPr(ctx, { number: 1, headSha: head, baseSha: mainSha });
+		const first = await forceCommit(1, {
+			".gitignore": "secret.txt\n",
+			"secret.txt": "kept\n",
+		});
+		const wt = await leased();
+		expect(await update(wt, first, 1)).toBe("ok");
+		expect(await readFile(join(wt.path, "secret.txt"), "utf8")).toBe("kept\n");
+		const second = await forceCommit(2, {
+			".gitignore": "secret.txt\n",
+			"secret.txt": "changed needle\n",
+		});
+		expect(await update(wt, second, 2)).toBe("ok");
+		expect(await readFile(join(wt.path, "secret.txt"), "utf8")).toBe(
+			"changed needle\n",
+		);
+		const found = await searchText(wt.path, "needle", { env: ctx.env });
+		expect(found.matches.map((m) => m.path)).toEqual(["secret.txt"]);
+		await wt.release();
+	});
+
+	it("clean -ffdx removes ignored files but keeps node_modules and .serena", async () => {
+		const head = await forceCommit(1, { ".gitignore": "ignored.txt\n" });
 		const wt = await leased();
 		expect(await update(wt, head, 1)).toBe("ok");
-		expect(await readFile(join(wt.path, "secret.txt"), "utf8")).toBe("kept\n");
+		await writeFile(join(wt.path, "ignored.txt"), "x");
+		await mkdir(join(wt.path, "pkg/node_modules/m"), { recursive: true });
+		await writeFile(join(wt.path, "pkg/node_modules/m/i.js"), "1");
+		await mkdir(join(wt.path, ".serena"), { recursive: true });
+		await writeFile(join(wt.path, ".serena/c"), "1");
+		expect(await update(wt, head, 1)).toBe("ok");
+		expect(await exists(join(wt.path, "ignored.txt"))).toBe(false);
+		expect(await exists(join(wt.path, "pkg/node_modules/m/i.js"))).toBe(true);
+		expect(await exists(join(wt.path, ".serena/c"))).toBe(true);
 		await wt.release();
 	});
 

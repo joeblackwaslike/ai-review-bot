@@ -51,6 +51,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup
 
+      - name: Install ripgrep
+        run: sudo apt-get update && sudo apt-get install -y ripgrep && rg --version
+
       - name: Test
         run: pnpm test --shard=${{ matrix.shard }}/2
 
