@@ -42,7 +42,7 @@ Not known: whether 17-round threads still occur after the code changes since Aug
 
 ## Design
 
-Phase 0, baseline. Add a script under `scripts/` that, for a list of PRs, prints rounds per bot, comments per round by severity, repeat share (title and body similarity against earlier comments of the same bot) and agent count. Run it on the last 30 merged PRs. Re-run it after each phase. The script is a read-only `gh` reader.
+Phase 0, baseline. Add a script under `scripts/` that, for a list of PRs, prints rounds per bot (the bot's submitted reviews from the reviews API), comments per round by severity, and repeat share (title and body similarity against earlier comments of the same bot). Agent count is not recoverable from GitHub, so it is not reported. Run it on the last 30 merged PRs. Re-run it after each phase. The script is a read-only `gh` reader.
 
 Phase 1, config and skill list.
 

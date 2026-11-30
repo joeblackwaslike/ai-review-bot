@@ -11,8 +11,14 @@ const BOT_PREFIXES = [
 	"geminireviewbot[bot]",
 ];
 
+type Account = { login: string } | null;
+
+type PullReview = { id: number; user: Account; state: string };
+
+type MergedPull = { number: number; merged_at: string | null };
+
 type ReviewComment = {
-	user: { login: string };
+	user: Account;
 	pull_request_review_id: number | null;
 	in_reply_to_id?: number | null;
 	body: string;
@@ -46,6 +52,7 @@ const limit = limitFlag >= 0 ? Number(flags[limitFlag + 1]) : 30;
 if (
 	!repo ||
 	!/^[\w.-]+\/[\w.-]+$/.test(repo) ||
+	repo.split("/").some((part) => part === "." || part === "..") ||
 	!Number.isInteger(limit) ||
 	limit < 1 ||
 	limit > 100
@@ -56,28 +63,36 @@ if (
 	process.exit(1);
 }
 
-const pulls = ghJson<{ number: number; title: string }[]>(
-	`repos/${repo}/pulls?state=all&per_page=${limit}`,
-);
+const mergedPulls = (): MergedPull[] => {
+	const merged: MergedPull[] = [];
+	for (let page = 1; merged.length < limit; page += 1) {
+		const batch = ghJson<MergedPull[]>(
+			`repos/${repo}/pulls?state=closed&per_page=100&page=${page}`,
+		);
+		if (batch.length === 0) break;
+		merged.push(...batch.filter((pull) => pull.merged_at !== null));
+	}
+	return merged.slice(0, limit);
+};
 
-for (const pull of pulls) {
+for (const pull of mergedPulls()) {
 	const raw = gh<ReviewComment>(
 		`repos/${repo}/pulls/${pull.number}/comments`,
-	).filter((c) => c.in_reply_to_id == null);
+	).filter((c) => c.in_reply_to_id == null && c.user);
 	const reviewIds = new Map<string, number[]>();
-	for (const c of raw) {
-		const bot = botOf(c.user.login);
-		if (!bot || c.pull_request_review_id === null) continue;
-		const ids = reviewIds.get(bot) ?? [];
-		if (!ids.includes(c.pull_request_review_id))
-			ids.push(c.pull_request_review_id);
-		reviewIds.set(bot, ids);
+	for (const review of gh<PullReview>(
+		`repos/${repo}/pulls/${pull.number}/reviews`,
+	)) {
+		const bot = review.user && botOf(review.user.login);
+		if (!bot || review.state === "PENDING") continue;
+		reviewIds.set(bot, [...(reviewIds.get(bot) ?? []), review.id]);
 	}
 	const comments: BaselineComment[] = [];
 	for (const c of raw) {
-		const bot = botOf(c.user.login);
+		const bot = c.user && botOf(c.user.login);
 		if (!bot || c.pull_request_review_id === null) continue;
 		const ids = [...(reviewIds.get(bot) ?? [])].sort((a, b) => a - b);
+		if (!ids.includes(c.pull_request_review_id)) continue;
 		comments.push({
 			bot,
 			severity: severityOf(c.body),
