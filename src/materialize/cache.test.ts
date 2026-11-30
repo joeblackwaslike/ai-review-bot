@@ -380,6 +380,41 @@ describe("fetchPr", { timeout: 30_000 }, () => {
 		).rejects.toBeInstanceOf(GitError);
 	});
 
+	it("does not try the pull ref after a transport failure", async () => {
+		const base = await origin.commit({ "a.txt": "a" }, "base");
+		await ensureCache(ctx);
+		const hex40 = "[0-9a-f]".repeat(40);
+		const { shimmed, log } = await logShim(
+			`for a in "$@"; do case "$a" in +${hex40}:refs/rb/pr/*/head) echo "fatal: unable to access: Could not resolve host" >&2; exit 128;; esac; done`,
+		);
+
+		await expect(
+			fetchPr(shimmed, { number: 3, headSha: "4".repeat(40), baseSha: base }),
+		).rejects.toThrow(/Could not resolve host/);
+
+		expect((await subcommands(log)).filter((c) => c === "fetch")).toHaveLength(
+			1,
+		);
+	});
+
+	it("rejects, not stale, when the fallback cannot find the base ref", async () => {
+		const base = await origin.commit({ "a.txt": "a" }, "base");
+		await ensureCache(ctx);
+		const hex40 = "[0-9a-f]".repeat(40);
+		const { shimmed } = await logShim(
+			`for a in "$@"; do case "$a" in +${hex40}:refs/rb/pr/*/head) echo "fatal: not our ref" >&2; exit 128;; +refs/pull/*) echo "fatal: couldn't find remote ref ${base}" >&2; exit 128;; esac; done`,
+		);
+
+		const err = await fetchPr(shimmed, {
+			number: 3,
+			headSha: "4".repeat(40),
+			baseSha: base,
+		}).catch((e: unknown) => e);
+
+		expect(err).toBeInstanceOf(GitError);
+		expect((err as GitError).message).toContain("(first attempt: ");
+	});
+
 	it("does not swallow a non-git failure from the first attempt", async () => {
 		const base = await origin.commit({ "a.txt": "a" }, "base");
 		await ensureCache(ctx);

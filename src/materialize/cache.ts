@@ -114,7 +114,7 @@ export async function ensureCache(ctx: CacheContext): Promise<void> {
 			await mkdir(dirname(cacheDir), { recursive: true });
 			await rename(partial, cacheDir);
 		} catch (err) {
-			await rm(partial, { recursive: true, force: true });
+			await rm(partial, { recursive: true, force: true }).catch(() => {});
 			throw err;
 		}
 	});
@@ -132,6 +132,9 @@ function fetchArgs(refspecs: string[]): string[] {
 		...refspecs,
 	];
 }
+
+const SHA_UNAVAILABLE_RE =
+	/not our ref|couldn't find remote ref|unadvertised object|does not allow request for unadvertised|did not match any file/i;
 
 const SHA_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
@@ -174,7 +177,9 @@ export async function fetchPr(
 			);
 			return { status: "ok" } as const;
 		} catch (err) {
-			if (!(err instanceof GitError)) throw err;
+			if (!(err instanceof GitError) || !SHA_UNAVAILABLE_RE.test(err.stderr)) {
+				throw err;
+			}
 			firstError = err;
 		}
 		try {
@@ -186,13 +191,15 @@ export async function fetchPr(
 				{ gitDir, env },
 			);
 		} catch (err) {
+			if (!(err instanceof GitError)) throw err;
 			if (
-				err instanceof GitError &&
-				/couldn't find remote ref/.test(err.stderr)
+				/couldn't find remote ref/.test(err.stderr) &&
+				err.stderr.includes(`refs/pull/${pr.number}/head`)
 			) {
 				return stale();
 			}
-			throw firstError;
+			err.message = `${err.message} (first attempt: ${firstError.message})`;
+			throw err;
 		}
 		const { stdout } = await runGit(["rev-parse", head], { gitDir, env });
 		return stdout.toString("utf8").trim() === pr.headSha
