@@ -1,10 +1,20 @@
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, rm, stat, symlink, writeFile } from "node:fs/promises";
+import {
+	chmod,
+	mkdir,
+	mkdtemp,
+	readFile,
+	rm,
+	stat,
+	symlink,
+	writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type CacheContext, ensureCache } from "./cache.js";
 import { buildEnv } from "./env.js";
+import { GitError } from "./git.js";
 import { layoutFor } from "./paths.js";
 import { searchText, withBaseWorktree } from "./ripgrep.js";
 import { makeOrigin, type Origin } from "./test-fixture.js";
@@ -161,7 +171,13 @@ describe("searchText", () => {
 	it("returns no matches without error when rg exits 1", async () => {
 		await setup({ "a.txt": "x\n" });
 		const result = await searchText(wt, "absent", { env: ctx.env });
-		expect(result).toEqual({ matches: [], truncated: false });
+		expect(result).toEqual({
+			matches: [],
+			truncated: false,
+			skipped: 0,
+			partial: false,
+			stderr: "",
+		});
 	});
 
 	it("throws on an invalid regex with the stderr tail", async () => {
@@ -217,17 +233,116 @@ describe("searchText", () => {
 		expect(result.matches).toEqual([
 			{ path: "ok.txt", line: 4, text: "hello" },
 		]);
+		expect(result.skipped).toBe(1);
+	});
+
+	it("throws on a non-JSON rg output line", async () => {
+		await setup({ "a.txt": "x\n" });
+		const env = {
+			...ctx.env,
+			PATH: await shimPath("#!/bin/sh\necho 'this is not json'\n"),
+		};
+		await expect(searchText(wt, "x", { env })).rejects.toThrow(/parse/i);
+	});
+
+	it("counts a match whose lines are undecodable as skipped", async () => {
+		await setup({ "a.txt": "x\n" });
+		const event = {
+			type: "match",
+			data: {
+				path: { text: "a.txt" },
+				lines: { bytes: Buffer.from([0xff, 0xfe]).toString("base64") },
+				line_number: 1,
+			},
+		};
+		const script = `#!/bin/sh\ncat <<'EOF'\n${JSON.stringify(event)}\nEOF\n`;
+		const env = { ...ctx.env, PATH: await shimPath(script) };
+		const result = await searchText(wt, "x", { env });
+		expect(result.matches).toEqual([]);
+		expect(result.skipped).toBe(1);
+	});
+
+	it.skipIf(process.getuid?.() === 0)(
+		"returns matches as partial with stderr when rg exits 2",
+		async () => {
+			await setup({ "a.txt": "needle\n" });
+			await mkdir(join(wt, "locked"));
+			await writeFile(join(wt, "locked/b.txt"), "needle\n");
+			await chmod(join(wt, "locked"), 0o000);
+			try {
+				const result = await searchText(wt, "needle", { env: ctx.env });
+				expect(result.partial).toBe(true);
+				expect(result.matches.map((m) => m.path)).toContain("a.txt");
+				expect(result.stderr).toMatch(/locked/);
+			} finally {
+				await chmod(join(wt, "locked"), 0o755);
+			}
+		},
+	);
+
+	it("ignores RIPGREP_CONFIG_PATH", async () => {
+		await setup({ "a.txt": "hit\nhit\nhit\n" });
+		const config = join(home, "rgrc");
+		await writeFile(config, "--max-count=1\n");
+		const result = await searchText(wt, "hit", {
+			env: { ...ctx.env, RIPGREP_CONFIG_PATH: config },
+		});
+		expect(result.matches).toHaveLength(3);
+	});
+
+	it("a huge single line does not zero out other matches", async () => {
+		await setup({
+			"big.txt": `${"y".repeat(2 * 1024 * 1024)}needle\n`,
+			"small.txt": "needle\n",
+		});
+		const result = await searchText(wt, "needle", { env: ctx.env });
+		expect(result.matches.map((m) => m.path)).toEqual(["small.txt"]);
+		expect(result.skipped).toBe(1);
+		expect(result.truncated).toBe(false);
+	});
+
+	it.each([
+		["maxMatches", 0],
+		["maxMatches", 1.5],
+		["maxBytes", -1],
+		["timeoutMs", Number.NaN],
+		["timeoutMs", Number.POSITIVE_INFINITY],
+	])("rejects invalid %s %j", async (key, value) => {
+		await setup({ "a.txt": "x\n" });
+		await expect(
+			searchText(wt, "x", { env: ctx.env, [key]: value }),
+		).rejects.toThrow(new RegExp(`invalid ${key}`));
+	});
+
+	it("bounds the stderr tail by bytes", async () => {
+		await setup({ "a.txt": "x\n" });
+		const env = {
+			...ctx.env,
+			PATH: await shimPath(
+				"#!/bin/sh\nhead -c 100000 /dev/zero | tr '\\0' 'e' >&2\nexit 2\n",
+			),
+		};
+		const err = await searchText(wt, "x", { env }).catch((e: Error) => e);
+		expect(err).toBeInstanceOf(Error);
+		expect((err as Error).message.length).toBeLessThan(2200);
 	});
 
 	it("kills rg on timeout", async () => {
 		await setup({ "a.txt": "x\n" });
+		const pidFile = join(home, "rg.pid");
 		const slowEnv = {
 			...ctx.env,
-			PATH: await shimPath("#!/bin/sh\nexec sleep 30\n"),
+			PATH: await shimPath(
+				`#!/bin/sh\necho $$ > '${pidFile}'\nexec sleep 30\n`,
+			),
 		};
 		await expect(
-			searchText(wt, "x", { env: slowEnv, timeoutMs: 300 }),
+			searchText(wt, "x", { env: slowEnv, timeoutMs: 1000 }),
 		).rejects.toThrow(/timed out/);
+		const pid = Number((await readFile(pidFile, "utf8")).trim());
+		await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), {
+			timeout: 10_000,
+		});
 	});
 });
 
@@ -277,6 +392,66 @@ describe("withBaseWorktree", () => {
 			{ env: ctx.env },
 		).toString();
 		expect(listing).not.toContain("run-2");
+	});
+
+	it("replaces a stale base left by a killed job", async () => {
+		await setup({ "a.txt": "needle\n" });
+		const jobDir = ctx.layout.jobDir("run-stale");
+		await mkdir(join(jobDir, "base"), { recursive: true });
+		await writeFile(join(jobDir, "base/junk"), "x");
+		const found = await withBaseWorktree(
+			ctx,
+			{ mergeBase: sha, jobDir },
+			async (path) => paths(await searchText(path, "needle", { env: ctx.env })),
+		);
+		expect(found).toEqual(["a.txt"]);
+	});
+
+	it("rejects a missing but well-formed sha with GitError and leaves no directory", async () => {
+		await setup({ "a.txt": "x\n" });
+		const jobDir = ctx.layout.jobDir("run-missing");
+		await expect(
+			withBaseWorktree(
+				ctx,
+				{ mergeBase: "0".repeat(40), jobDir },
+				async () => 1,
+			),
+		).rejects.toBeInstanceOf(GitError);
+		expect(await exists(join(jobDir, "base"))).toBe(false);
+	});
+
+	it("fn error wins over a failing cleanup", async () => {
+		await setup({ "a.txt": "x\n" });
+		const jobDir = ctx.layout.jobDir("run-cleanup");
+		await expect(
+			withBaseWorktree(ctx, { mergeBase: sha, jobDir }, async (path) => {
+				await rm(ctx.layout.cacheDir(ctx.repoId), {
+					recursive: true,
+					force: true,
+				});
+				await writeFile(join(path, "x"), "x");
+				throw new Error("fn failed");
+			}),
+		).rejects.toThrow("fn failed");
+	});
+
+	it("accepts a job dir named like ..foo and rejects traversal", async () => {
+		await setup({ "a.txt": "x\n" });
+		const jobsRoot = join(ctx.layout.root, "jobs");
+		expect(
+			await withBaseWorktree(
+				ctx,
+				{ mergeBase: sha, jobDir: join(jobsRoot, "..foo") },
+				async () => "ok",
+			),
+		).toBe("ok");
+		await expect(
+			withBaseWorktree(
+				ctx,
+				{ mergeBase: sha, jobDir: join(jobsRoot, "..", "x") },
+				async () => 1,
+			),
+		).rejects.toThrow(/jobDir/);
 	});
 
 	it("rejects a bad sha and a jobDir outside the layout", async () => {
