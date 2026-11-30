@@ -1904,7 +1904,8 @@ function addRestated(
 
 /** The ledger open-restatement suppression may match: every settled entry,
  * the open entries whose anchor still reads the same in the current patch
- * (held even when no carried finding stands behind them), and the open or
+ * (held even when no carried finding stands behind them, but never one in a
+ * resolved thread or in `resolvedNow`, the ids triage resolved this round), and the open or
  * acknowledged entries behind a carried finding (so not one
  * triage resolved this round, one the bot resolved earlier, or one whose file
  * left the PR). An acknowledged advisory entry is never carried, so it is
@@ -1917,6 +1918,7 @@ export function holdableLedger(
 	carried: PersistedFinding[],
 	prPaths: ReadonlySet<string> | null,
 	files: PullFile[],
+	resolvedNow: ReadonlySet<string> = new Set(),
 ): LedgerEntry[] {
 	const carriedIds = new Set(carried.map((f) => f.id));
 	const patches = new Map(files.map((f) => [f.filename, f.patch]));
@@ -1940,7 +1942,10 @@ export function holdableLedger(
 			inPr &&
 			(carriedIds.has(f.id) ||
 				(isAcknowledged(e) && e.advisory) ||
-				(e.status === "open" && !e.threadResolved && anchorUnchanged(e)))
+				(e.status === "open" &&
+					!e.threadResolved &&
+					!resolvedNow.has(f.id) &&
+					anchorUnchanged(e)))
 		);
 	});
 }
@@ -1948,7 +1953,7 @@ export function holdableLedger(
 /** The carried list with each held finding's severity raised to its most
  * severe restatement, and a held finding the list lacks appended so it stays
  * in the body, the carry marker and the next baseline. */
-function withHeld(
+export function withHeld(
 	prior: PersistedFinding[],
 	held: PersistedFinding[],
 ): PersistedFinding[] {
@@ -3091,6 +3096,7 @@ async function buildReviewInner(
 		survivingPrior,
 		fileListComplete ? new Set(files.map((f) => f.filename)) : null,
 		files,
+		resolvedNowIds,
 	);
 	const restated = new Map<string, PersistedFinding>();
 	const severityFloor =

@@ -121,6 +121,14 @@ describe("labelFixture", () => {
 		expect(l.confidence).toBe("high");
 	});
 
+	it('leaves a bare "fixed" reply unadjudicated, as before bare replies were read', () => {
+		for (const body of ["Fixed.", "Done"]) {
+			const l = first(fixture({ threads: [thread(body)] }));
+			expect(l.label).toBe("unadjudicated");
+			expect(l.evidence).toEqual([]);
+		}
+	});
+
 	it("does not read an all-hex English word as a commit reference", () => {
 		expect(first(fixture({ threads: [thread("We acceded here")] })).label).toBe(
 			"unadjudicated",

@@ -53,6 +53,7 @@ import {
 	sanitizeInlineComments,
 	severityBadge,
 	TIER1_SKILLS,
+	withHeld,
 } from "./review.js";
 import { readMetadataBlock } from "./review-metadata.js";
 import type { PersistedFinding } from "./review-state.js";
@@ -5448,6 +5449,29 @@ describe("formatReviewBody", () => {
 	});
 });
 
+describe("withHeld", () => {
+	const finding = (id: string, severity: string): PersistedFinding => ({
+		id,
+		severity,
+		title: id,
+		path: "src/a.ts",
+		line: 1,
+		status: "open",
+	});
+
+	it("raises a finding already carried in place and appends one it lacks", () => {
+		const out = withHeld(
+			[finding("a", "P2")],
+			[finding("a", "P1"), finding("b", "P2")],
+		);
+
+		expect(out.map((f) => [f.id, f.severity])).toEqual([
+			["a", "P1"],
+			["b", "P2"],
+		]);
+	});
+});
+
 describe("buildReview ledger suppression", () => {
 	const OLD_SHA = "0000000000000000";
 	const REPEAT_TITLE = "Token cache never expires";
@@ -6760,8 +6784,61 @@ describe("buildReview ledger suppression", () => {
 					headSha: NEXT_SHA,
 				});
 
-				expect(next?.event).not.toBe("APPROVE");
+				expect(next?.event).toBe("REQUEST_CHANGES");
 				expect(next?.body).toContain(CARRIED);
+				expect(next?.body).toContain("<!-- ai-review:carry=r0:c11:0 -->");
+			});
+
+			it("does not hold it again when revalidation resolved it this round", async () => {
+				repeatRound();
+				mockRevalidateFindings.mockResolvedValueOnce([
+					findingId("src/review.ts", 2, REPEAT_TITLE),
+				]);
+				const comment = withFp(fpOf(ORIGINAL));
+
+				const decision = await buildReview({
+					octokit: ledgerOctokit({
+						reviews: [carrying()],
+						comments: [comment],
+						threadNodes: [threadOn(comment)],
+						patch: ORIGINAL,
+					}),
+					...baseContext,
+				});
+
+				expect(mockRevalidateFindings).toHaveBeenCalled();
+				expect(decision?.event).not.toBe("REQUEST_CHANGES");
+				expect(decision?.body ?? "").not.toContain("ai-review:carry=");
+				expect(decision?.body ?? "").not.toContain("open held");
+			});
+
+			it("drops a held finding below the minSeverity floor", async () => {
+				repeatRound();
+				const p2 = withFp(fpOf(ORIGINAL));
+				const lowComment = {
+					...p2,
+					body: p2.body.replace("**P1**", "**P2**"),
+				};
+
+				const decision = await buildReview({
+					octokit: ledgerOctokit({
+						reviews: [round0, round1],
+						comments: [lowComment],
+						threadNodes: [threadOn(lowComment)],
+						patch: ORIGINAL,
+					}),
+					...baseContext,
+					repoOverrides: {
+						reviewerDisabled: false,
+						disabledSkills: new Set<string>(),
+						extraSensitivePatterns: [],
+						minSeverity: "P1",
+						ignoredKeys: [],
+					},
+				});
+
+				expect(decision?.comments).toEqual([]);
+				expect(decision?.body ?? "").not.toContain("ai-review:carry=");
 			});
 
 			it("posts it when the anchor changed", async () => {

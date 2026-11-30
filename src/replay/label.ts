@@ -61,7 +61,11 @@ function labelClaim(f: ReplayFixture, c: PostedClaim): ClaimLabel {
 		thread?.replies ?? [],
 		(r) => r.author === f.author,
 	);
-	if (disposition && disposition.status !== "acknowledged") {
+	if (
+		disposition &&
+		!disposition.bare &&
+		disposition.status !== "acknowledged"
+	) {
 		return make(disposition.status, "high", disposition.evidence);
 	}
 
