@@ -245,6 +245,8 @@ Rules:
 - `with_lock(name)`: an exclusive `fcntl.flock` on `$ROOT/locks/<name>.lock` for the duration of the block. Lock files are never deleted. Lock names: `<repo_id>.git`, `<repo_id>.pool`, `<repo_id>.wt-<n>`, `pyenv-<repo_id>-<envkey>`.
 - Use `$ROOT/tmp/` and `$JOBDIR` for all scratch, never `/tmp`.
 
+**TypeScript port deviations.** Node has no `flock`, so the lock is a pid-owned lock file in `$ROOT/locks/`, created atomically with the owner inside and deleted on release (contradicting "never deleted" above). A dead owner pid makes it stale and it is taken over. `clearLockDir` removes every lock, temp and takeover file at resume or startup, because snapshot restores restart pids. Lock names must match `[A-Za-z0-9._-]+`.
+
 ## 4. Runner image (baked, never installed at runtime)
 
 Vercel: a custom image built `linux/amd64` on top of `vercel/sandbox/ubuntu` and pushed to Vercel Container Registry. It must include `/bin/bash`. Local: the same tools via Nix or Homebrew, at the same pinned versions. Homebrew doesn't ship pnpm 12 yet: install it with Nix, or with `pnpm self-update <pinned 12.x version>`.
@@ -322,13 +324,15 @@ GET /repos/{owner}/{repo}/compare/{BASE_SHA}...{HEAD_SHA}
 ```bash
 P="$ROOT/tmp/$REPO_ID.git.partial"
 rm -rf "$P"                                   # leftover from a crashed attempt
-git clone --bare --filter=blob:none --no-tags --single-branch "$URL" "$P"
+git clone --bare --filter=blob:none --no-tags --single-branch --branch "$DEFAULT_BRANCH" -- "$URL" "$P"
 git -C "$P" config remote.origin.fetch "+refs/heads/$DEFAULT_BRANCH:refs/heads/$DEFAULT_BRANCH"
 git -C "$P" config gc.auto 0
 git -C "$P" config maintenance.auto false
 git -C "$P" config fetch.writeCommitGraph true
 git -C "$P" config core.symlinks false
 git -C "$P" config core.hooksPath /dev/null
+git -C "$P" config transfer.fsckObjects true
+git -C "$P" config fetch.fsckObjects true
 mv "$P" "$CACHE"                              # atomic: a half-cloned CACHE never exists
 ```
 
@@ -351,6 +355,8 @@ git -C "$CACHE" fetch --filter=blob:none --no-tags --no-write-fetch-head origin 
 - If fetching `HEAD_SHA` by SHA fails: fetch `+refs/pull/$PR_NUMBER/head:refs/rb/pr/$PR_NUMBER/head`, then check `git rev-parse refs/rb/pr/$PR_NUMBER/head` equals `HEAD_SHA`. If it doesn't (force-pushed since), exit `stale`.
 - Readers (diff, cat-file, checkout) don't take the lock. git writes packs and refs atomically.
 - Auth: on Vercel, injected by the network policy (§9). Locally, the credential helper (§2b).
+
+**TypeScript port deviations.** The clone adds `--branch <default>` so the cache tracks the default branch even when origin's HEAD points elsewhere. The refspec is `+refs/heads/X:refs/heads/X`. Object checks are on (`transfer.fsckObjects`, `fetch.fsckObjects`). Every git call has a timeout (default 10 minutes) and is killed when it expires. A repository URL that embeds credentials is rejected.
 
 ## 7. Worktrees
 

@@ -21,7 +21,7 @@
 - Always use SHAs, never branch names (§1). Lock files are never deleted (§3).
 - Tests build a real fixture repo with `git` in a temp dir and a local `file://` origin; no network.
 - `CACHE` is blobless, non-shallow: `git clone --bare --filter=blob:none --no-tags --single-branch`, config `gc.auto 0`, `maintenance.auto false`, `fetch.writeCommitGraph true`, `core.symlinks false`, `core.hooksPath /dev/null` (§6).
-- Lock decision (not in spec): Node has no flock. `withLock` uses an O_EXCL lock file holding the owner pid; a lock whose pid is dead is stale and is taken over. Kept behind the `Lock` interface so flock can replace it.
+- Lock decision (not in spec): Node has no flock. `withLock` uses an O_EXCL lock file holding the owner pid; a lock whose pid is dead is stale and is taken over.
 
 ## Review Focus
 
