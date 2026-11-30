@@ -12,6 +12,7 @@ const BINARY_SNIFF_BYTES = 8192;
 const LFS_PREFIX = "version https://git-lfs.github.com/spec/";
 const HEADER_PATTERN =
 	/^(?<oid>[0-9a-f]{40,64}) (?<type>blob|tree|commit) (?<size>\d+)$/;
+const MAX_TIMER_MS = 2_147_483_647;
 const DEFAULT_TIMEOUT_MS = 60_000;
 const DEFAULT_CLOSE_GRACE_MS = 5_000;
 const STDERR_TAIL_BYTES = 4096;
@@ -381,8 +382,14 @@ export function createGitBlobReader(opts: {
 		gitDir: opts.gitDir,
 		env: opts.env,
 		maxBytes: positiveInt(opts.maxBytes, DEFAULT_MAX_BYTES),
-		timeoutMs: positiveInt(opts.timeoutMs, DEFAULT_TIMEOUT_MS),
-		closeGraceMs: positiveInt(opts.closeGraceMs, DEFAULT_CLOSE_GRACE_MS),
+		timeoutMs: Math.min(
+			MAX_TIMER_MS,
+			positiveInt(opts.timeoutMs, DEFAULT_TIMEOUT_MS),
+		),
+		closeGraceMs: Math.min(
+			MAX_TIMER_MS,
+			positiveInt(opts.closeGraceMs, DEFAULT_CLOSE_GRACE_MS),
+		),
 	};
 	const workers: Worker[] = [];
 	const waiters: Array<(worker: Worker) => void> = [];

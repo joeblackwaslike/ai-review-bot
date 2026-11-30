@@ -500,6 +500,11 @@ describe("createGitBlobReader", () => {
 		["timeoutMs NaN", { timeoutMs: Number.NaN }],
 		["closeGraceMs NaN", { closeGraceMs: Number.NaN }],
 		["maxBytes NaN", { maxBytes: Number.NaN }],
+		["timeoutMs MAX_SAFE_INTEGER", { timeoutMs: Number.MAX_SAFE_INTEGER }],
+		[
+			"closeGraceMs MAX_SAFE_INTEGER",
+			{ closeGraceMs: Number.MAX_SAFE_INTEGER },
+		],
 	])("%s still reads and closes", async (_n, opts) => {
 		const { head } = await prepare({ "a.txt": "a" });
 		const reader = open(opts);
