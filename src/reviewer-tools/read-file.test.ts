@@ -407,7 +407,7 @@ describe("readFile errors", () => {
 		expect(result).toMatchObject({ error: "tool_failed" });
 	});
 
-	it("hides git command lines and server paths in the tool_failed message", async () => {
+	it("returns fixed tool_failed text and keeps the original error only in detail", async () => {
 		const { env } = await setup({ "a.txt": "x\n" });
 		const blobs: BlobReader = {
 			read: async () => {

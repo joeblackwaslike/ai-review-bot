@@ -183,7 +183,7 @@ describe("gitShowReader cancellation", () => {
 		).rejects.toThrow();
 	});
 
-	it("rejects with the abort error when the signal fires during the follow-up probe", async () => {
+	it("rejects with the abort error when the signal fires during the gitlink probe", async () => {
 		const repo = await makeFixtureRepo({ "a.txt": "x\n" });
 		dirs.push(repo.dir);
 		const blobs = gitShowReader(repo.dir, repo);
@@ -193,7 +193,7 @@ describe("gitShowReader cancellation", () => {
 		const pidFile = join(bin, "pid");
 		await writeFile(
 			join(bin, "git"),
-			`#!/bin/sh\nif [ -e "${marker}" ]; then echo $$ > "${pidFile}"; exec sleep 60; fi\ntouch "${marker}"\necho "fatal: path 'x' does not exist in 'y'" >&2\nexit 128\n`,
+			`#!/bin/sh\nif [ -e "${marker}" ]; then echo $$ > "${pidFile}"; exec sleep 60; fi\ntouch "${marker}"\necho "fatal: git cat-file: could not get object info" >&2\nexit 128\n`,
 		);
 		await chmod(join(bin, "git"), 0o755);
 		vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);

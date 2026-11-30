@@ -78,12 +78,7 @@ async function pathIsAbsent(
 	path: string,
 	signal?: AbortSignal,
 ): Promise<boolean> {
-	try {
-		await objectType(dir, `${sha}^{tree}`, signal);
-	} catch (err) {
-		rethrowIfCancelled(err, signal);
-		throw err;
-	}
+	await objectType(dir, `${sha}^{tree}`, signal);
 	const segments = path.split("/");
 	for (let i = 1; i < segments.length; i++) {
 		const prefix = segments.slice(0, i).join("/");
@@ -91,7 +86,6 @@ async function pathIsAbsent(
 		try {
 			type = await objectType(dir, `${sha}:${prefix}`, signal);
 		} catch (err) {
-			rethrowIfCancelled(err, signal);
 			if (isAbsentPath(err)) return true;
 			if (isGitlinkMiss(err) && (await isGitlink(dir, sha, prefix, signal))) {
 				return true;
@@ -131,7 +125,6 @@ export function gitShowReader(
 			try {
 				type = await objectType(dir, rev, signal);
 			} catch (err) {
-				rethrowIfCancelled(err, signal);
 				if (isGitlinkMiss(err) && (await isGitlink(dir, sha, path, signal))) {
 					return { kind: "submodule" };
 				}
