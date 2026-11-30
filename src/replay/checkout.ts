@@ -67,6 +67,15 @@ function cacheRoot(override?: string): string {
 	);
 }
 
+/** Where the cached bare clone of `owner/repo` lives. */
+export function bareCloneDir(
+	owner: string,
+	repo: string,
+	cacheDir?: string,
+): string {
+	return join(cacheRoot(cacheDir), owner, `${repo}.git`);
+}
+
 const message = (err: unknown): string =>
 	err instanceof Error ? err.message : String(err);
 
@@ -90,7 +99,7 @@ export async function withCheckout<T>(
 	fn: (handle: CheckoutHandle) => Promise<T>,
 ): Promise<T | CheckoutUnavailable> {
 	const git = opts.git ?? defaultGit;
-	const bare = join(cacheRoot(opts.cacheDir), opts.owner, `${opts.repo}.git`);
+	const bare = bareCloneDir(opts.owner, opts.repo, opts.cacheDir);
 
 	try {
 		if (!(await exists(bare))) {

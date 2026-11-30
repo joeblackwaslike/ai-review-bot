@@ -9,7 +9,8 @@ import { postFilterTrace } from "./trace.js";
 
 /** Runs a strategy, then recomputes `candidates` and `posted` from its agent
  * reviews through the production posting path, so `posted` means the same thing
- * for every strategy. */
+ * for every strategy. The filters read no `REVIEWER_TUNING.toolLoop` state, so
+ * recomputing after a strategy has restored that flag gives the same result. */
 export async function runStrategy(
 	strategy: ReviewStrategy,
 	input: StrategyInput,

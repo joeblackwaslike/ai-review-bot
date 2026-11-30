@@ -1,6 +1,7 @@
 import type { Ledger } from "../ledger/types.js";
 import type { ModelReview, PullFile } from "../review.js";
 import type { ReviewerId } from "../reviewer-id.js";
+import type { AgentRunEvent } from "../reviewer-tools/loop.js";
 import type { FrozenFixture } from "./frozen.js";
 import type { LiveFinding } from "./live.js";
 import type { CandidateRecord, Provider, Round, RoundUsage } from "./types.js";
@@ -54,6 +55,10 @@ export interface StrategyResult {
 	agentReviews: { skill: string; review: ModelReview }[];
 	usage: RoundUsage;
 	toolCalls: ToolCallRecord[];
+	/** One event per agent that ran the tool loop; empty or absent for diff-only strategies. */
+	agentRuns?: AgentRunEvent[];
+	/** True when the round's abort signal had fired by the end of the run, so tool calls may have been cut off. */
+	toolsAborted?: boolean;
 	/** Set by spend-matched strategies (a0): what they aimed for and hit. */
 	spend?: {
 		targetUsd: number | null;
@@ -68,6 +73,12 @@ export interface ReviewStrategy {
 	name: string;
 	version: string;
 	needsCheckout: boolean;
+	/** Wall limit for one round; the live tier's default applies when absent. */
+	maxWallMs?: number;
+	/** Printed once at the start of a live run. */
+	notice?: string;
+	/** Actual cost of a finished round from its usage; when present the live tier accumulates it instead of the estimate and stops once the cap is reached. */
+	actualCostUsd?(input: StrategyInput, usage: RoundUsage): number | undefined;
 	/** Undefined when the selected model has no known price. */
 	estimateCost(input: StrategyInput): number | undefined;
 	run(input: StrategyInput): Promise<StrategyResult>;

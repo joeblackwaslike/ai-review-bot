@@ -505,3 +505,78 @@ describe("runLiveTier", () => {
 		});
 	});
 });
+
+describe("runLiveTier strategy overrides", () => {
+	it("uses the strategy's own wall limit and prints its notice first", async () => {
+		const inputs: StrategyInput[] = [];
+		const { opts, lines } = base({
+			rounds: [0],
+			review: async (_d, _r, input) => {
+				inputs.push(input);
+				return out([]);
+			},
+		});
+		opts.strategy = {
+			...opts.strategy,
+			maxWallMs: 660_000,
+			notice: "lexical symbols only",
+		};
+		await runLiveTier(opts);
+		expect(inputs[0]?.budget.maxWallMs).toBe(660_000);
+		expect(lines).toContain("live: lexical symbols only");
+	});
+
+	it("accumulates actual cost from usage and stops once the cap is reached", async () => {
+		const { opts, calls } = base({ maxCostUsd: 3, estimateCost: () => 0.1 });
+		opts.strategy = { ...opts.strategy, actualCostUsd: () => 3 };
+		const report = await runLiveTier(opts);
+		expect(calls).toEqual(["diff-0"]);
+		expect(report.spentUsd).toBe(3);
+	});
+
+	it("stops the run when the strategy cannot price a finished round", async () => {
+		const { opts, calls, lines } = base({
+			maxCostUsd: 10,
+			estimateCost: () => 2,
+		});
+		opts.strategy = { ...opts.strategy, actualCostUsd: () => undefined };
+		const report = await runLiveTier(opts);
+		expect(calls).toEqual(["diff-0"]);
+		expect(report.rounds).toHaveLength(1);
+		expect(lines.join("\n")).toContain("stopping before round 1");
+	});
+
+	it("keeps a strategy without actualCostUsd on estimate-only accounting", async () => {
+		const { opts } = base({ maxCostUsd: 2, estimateCost: () => 0 });
+		const report = await runLiveTier(opts);
+		expect(report.rounds).toHaveLength(2);
+		expect(report.spentUsd).toBe(0);
+	});
+
+	it("reports whether the round's tools were aborted", async () => {
+		const { opts } = base({ rounds: [0] });
+		const inner = opts.strategy;
+		opts.strategy = {
+			...inner,
+			run: async (i) => ({ ...(await inner.run(i)), toolsAborted: true }),
+		};
+		const report = await runLiveTier(opts);
+		expect(report.rounds[0]?.toolsAborted).toBe(true);
+	});
+});
+
+describe("runLiveTier stop reason", () => {
+	it("reports cap when the cap stops the run and nothing when every round runs", async () => {
+		const capped = base({ maxCostUsd: 1.5 });
+		expect((await runLiveTier(capped.opts)).stopped).toBe("cap");
+		const full = base({ maxCostUsd: 10 });
+		expect((await runLiveTier(full.opts)).stopped).toBeUndefined();
+	});
+
+	it("reports unpriced even when the unpriced round was the last one", async () => {
+		const { opts, lines } = base({ rounds: [0], maxCostUsd: 10 });
+		opts.strategy = { ...opts.strategy, actualCostUsd: () => undefined };
+		expect((await runLiveTier(opts)).stopped).toBe("unpriced");
+		expect(lines.join("\n")).toContain("no price for round 0");
+	});
+});

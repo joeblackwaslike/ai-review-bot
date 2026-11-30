@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import {
 	chmod,
@@ -11,11 +12,13 @@ import {
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import {
 	type LegacyProvider,
 	type ReviewerId,
 	reviewerFromLegacy,
 } from "../reviewer-id.js";
+import type { AgentRunEvent } from "../reviewer-tools/loop.js";
 import { listReviewerIds, missingProviderKeys } from "../reviewers.js";
 import type { ModelSelection } from "../router.js";
 import { adaptiveReport } from "./adaptive-report.js";
@@ -30,6 +33,8 @@ import {
 	runAdjudication,
 } from "./adjudication/run.js";
 import { claimKey, snapshotId } from "./adjudication/snapshot.js";
+import { formatAgentRunTable } from "./agent-run-table.js";
+import { bareCloneDir } from "./checkout.js";
 import { fixtureId } from "./claims.js";
 import {
 	type ClassFile,
@@ -73,6 +78,7 @@ import {
 	type ReviewStrategy,
 	UnknownStrategyError,
 } from "./strategy.js";
+import { type GateRun, runGate } from "./tool-loop-gate.js";
 import {
 	fixtureReviewer,
 	type LabelFile,
@@ -95,6 +101,12 @@ export interface ReplayDeps {
 	/** Experiments root for `--gate-plan`; defaults to `defaultExperimentsDir()`. */
 	experimentsDir?: string;
 	experiment?: ExperimentDeps;
+	/** Lists the files of a head commit for `--gate`; defaults to `git ls-tree` in the cached clone. */
+	listHeadTree?: (
+		owner: string,
+		repo: string,
+		headSha: string,
+	) => Promise<string[]>;
 }
 
 interface ParsedArgs {
@@ -123,13 +135,17 @@ interface ParsedArgs {
 	experiment?: ExperimentMode;
 	planFile?: string;
 	final?: boolean;
+	allowCheckout?: boolean;
+	saveRun?: string;
+	gate?: string;
 }
 
 const USAGE = [
 	"Usage:",
 	"  ai-review replay [--fixtures <dir>]",
 	"  ai-review replay --record <pr-url> (--reviewer <id> | --provider anthropic|openai) --bot <login> [--held-out] [--expect-clean] [--fixtures <dir>]",
-	"  ai-review replay --live [--rounds <n>] [--max-cost <usd>] [--reviewer <id>] [--as <reviewer>] [--strategy <name>] [--save-trace] [--fixtures <dir>]",
+	"  ai-review replay --live [--rounds <n>] [--max-cost <usd>] [--reviewer <id>] [--as <reviewer>] [--strategy <name>] [--allow-checkout] [--save-run <file>] [--save-trace] [--fixtures <dir>]",
+	"  ai-review replay --gate <baseline-run.json>,<tool-loop-run.json> [--fixtures <dir>]",
 	"  ai-review replay --investigate-join <fixture-id> [--fixtures <dir>]",
 	"  ai-review replay --seeds [--check | --plan [--strategy <name>] | --strategy <name> --max-cost <usd> [--gate-plan <hash>]]",
 	"  ai-review replay --experiment plan|run|score [--plan-file <path>] [--fixtures <dir>]  (--final is for score only)",
@@ -172,6 +188,10 @@ function parseArgs(args: string[]): ParsedArgs | null {
 		}
 		if (flag === "--expect-clean") {
 			parsed.expectClean = true;
+			continue;
+		}
+		if (flag === "--allow-checkout") {
+			parsed.allowCheckout = true;
 			continue;
 		}
 		if (flag === "--final") {
@@ -224,6 +244,8 @@ function parseArgs(args: string[]): ParsedArgs | null {
 			(flag === "--record" ||
 				flag === "--strategy" ||
 				flag === "--gate-plan" ||
+				flag === "--save-run" ||
+				flag === "--gate" ||
 				flag === "--investigate-join" ||
 				flag === "--adjudicate" ||
 				flag === "--provider" ||
@@ -237,6 +259,8 @@ function parseArgs(args: string[]): ParsedArgs | null {
 		if (flag === "--record") parsed.record = value;
 		else if (flag === "--strategy") parsed.strategy = value;
 		else if (flag === "--gate-plan") parsed.gatePlan = value;
+		else if (flag === "--save-run") parsed.saveRun = value;
+		else if (flag === "--gate") parsed.gate = value;
 		else if (flag === "--investigate-join") parsed.investigateJoin = value;
 		else if (flag === "--adjudicate") parsed.adjudicate = value;
 		else if (flag === "--bot") parsed.bot = value;
@@ -596,6 +620,32 @@ async function liveAll(
 	const cap = p.maxCost ?? 5;
 	let remaining = cap;
 	let failed = false;
+	const saved: GateRun = { strategy: strategy.name, rounds: [] };
+	const agentRuns: AgentRunEvent[] = [];
+	const keep = async (id: string, kept: LiveReport["rounds"]) => {
+		for (const r of kept) {
+			saved.rounds.push({
+				fixtureId: id,
+				round: r.index,
+				findings: r.findings,
+				toolsAborted: r.toolsAborted,
+			});
+			agentRuns.push(...r.agentRuns);
+		}
+		if (!p.saveRun) return;
+		const tmpPath = `${p.saveRun}.tmp`;
+		try {
+			await writeFile(tmpPath, `${JSON.stringify(saved, null, 2)}\n`);
+			await rename(tmpPath, p.saveRun);
+		} catch (err) {
+			await rm(tmpPath, { force: true });
+			throw err;
+		}
+	};
+	const printAgentRuns = () => {
+		if (agentRuns.length > 0)
+			out(formatAgentRunTable({ [strategy.name]: agentRuns }));
+	};
 	for (const name of files) {
 		const f = JSON.parse(
 			await readFile(join(dir, name), "utf8"),
@@ -636,30 +686,61 @@ async function liveAll(
 				out(
 					`live failed for ${id}: ${err.message} (estimated spend $${(cap - remaining + err.partial.spentUsd).toFixed(2)} across fixtures)`,
 				);
+				await keep(id, err.partial.rounds);
+				printAgentRuns();
 				return 1;
 			}
 			if (!(err instanceof InvalidEstimateError)) throw err;
 			out(`live failed for ${id}: ${err.message}`);
+			await keep(id, []);
+			printAgentRuns();
 			return 1;
 		}
 		remaining -= report.spentUsd;
+		await keep(id, report.rounds);
 		if (p.saveTrace) await writeTrace(join(dir, name), f, report);
-		if (!f.expect?.clean) continue;
-		for (const r of report.rounds)
-			if (r.posted > 0) {
+		if (f.expect?.clean) {
+			for (const r of report.rounds)
+				if (r.posted > 0) {
+					out(
+						`FAIL ${id} round ${r.index}: clean fixture would post ${r.posted} findings`,
+					);
+					failed = true;
+				}
+			const ran = new Set(report.rounds.map((r) => r.index));
+			const skipped = rounds.find((i) => !ran.has(i));
+			if (skipped !== undefined)
 				out(
-					`FAIL ${id} round ${r.index}: clean fixture would post ${r.posted} findings`,
+					`UNCHECKED ${id}: cost cap stopped before round ${skipped} (${report.rounds.length} of ${rounds.length} rounds replayed)`,
 				);
-				failed = true;
-			}
-		const ran = new Set(report.rounds.map((r) => r.index));
-		const skipped = rounds.find((i) => !ran.has(i));
-		if (skipped !== undefined)
+		}
+		if (report.stopped) {
 			out(
-				`UNCHECKED ${id}: cost cap stopped before round ${skipped} (${report.rounds.length} of ${rounds.length} rounds replayed)`,
+				report.stopped === "unpriced"
+					? "STOPPED: a round could not be priced; the run is incomplete and must be re-run before scoring"
+					: `STOPPED: the cost cap was reached at ${id}; the run is incomplete and must be re-run before scoring`,
 			);
+			printAgentRuns();
+			return 1;
+		}
 	}
+	printAgentRuns();
 	return failed ? 1 : 0;
+}
+
+const execFileAsync = promisify(execFile);
+
+async function listTreeFromClone(
+	owner: string,
+	repo: string,
+	headSha: string,
+): Promise<string[]> {
+	const { stdout } = await execFileAsync(
+		"git",
+		["ls-tree", "-r", "--name-only", headSha],
+		{ cwd: bareCloneDir(owner, repo), maxBuffer: 64 * 1024 * 1024 },
+	);
+	return stdout.split("\n").filter(Boolean);
 }
 
 async function runSeeds(
@@ -871,10 +952,38 @@ export async function runReplay(
 		});
 	}
 	if (parsed.seeds) return runSeeds(parsed, deps, out);
+	if (parsed.gate !== undefined) {
+		const paths = parsed.gate.split(",");
+		if (
+			paths.length !== 2 ||
+			paths.some((x) => x === "") ||
+			parsed.live ||
+			parsed.record !== undefined ||
+			parsed.strategy !== undefined ||
+			parsed.adjudicate !== undefined ||
+			parsed.investigateJoin !== undefined
+		) {
+			out(
+				`--gate takes <baseline-run.json>,<tool-loop-run.json> and no other mode flags\n${USAGE}`,
+			);
+			return 2;
+		}
+		return runGate(paths[0] as string, paths[1] as string, {
+			fixturesDir:
+				parsed.fixtures ??
+				deps.fixturesDir ??
+				defaultFixturesDir(import.meta.url),
+			listHeadTree: deps.listHeadTree ?? listTreeFromClone,
+			out,
+		});
+	}
 	const misuse =
 		(parsed.check && "--check requires --seeds") ||
 		(parsed.gatePlan !== undefined &&
 			"--gate-plan requires --seeds --strategy") ||
+		((parsed.allowCheckout || parsed.saveRun !== undefined) &&
+			(!parsed.live || parsed.record !== undefined) &&
+			"--allow-checkout and --save-run require --live without --record") ||
 		(parsed.saveTrace &&
 			(!parsed.live || parsed.record !== undefined) &&
 			"--save-trace requires --live without --record") ||
@@ -951,6 +1060,12 @@ export async function runReplay(
 		} catch (err) {
 			if (!(err instanceof UnknownStrategyError)) throw err;
 			out(err.message);
+			return 2;
+		}
+		if (strategy.needsCheckout && !parsed.allowCheckout) {
+			out(
+				`strategy ${strategy.name} clones the PR repository from GitHub into ~/.ai-review/checkouts; pass --allow-checkout to permit it\n${USAGE}`,
+			);
 			return 2;
 		}
 	}
