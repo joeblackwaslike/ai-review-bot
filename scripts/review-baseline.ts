@@ -4,6 +4,7 @@ import {
 	type BaselineSeverity,
 	classifyRepeats,
 } from "../src/baseline/classify.js";
+import { parseReviewMarkers } from "../src/baseline/markers.js";
 
 const BOT_PREFIXES = [
 	"anthropicreviewbot[bot]",
@@ -13,9 +14,18 @@ const BOT_PREFIXES = [
 
 type Account = { login: string } | null;
 
-type PullReview = { id: number; user: Account; state: string };
+type PullReview = {
+	id: number;
+	user: Account;
+	state: string;
+	body: string | null;
+};
 
-type MergedPull = { number: number; merged_at: string | null };
+type ClosedPull = {
+	number: number;
+	merged_at: string | null;
+	updated_at: string;
+};
 
 type ReviewComment = {
 	user: Account;
@@ -63,30 +73,52 @@ if (
 	process.exit(1);
 }
 
-const mergedPulls = (): MergedPull[] => {
-	const merged: MergedPull[] = [];
-	for (let page = 1; merged.length < limit; page += 1) {
-		const batch = ghJson<MergedPull[]>(
-			`repos/${repo}/pulls?state=closed&per_page=100&page=${page}`,
+const mergedPulls = (): ClosedPull[] => {
+	const merged: ClosedPull[] = [];
+	const newestFirst = (a: ClosedPull, b: ClosedPull) =>
+		(b.merged_at ?? "").localeCompare(a.merged_at ?? "");
+	for (let page = 1; ; page += 1) {
+		const batch = ghJson<ClosedPull[]>(
+			`repos/${repo}/pulls?state=closed&sort=updated&direction=desc&per_page=100&page=${page}`,
 		);
 		if (batch.length === 0) break;
 		merged.push(...batch.filter((pull) => pull.merged_at !== null));
+		merged.sort(newestFirst);
+		const cutoff = merged[limit - 1]?.merged_at;
+		const oldestSeen = batch[batch.length - 1]?.updated_at ?? "";
+		if (cutoff && oldestSeen <= cutoff) break;
 	}
 	return merged.slice(0, limit);
 };
+
+const sum = (values: (number | undefined)[]): number =>
+	values.reduce<number>((total, v) => total + (v ?? 0), 0);
 
 for (const pull of mergedPulls()) {
 	const raw = gh<ReviewComment>(
 		`repos/${repo}/pulls/${pull.number}/comments`,
 	).filter((c) => c.in_reply_to_id == null && c.user);
-	const reviewIds = new Map<string, number[]>();
+	const botReviews = new Map<string, PullReview[]>();
 	for (const review of gh<PullReview>(
 		`repos/${repo}/pulls/${pull.number}/reviews`,
 	)) {
 		const bot = review.user && botOf(review.user.login);
 		if (!bot || review.state === "PENDING") continue;
-		reviewIds.set(bot, [...(reviewIds.get(bot) ?? []), review.id]);
+		botReviews.set(bot, [...(botReviews.get(bot) ?? []), review]);
 	}
+	const reviewIds = new Map(
+		[...botReviews].map(([bot, reviews]) => [
+			bot,
+			reviews.map((r) => r.id).sort((a, b) => a - b),
+		]),
+	);
+	const spend = [...botReviews].map(([bot, reviews]) => {
+		const markers = reviews.map((r) => parseReviewMarkers(r.body ?? ""));
+		const cost = sum(markers.map((m) => m.cost)).toFixed(2);
+		const agents = sum(markers.map((m) => m.agents));
+		const tokens = sum(markers.map((m) => m.tokens));
+		return `${bot}[cost=$${cost} agents=${agents} tokens=${tokens}]`;
+	});
 	const comments: BaselineComment[] = [];
 	for (const c of raw) {
 		const bot = c.user && botOf(c.user.login);
@@ -104,7 +136,7 @@ for (const pull of mergedPulls()) {
 	const rounds = [...reviewIds].map(([bot, ids]) => `${bot}=${ids.length}`);
 	const bySeverity = new Map<string, number>();
 	for (const c of comments) {
-		const key = `r${c.round}/${c.severity}`;
+		const key = `${c.bot}/r${c.round}/${c.severity}`;
 		bySeverity.set(key, (bySeverity.get(key) ?? 0) + 1);
 	}
 	const blocking = comments.filter(
@@ -112,6 +144,6 @@ for (const pull of mergedPulls()) {
 	).length;
 	const share = classifyRepeats(comments).repeatShare;
 	console.log(
-		`#${pull.number} rounds[${rounds.join(" ") || "none"}] comments[${[...bySeverity].map(([k, n]) => `${k}:${n}`).join(" ") || "none"}] repeat=${(share * 100).toFixed(0)}% p0p1=${blocking}`,
+		`#${pull.number} rounds[${rounds.join(" ") || "none"}] comments[${[...bySeverity].map(([k, n]) => `${k}:${n}`).join(" ") || "none"}] repeat=${(share * 100).toFixed(0)}% p0p1=${blocking} spend[${spend.join(" ") || "none"}]`,
 	);
 }

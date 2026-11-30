@@ -1,30 +1,30 @@
-#153 rounds[anthropicreviewbot[bot]=1] comments[r1/P2:1] repeat=0% p0p1=0
-#152 rounds[anthropicreviewbot[bot]=1] comments[none] repeat=0% p0p1=0
-#150 rounds[anthropicreviewbot[bot]=1] comments[r1/P2:2] repeat=0% p0p1=0
-#149 rounds[anthropicreviewbot[bot]=1] comments[r1/P3:4] repeat=0% p0p1=0
-#148 rounds[anthropicreviewbot[bot]=1] comments[r1/P3:1] repeat=0% p0p1=0
-#147 rounds[anthropicreviewbot[bot]=3] comments[r1/P3:1 r1/P2:2 r2/P3:1 r3/P3:1] repeat=0% p0p1=0
-#146 rounds[anthropicreviewbot[bot]=4] comments[r1/P3:3 r1/P2:1 r2/P3:2 r2/P2:1 r3/P2:2 r3/P3:3 r4/P3:1 r4/P2:1] repeat=21% p0p1=0
-#145 rounds[none] comments[none] repeat=0% p0p1=0
-#144 rounds[anthropicreviewbot[bot]=3] comments[r1/P3:3 r2/P3:1 r3/P3:1] repeat=0% p0p1=0
-#143 rounds[anthropicreviewbot[bot]=3 geminireviewbot[bot]=2] comments[r1/P1:8 r1/P2:8 r1/P3:2 r2/P2:4 r2/P1:3] repeat=0% p0p1=11
-#142 rounds[geminireviewbot[bot]=1 anthropicreviewbot[bot]=1] comments[r1/P3:1] repeat=0% p0p1=0
-#141 rounds[anthropicreviewbot[bot]=1 geminireviewbot[bot]=1] comments[r1/P3:2] repeat=0% p0p1=0
-#140 rounds[anthropicreviewbot[bot]=1 geminireviewbot[bot]=1] comments[none] repeat=0% p0p1=0
-#139 rounds[anthropicreviewbot[bot]=1 geminireviewbot[bot]=1] comments[r1/P3:1] repeat=0% p0p1=0
-#138 rounds[anthropicreviewbot[bot]=1 geminireviewbot[bot]=1] comments[none] repeat=0% p0p1=0
-#137 rounds[geminireviewbot[bot]=1 anthropicreviewbot[bot]=1] comments[r1/P3:4] repeat=0% p0p1=0
-#136 rounds[anthropicreviewbot[bot]=1 geminireviewbot[bot]=2] comments[r1/P3:2 r2/P2:1] repeat=0% p0p1=0
-#135 rounds[anthropicreviewbot[bot]=1 geminireviewbot[bot]=1] comments[r1/P3:1] repeat=0% p0p1=0
-#134 rounds[anthropicreviewbot[bot]=1 geminireviewbot[bot]=1] comments[r1/P3:6] repeat=0% p0p1=0
-#133 rounds[anthropicreviewbot[bot]=1 geminireviewbot[bot]=2] comments[r1/P2:1 r1/P3:1] repeat=0% p0p1=0
-#131 rounds[anthropicreviewbot[bot]=1] comments[none] repeat=0% p0p1=0
-#130 rounds[anthropicreviewbot[bot]=3] comments[none] repeat=0% p0p1=0
-#129 rounds[anthropicreviewbot[bot]=2] comments[r2/P3:2 r2/P2:2] repeat=0% p0p1=0
-#128 rounds[anthropicreviewbot[bot]=3 codexreviewbot[bot]=1] comments[r1/P2:6 r1/P3:5 r2/P3:2] repeat=0% p0p1=0
-#127 rounds[anthropicreviewbot[bot]=3] comments[r1/P3:1 r2/P2:1] repeat=0% p0p1=0
-#126 rounds[anthropicreviewbot[bot]=1] comments[none] repeat=0% p0p1=0
-#125 rounds[anthropicreviewbot[bot]=1] comments[none] repeat=0% p0p1=0
-#124 rounds[anthropicreviewbot[bot]=1 codexreviewbot[bot]=2] comments[r1/P3:1 r1/P2:9] repeat=0% p0p1=0
-#123 rounds[anthropicreviewbot[bot]=1 codexreviewbot[bot]=1] comments[none] repeat=0% p0p1=0
-#122 rounds[anthropicreviewbot[bot]=2 codexreviewbot[bot]=2] comments[r1/P2:3 r1/P3:4 r2/P3:1] repeat=0% p0p1=0
+#153 rounds[anthropicreviewbot[bot]=1] comments[anthropicreviewbot[bot]/r1/P2:1] repeat=0% p0p1=0 spend[anthropicreviewbot[bot][cost=$0.01 agents=6 tokens=51730]]
+#152 rounds[anthropicreviewbot[bot]=1] comments[none] repeat=0% p0p1=0 spend[anthropicreviewbot[bot][cost=$0.06 agents=5 tokens=52436]]
+#150 rounds[anthropicreviewbot[bot]=1] comments[anthropicreviewbot[bot]/r1/P2:2] repeat=0% p0p1=0 spend[anthropicreviewbot[bot][cost=$0.45 agents=9 tokens=507364]]
+#149 rounds[anthropicreviewbot[bot]=1] comments[anthropicreviewbot[bot]/r1/P3:4] repeat=0% p0p1=0 spend[anthropicreviewbot[bot][cost=$0.51 agents=9 tokens=588341]]
+#148 rounds[anthropicreviewbot[bot]=1] comments[anthropicreviewbot[bot]/r1/P3:1] repeat=0% p0p1=0 spend[anthropicreviewbot[bot][cost=$0.60 agents=9 tokens=957170]]
+#147 rounds[anthropicreviewbot[bot]=3] comments[anthropicreviewbot[bot]/r1/P3:1 anthropicreviewbot[bot]/r1/P2:2 anthropicreviewbot[bot]/r2/P3:1 anthropicreviewbot[bot]/r3/P3:1] repeat=0% p0p1=0 spend[anthropicreviewbot[bot][cost=$1.60 agents=26 tokens=1387472]]
+#146 rounds[anthropicreviewbot[bot]=4] comments[anthropicreviewbot[bot]/r1/P3:3 anthropicreviewbot[bot]/r1/P2:1 anthropicreviewbot[bot]/r2/P3:2 anthropicreviewbot[bot]/r2/P2:1 anthropicreviewbot[bot]/r3/P2:2 anthropicreviewbot[bot]/r3/P3:3 anthropicreviewbot[bot]/r4/P3:1 anthropicreviewbot[bot]/r4/P2:1] repeat=21% p0p1=0 spend[anthropicreviewbot[bot][cost=$3.90 agents=36 tokens=4161283]]
+#145 rounds[none] comments[none] repeat=0% p0p1=0 spend[none]
+#144 rounds[anthropicreviewbot[bot]=3] comments[anthropicreviewbot[bot]/r1/P3:3 anthropicreviewbot[bot]/r2/P3:1 anthropicreviewbot[bot]/r3/P3:1] repeat=0% p0p1=0 spend[anthropicreviewbot[bot][cost=$1.63 agents=27 tokens=2689314]]
+#143 rounds[anthropicreviewbot[bot]=3 geminireviewbot[bot]=2] comments[anthropicreviewbot[bot]/r1/P1:8 anthropicreviewbot[bot]/r1/P2:8 geminireviewbot[bot]/r1/P3:2 anthropicreviewbot[bot]/r2/P2:4 geminireviewbot[bot]/r2/P1:3] repeat=0% p0p1=11 spend[anthropicreviewbot[bot][cost=$1.33 agents=22 tokens=1041862] geminireviewbot[bot][cost=$1.56 agents=15 tokens=856988]]
+#142 rounds[geminireviewbot[bot]=1 anthropicreviewbot[bot]=1] comments[anthropicreviewbot[bot]/r1/P3:1] repeat=0% p0p1=0 spend[geminireviewbot[bot][cost=$0.01 agents=5 tokens=28900] anthropicreviewbot[bot][cost=$0.07 agents=5 tokens=47548]]
+#141 rounds[anthropicreviewbot[bot]=1 geminireviewbot[bot]=1] comments[anthropicreviewbot[bot]/r1/P3:1 geminireviewbot[bot]/r1/P3:1] repeat=0% p0p1=0 spend[anthropicreviewbot[bot][cost=$0.36 agents=8 tokens=393268] geminireviewbot[bot][cost=$0.96 agents=8 tokens=455836]]
+#140 rounds[anthropicreviewbot[bot]=1 geminireviewbot[bot]=1] comments[none] repeat=0% p0p1=0 spend[anthropicreviewbot[bot][cost=$0.19 agents=9 tokens=208587] geminireviewbot[bot][cost=$0.16 agents=9 tokens=148711]]
+#139 rounds[anthropicreviewbot[bot]=1 geminireviewbot[bot]=1] comments[anthropicreviewbot[bot]/r1/P3:1] repeat=0% p0p1=0 spend[anthropicreviewbot[bot][cost=$0.24 agents=9 tokens=249039] geminireviewbot[bot][cost=$0.04 agents=9 tokens=24592]]
+#138 rounds[anthropicreviewbot[bot]=1 geminireviewbot[bot]=1] comments[none] repeat=0% p0p1=0 spend[anthropicreviewbot[bot][cost=$0.20 agents=8 tokens=184738] geminireviewbot[bot][cost=$0.04 agents=8 tokens=20138]]
+#137 rounds[geminireviewbot[bot]=1 anthropicreviewbot[bot]=1] comments[geminireviewbot[bot]/r1/P3:4] repeat=0% p0p1=0 spend[geminireviewbot[bot][cost=$0.01 agents=6 tokens=42175] anthropicreviewbot[bot][cost=$0.07 agents=6 tokens=63363]]
+#136 rounds[anthropicreviewbot[bot]=1 geminireviewbot[bot]=2] comments[geminireviewbot[bot]/r1/P3:2 geminireviewbot[bot]/r2/P2:1] repeat=0% p0p1=0 spend[anthropicreviewbot[bot][cost=$0.06 agents=5 tokens=45594] geminireviewbot[bot][cost=$0.02 agents=10 tokens=75305]]
+#135 rounds[anthropicreviewbot[bot]=1 geminireviewbot[bot]=1] comments[anthropicreviewbot[bot]/r1/P3:1] repeat=0% p0p1=0 spend[anthropicreviewbot[bot][cost=$0.28 agents=8 tokens=214240] geminireviewbot[bot][cost=$0.03 agents=8 tokens=20745]]
+#134 rounds[anthropicreviewbot[bot]=1 geminireviewbot[bot]=1] comments[geminireviewbot[bot]/r1/P3:6] repeat=0% p0p1=0 spend[anthropicreviewbot[bot][cost=$0.06 agents=5 tokens=56666] geminireviewbot[bot][cost=$0.01 agents=5 tokens=38372]]
+#133 rounds[anthropicreviewbot[bot]=1 geminireviewbot[bot]=2] comments[anthropicreviewbot[bot]/r1/P2:1 geminireviewbot[bot]/r1/P3:1] repeat=0% p0p1=0 spend[anthropicreviewbot[bot][cost=$0.39 agents=8 tokens=391945] geminireviewbot[bot][cost=$0.29 agents=14 tokens=152034]]
+#127 rounds[anthropicreviewbot[bot]=3] comments[anthropicreviewbot[bot]/r1/P3:1 anthropicreviewbot[bot]/r2/P2:1] repeat=0% p0p1=0 spend[anthropicreviewbot[bot][cost=$0.45 agents=21 tokens=608032]]
+#131 rounds[anthropicreviewbot[bot]=1] comments[none] repeat=0% p0p1=0 spend[anthropicreviewbot[bot][cost=$0.07 agents=6 tokens=50925]]
+#128 rounds[anthropicreviewbot[bot]=3 codexreviewbot[bot]=1] comments[anthropicreviewbot[bot]/r1/P2:3 anthropicreviewbot[bot]/r1/P3:5 codexreviewbot[bot]/r1/P2:3 anthropicreviewbot[bot]/r2/P3:2] repeat=0% p0p1=0 spend[anthropicreviewbot[bot][cost=$0.78 agents=24 tokens=776950] codexreviewbot[bot][cost=$0.11 agents=9 tokens=38957]]
+#130 rounds[anthropicreviewbot[bot]=3] comments[none] repeat=0% p0p1=0 spend[anthropicreviewbot[bot][cost=$1.06 agents=27 tokens=2601636]]
+#129 rounds[anthropicreviewbot[bot]=2] comments[anthropicreviewbot[bot]/r2/P3:2 anthropicreviewbot[bot]/r2/P2:2] repeat=0% p0p1=0 spend[anthropicreviewbot[bot][cost=$0.97 agents=18 tokens=1618964]]
+#126 rounds[anthropicreviewbot[bot]=1] comments[none] repeat=0% p0p1=0 spend[anthropicreviewbot[bot][cost=$0.06 agents=5 tokens=41911]]
+#125 rounds[anthropicreviewbot[bot]=1] comments[none] repeat=0% p0p1=0 spend[anthropicreviewbot[bot][cost=$0.05 agents=5 tokens=36451]]
+#124 rounds[anthropicreviewbot[bot]=1 codexreviewbot[bot]=2] comments[anthropicreviewbot[bot]/r1/P3:1 codexreviewbot[bot]/r1/P2:9] repeat=0% p0p1=0 spend[anthropicreviewbot[bot][cost=$0.25 agents=8 tokens=189910] codexreviewbot[bot][cost=$0.57 agents=15 tokens=229934]]
+#123 rounds[anthropicreviewbot[bot]=1 codexreviewbot[bot]=1] comments[none] repeat=0% p0p1=0 spend[anthropicreviewbot[bot][cost=$0.07 agents=6 tokens=55125] codexreviewbot[bot][cost=$0.08 agents=6 tokens=38203]]
+#122 rounds[anthropicreviewbot[bot]=2 codexreviewbot[bot]=2] comments[anthropicreviewbot[bot]/r1/P2:2 anthropicreviewbot[bot]/r1/P3:4 codexreviewbot[bot]/r1/P2:1 anthropicreviewbot[bot]/r2/P3:1] repeat=0% p0p1=0 spend[anthropicreviewbot[bot][cost=$1.02 agents=18 tokens=1170687] codexreviewbot[bot][cost=$1.67 agents=18 tokens=738005]]
