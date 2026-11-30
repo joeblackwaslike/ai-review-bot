@@ -1,0 +1,110 @@
+import {
+	chmod,
+	mkdir,
+	mkdtemp,
+	readFile,
+	rm,
+	writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { GitError, runGit } from "./git.js";
+
+let dir: string;
+let env: Record<string, string>;
+
+beforeEach(async () => {
+	dir = await mkdtemp(join(tmpdir(), "git-test-"));
+	env = {
+		HOME: dir,
+		PATH: process.env.PATH ?? "/usr/bin:/bin",
+		GIT_CONFIG_NOSYSTEM: "1",
+		GIT_CONFIG_GLOBAL: "/dev/null",
+	};
+});
+
+afterEach(async () => {
+	await rm(dir, { recursive: true, force: true });
+});
+
+async function shim(script: string): Promise<Record<string, string>> {
+	const shimDir = join(dir, "shim");
+	await mkdir(shimDir, { recursive: true });
+	const path = join(shimDir, "git");
+	await writeFile(path, `#!/bin/sh\n${script}\n`);
+	await chmod(path, 0o755);
+	return { ...env, PATH: `${shimDir}:${env.PATH}` };
+}
+
+async function failure(
+	args: string[],
+	opts: Parameters<typeof runGit>[1],
+): Promise<GitError> {
+	const err = await runGit(args, opts).then(
+		() => null,
+		(e: unknown) => e,
+	);
+	expect(err).toBeInstanceOf(GitError);
+	return err as GitError;
+}
+
+describe("runGit", () => {
+	it("kills a hung git at timeoutMs and rejects with a timed-out GitError", async () => {
+		const pidFile = join(dir, "pid");
+		const slow = await shim(`echo $$ > '${pidFile}'\nexec sleep 30`);
+		const started = Date.now();
+		const err = await failure(["status"], { env: slow, timeoutMs: 200 });
+		expect(Date.now() - started).toBeLessThan(5_000);
+		expect(err.message).toMatch(/timed out after 200ms/);
+		expect(err.signal).toBe("SIGKILL");
+		const pid = Number((await readFile(pidFile, "utf8")).trim());
+		expect(() => process.kill(pid, 0)).toThrow();
+	});
+
+	it("redacts credentials in the message and the stored argv", async () => {
+		const err = await failure(
+			["clone", "https://user:s3cret@example.invalid/x.git", join(dir, "o")],
+			{ env },
+		);
+		expect(err.message).not.toContain("s3cret");
+		expect(err.message).toContain("https://***@example.invalid/x.git");
+		expect(err.args.join(" ")).not.toContain("s3cret");
+	});
+
+	it("redacts credentials echoed in stderr", async () => {
+		const noisy = await shim(
+			`echo "fatal: unable to access 'https://tok:en@host/r.git/'" >&2\nexit 128`,
+		);
+		const err = await failure(["fetch"], { env: noisy });
+		expect(err.message).not.toContain("tok:en");
+		expect(err.message).toContain("://***@host");
+	});
+
+	it("truncates the message stderr to 4096 chars but keeps the full stderr field", async () => {
+		const loud = await shim(
+			`head -c 10000 /dev/zero | tr '\\0' 'x' >&2\nexit 1`,
+		);
+		const err = await failure(["fetch"], { env: loud });
+		expect(err.stderr.length).toBe(10_000);
+		expect(err.message.length).toBeLessThan(4096 + 200);
+		expect(err.exitCode).toBe(1);
+	});
+
+	it("keeps err.code and the original error as cause", async () => {
+		const err = await failure(["status"], {
+			env: { ...env, PATH: join(dir, "nowhere") },
+		});
+		expect(err.code).toBe("ENOENT");
+		expect(err.cause).toBeInstanceOf(Error);
+	});
+
+	it("does not crash when git exits before reading stdin", async () => {
+		const quick = await shim("exit 3");
+		const err = await failure(["hash-object", "--stdin"], {
+			env: quick,
+			input: Buffer.alloc(8 * 1024 * 1024, 1),
+		});
+		expect(err.exitCode).toBe(3);
+	});
+});

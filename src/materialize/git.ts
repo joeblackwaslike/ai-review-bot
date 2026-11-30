@@ -1,22 +1,57 @@
 import { execFile } from "node:child_process";
 
 const MAX_BUFFER = 256 * 1024 * 1024;
+const DEFAULT_TIMEOUT_MS = 10 * 60 * 1000;
+const MESSAGE_STDERR_LIMIT = 4096;
 
-/** A failed git invocation, carrying the argv, exit code and stderr. */
+function redact(text: string): string {
+	return text.replace(/:\/\/[^\s/]*@/g, "://***@");
+}
+
+/**
+ * A failed git invocation, carrying the redacted argv, exit code, raw stderr,
+ * the terminating signal and the spawn error code. The message never contains
+ * URL credentials and quotes at most 4096 chars of stderr.
+ */
 export class GitError extends Error {
+	readonly args: string[];
+
 	constructor(
-		readonly args: string[],
+		args: string[],
 		readonly exitCode: number | null,
 		readonly stderr: string,
+		readonly details: {
+			signal?: NodeJS.Signals | null;
+			code?: string | number | null;
+			timedOutMs?: number;
+			cause?: unknown;
+		} = {},
 	) {
-		super(`git ${args.join(" ")} failed (exit ${exitCode}): ${stderr.trim()}`);
+		const redacted = args.map(redact);
+		const shown = redact(stderr.trim()).slice(0, MESSAGE_STDERR_LIMIT);
+		super(
+			details.timedOutMs === undefined
+				? `git ${redacted.join(" ")} failed (exit ${exitCode}): ${shown}`
+				: `git ${redacted.join(" ")} timed out after ${details.timedOutMs}ms: ${shown}`,
+			{ cause: details.cause },
+		);
 		this.name = "GitError";
+		this.args = redacted;
+	}
+
+	get signal(): NodeJS.Signals | null {
+		return this.details.signal ?? null;
+	}
+
+	get code(): string | number | null {
+		return this.details.code ?? null;
 	}
 }
 
 /**
  * Runs git with argv only and the caller's explicit env (never `process.env`).
- * Rejects with a `GitError` carrying the exit code and stderr.
+ * Kills git after `timeoutMs` (default 10 minutes). Rejects with a `GitError`
+ * carrying the exit code and stderr.
  */
 export function runGit(
 	args: string[],
@@ -25,9 +60,11 @@ export function runGit(
 		gitDir?: string;
 		env: Record<string, string>;
 		input?: Buffer;
+		timeoutMs?: number;
 	},
 ): Promise<{ stdout: Buffer }> {
 	const argv = opts.gitDir ? ["--git-dir", opts.gitDir, ...args] : args;
+	const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 	return new Promise((resolve, reject) => {
 		const child = execFile(
 			"git",
@@ -37,19 +74,28 @@ export function runGit(
 				env: opts.env,
 				encoding: "buffer",
 				maxBuffer: MAX_BUFFER,
+				timeout: timeoutMs,
+				killSignal: "SIGKILL",
 			},
 			(err, stdout, stderr) => {
 				if (!err) return resolve({ stdout });
-				const code = (err as NodeJS.ErrnoException & { code?: unknown }).code;
+				const code = err.code;
 				reject(
 					new GitError(
 						argv,
 						typeof code === "number" ? code : null,
 						typeof code === "number" ? stderr.toString("utf8") : err.message,
+						{
+							signal: err.signal,
+							code,
+							timedOutMs: err.killed ? timeoutMs : undefined,
+							cause: err,
+						},
 					),
 				);
 			},
 		);
+		child.stdin?.on("error", () => {});
 		if (opts.input) child.stdin?.end(opts.input);
 		else child.stdin?.end();
 	});
