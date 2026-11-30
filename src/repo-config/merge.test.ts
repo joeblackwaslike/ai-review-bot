@@ -57,6 +57,14 @@ describe("mergeRepoConfig", () => {
 		expect(out.repoDisabledSkills).toEqual(new Set(["security-sast"]));
 	});
 
+	it("no repo file still disables the deployment skills, none as repo-sourced", () => {
+		const out = merge(undefined, {
+			dep: deployment({ disabledSkills: ["comment-analyzer"] }),
+		});
+		expect(out.disabledSkills).toEqual(new Set(["comment-analyzer"]));
+		expect(out.repoDisabledSkills).toEqual(new Set());
+	});
+
 	it("no repo file yields the deployment values (nothing disabled, floor from deployment)", () => {
 		const out = merge(undefined, { dep: deployment({ minSeverity: "P2" }) });
 		expect(out).toEqual({

@@ -6812,6 +6812,31 @@ describe("buildReview ledger suppression", () => {
 				expect(decision?.body ?? "").not.toContain("open held");
 			});
 
+			it("keeps a held P1 under a P2 floor", async () => {
+				repeatRound();
+
+				const decision = await buildReview({
+					octokit: ledgerOctokit({
+						reviews: [round0, round1],
+						comments: [withFp(fpOf(ORIGINAL))],
+						threadNodes: [threadOn(withFp(fpOf(ORIGINAL)))],
+						patch: ORIGINAL,
+					}),
+					...baseContext,
+					repoOverrides: {
+						reviewerDisabled: false,
+						disabledSkills: new Set<string>(),
+						repoDisabledSkills: new Set<string>(),
+						extraSensitivePatterns: [],
+						minSeverity: "P2",
+						ignoredKeys: [],
+					},
+				});
+
+				expect(decision?.event).toBe("REQUEST_CHANGES");
+				expect(decision?.body).toContain("<!-- ai-review:carry=r0:c11:0 -->");
+			});
+
 			it("drops a held finding below the minSeverity floor", async () => {
 				repeatRound();
 				const p2 = withFp(fpOf(ORIGINAL));
@@ -6850,6 +6875,7 @@ describe("buildReview ledger suppression", () => {
 				expect(decision?.comments).toEqual([
 					expect.objectContaining({ path: "src/review.ts", line: 2 }),
 				]);
+				expect(decision?.body ?? "").not.toContain("ai-review:carry=");
 			});
 
 			it("posts it when the entry has no fingerprint", async () => {
@@ -6882,6 +6908,7 @@ describe("buildReview ledger suppression", () => {
 				expect(decision?.comments).toEqual([
 					expect.objectContaining({ path: "src/review.ts", line: 2 }),
 				]);
+				expect(decision?.body ?? "").not.toContain("ai-review:carry=");
 			});
 		});
 
@@ -13100,6 +13127,28 @@ describe("per-repo overrides", () => {
 			});
 			expect(review?.body).toContain("Kept P1");
 			expect(review?.event).toBe("COMMENT");
+		});
+
+		it("a P2 floor keeps a fresh P1 and P0, drops a P3, and requests changes", async () => {
+			agentFor(() =>
+				buildModelReview({
+					event: "REQUEST_CHANGES",
+					general_findings: [
+						{ ...finding("Fresh P1", "P2"), severity: "P1" as never },
+						{ ...finding("Fresh P0", "P2"), severity: "P0" as never },
+						finding("Dropped P3", "P3"),
+					],
+				}),
+			);
+			const review = await buildReview({
+				octokit: buildOctokit(),
+				...baseContext,
+				repoOverrides: { ...noOverrides, minSeverity: "P2" },
+			});
+			expect(review?.body).toContain("Fresh P1");
+			expect(review?.body).toContain("Fresh P0");
+			expect(review?.body).not.toContain("Dropped P3");
+			expect(review?.event).toBe("REQUEST_CHANGES");
 		});
 
 		it("a round where the floor removed everything is a clean round and approves", async () => {
