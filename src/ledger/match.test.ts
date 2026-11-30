@@ -18,6 +18,20 @@ function entry(over: Partial<LedgerEntry>): LedgerEntry {
 	};
 }
 
+describe("findSettledMatch with a bare-fixed entry", () => {
+	const e = entry({ status: "fixed", bare: true });
+	const f = { path: "src/a.ts", line: 10, title: e.title };
+
+	it("suppresses a P2 restatement", () => {
+		expect(findSettledMatch({ ...f, severity: "P2" }, [e])).toBe(e);
+	});
+
+	it("lets a P0 or P1 restatement through", () => {
+		expect(findSettledMatch({ ...f, severity: "P1" }, [e])).toBeNull();
+		expect(findSettledMatch({ ...f, severity: "P0" }, [e])).toBeNull();
+	});
+});
+
 describe("findSettledMatch", () => {
 	it("matches a reworded repeat 12 lines away (tier 1)", () => {
 		const e = entry({

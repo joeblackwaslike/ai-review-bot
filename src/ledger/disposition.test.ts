@@ -165,6 +165,9 @@ describe("bare fixed replies", () => {
 	it.each([
 		"not fixed",
 		"fixed? no",
+		"fixed?",
+		"Fixed??",
+		"> fixed",
 		"this is not fixed yet",
 	])("does not match %s", (body) => {
 		expect(classifyReplies([reply(body)], anyone)).toBeNull();

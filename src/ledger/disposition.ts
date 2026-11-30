@@ -29,7 +29,7 @@ export const FIX_REF =
 
 /** A short reply that says only fixed, done, addressed or resolved. */
 export const BARE_FIXED =
-	/^\W*(?:(?:all\s+)?(?:fixed|done|addressed|resolved))(?:\s+(?:now|thanks|thank you))?\W*$/i;
+	/^[^\w>]*(?:(?:all\s+)?(?:fixed|done|addressed|resolved))(?:\s+(?:now|thanks|thank you))?[^\w?]*$/i;
 const REOPENED =
 	/\bnot (?:been )?(?:fixed|addressed|resolved|done)\b|\b(?:isn'?t|wasn'?t|hasn'?t been) (?:fixed|addressed|resolved)\b|\bstill (?:broken|an? (?:issue|problem|bug)|not (?:fixed|working)|failing)\b/i;
 

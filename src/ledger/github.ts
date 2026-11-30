@@ -127,8 +127,9 @@ export function buildLedger(e: LedgerEvidence): Ledger {
 			t?.isResolved && t.resolvedBy && deciderLogins.has(t.resolvedBy),
 		);
 		// "Will fix" then an explicit resolution: the resolution is the later,
-		// final word. A deferral, rejection or fix reference still wins.
-		if (d && !(d.status === "acknowledged" && resolvedByDecider))
+		// final word, and a bare "fixed" never overrides it. A deferral, rejection
+		// or fix reference still wins.
+		if (d && !(resolvedByDecider && (d.bare || d.status === "acknowledged")))
 			return { ...base, ...d, decidedBy: "author" };
 		if (resolvedByDecider)
 			return {
