@@ -243,6 +243,36 @@ describe("tryLock", () => {
 		await handle?.release();
 	});
 
+	it("keeps an old takeover guard whose owner is a live pid", async () => {
+		const dead = spawnSync(process.execPath, ["-e", "0"]);
+		const holder = spawn("sleep", ["30"], { stdio: "ignore" });
+		try {
+			await mkdir(lockDir, { recursive: true });
+			await writeFile(join(lockDir, "a.lock"), String(dead.pid));
+			const guard = join(lockDir, "a.lock.takeover");
+			await writeFile(guard, `${holder.pid}:tok`);
+			const old = new Date(Date.now() - 10_000);
+			await utimes(guard, old, old);
+			expect(await tryLock(lockDir, "a")).toBeNull();
+			await expect(stat(guard)).resolves.toBeDefined();
+		} finally {
+			holder.kill("SIGKILL");
+		}
+	});
+
+	it("removes a fresh takeover guard whose owner is dead", async () => {
+		const dead = spawnSync(process.execPath, ["-e", "0"]);
+		await mkdir(lockDir, { recursive: true });
+		await writeFile(join(lockDir, "a.lock"), String(dead.pid));
+		const guard = join(lockDir, "a.lock.takeover");
+		await writeFile(guard, `${dead.pid}:tok`);
+		expect(await tryLock(lockDir, "a")).toBeNull();
+		await expect(stat(guard)).rejects.toThrow();
+		const handle = await tryLock(lockDir, "a");
+		expect(handle).not.toBeNull();
+		await handle?.release();
+	});
+
 	it("keeps a fresh takeover guard", async () => {
 		const child = spawnSync(process.execPath, ["-e", "0"]);
 		await mkdir(lockDir, { recursive: true });

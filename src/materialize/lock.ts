@@ -107,8 +107,18 @@ async function createExclusive(path: string, owner: string): Promise<boolean> {
 	}
 }
 
+/**
+ * Removes a takeover guard whose recorded owner is no longer live, or an
+ * unowned (empty) guard older than 5 s. A small stat/rm race remains: a guard
+ * replaced between the check and the `rm` can be removed.
+ */
 async function dropStaleGuard(guard: string): Promise<void> {
 	try {
+		const recorded = await readFile(guard, "utf8");
+		if (Number.isInteger(Number.parseInt(recorded, 10))) {
+			if (!ownerIsLive(recorded)) await rm(guard, { force: true });
+			return;
+		}
 		const { mtimeMs } = await stat(guard);
 		if (Date.now() - mtimeMs > STALE_GUARD_MS) await rm(guard, { force: true });
 	} catch (err) {
@@ -128,7 +138,11 @@ async function takeOver(path: string, owner: string): Promise<Takeover> {
 		await dropStaleGuard(guard);
 		return "held";
 	}
-	await guardFile.close();
+	try {
+		await guardFile.writeFile(owner);
+	} finally {
+		await guardFile.close();
+	}
 	try {
 		const current = await readOwner(path);
 		if (current === null) return "gone";
