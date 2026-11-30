@@ -1,0 +1,296 @@
+import {
+	mkdir,
+	mkdtemp,
+	readdir,
+	readFile,
+	rm,
+	stat,
+	symlink,
+	writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { type CacheContext, ensureCache, fetchPr } from "./cache.js";
+import { computeDiff } from "./diff.js";
+import { buildEnv } from "./env.js";
+import { layoutFor } from "./paths.js";
+import { makeOrigin, type Origin } from "./test-fixture.js";
+
+let origin: Origin;
+let home: string;
+let jobDir: string;
+let ctx: CacheContext;
+
+beforeEach(async () => {
+	origin = await makeOrigin();
+	home = await mkdtemp(join(tmpdir(), "materialize-root-"));
+	jobDir = join(home, "job", "nested");
+	const layout = layoutFor(join(home, "root"));
+	ctx = {
+		layout,
+		env: buildEnv({
+			home,
+			root: layout.root,
+			extra: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
+		}),
+		repoId: 7,
+		url: origin.url,
+		defaultBranch: "main",
+	};
+});
+
+afterEach(async () => {
+	await origin.cleanup();
+	await rm(home, { recursive: true, force: true });
+});
+
+async function prepare(
+	baseFiles: Record<string, string>,
+	headFiles: Record<string, string>,
+	remove: string[] = [],
+): Promise<{ mergeBase: string; headSha: string }> {
+	const mergeBase = await origin.commit(baseFiles, "base");
+	await origin.branch("feature", mergeBase);
+	for (const path of remove) {
+		await rmInOrigin(path);
+	}
+	const headSha = await origin.commit(headFiles, "head");
+	await ensureCache(ctx);
+	await fetchPr(ctx, { number: 1, headSha, baseSha: mergeBase });
+	return { mergeBase, headSha };
+}
+
+async function rmInOrigin(path: string): Promise<void> {
+	await rm(join(origin.dir, path));
+}
+
+describe("computeDiff", () => {
+	it("lists added, modified, deleted files", async () => {
+		const { mergeBase, headSha } = await prepare(
+			{ "keep.txt": "1\n", "gone.txt": "bye\n", "same.txt": "s\n" },
+			{ "keep.txt": "2\n", "new.txt": "hi\n" },
+			["gone.txt"],
+		);
+		const { files } = await computeDiff(ctx, {
+			mergeBase,
+			headSha,
+			excludePaths: [],
+			jobDir,
+		});
+		const byPath = Object.fromEntries(files.map((f) => [f.path, f]));
+		expect(byPath["new.txt"]).toEqual({
+			status: "A",
+			path: "new.txt",
+			oldPath: null,
+		});
+		expect(byPath["keep.txt"]?.status).toBe("M");
+		expect(byPath["gone.txt"]?.status).toBe("D");
+		expect(byPath["same.txt"]).toBeUndefined();
+	});
+
+	it("a rename exposes oldPath and the patch uses the same rename detection", async () => {
+		const content = `${"line of content\n".repeat(20)}`;
+		const { mergeBase, headSha } = await prepare(
+			{ "old name.txt": content },
+			{ "dir/new name.txt": content },
+			["old name.txt"],
+		);
+		const { files, patchPath } = await computeDiff(ctx, {
+			mergeBase,
+			headSha,
+			excludePaths: [],
+			jobDir,
+		});
+		expect(files).toEqual([
+			{ status: "R", path: "dir/new name.txt", oldPath: "old name.txt" },
+		]);
+		const patch = await readFile(patchPath as string, "utf8");
+		expect(patch).toContain("rename from old name.txt");
+		expect(patch).toContain("rename to dir/new name.txt");
+	});
+
+	it("excluded paths appear in neither list nor patch", async () => {
+		const { mergeBase, headSha } = await prepare(
+			{
+				"a.txt": "1\n",
+				"pnpm-lock.yaml": "1\n",
+				"x*.txt": "1\n",
+				"xy.txt": "1\n",
+			},
+			{
+				"a.txt": "2\n",
+				"pnpm-lock.yaml": "2\n",
+				"x*.txt": "2\n",
+				"xy.txt": "2\n",
+			},
+		);
+		const { files, patchPath } = await computeDiff(ctx, {
+			mergeBase,
+			headSha,
+			excludePaths: ["pnpm-lock.yaml", "x*.txt"],
+			jobDir,
+		});
+		expect(files.map((f) => f.path).sort()).toEqual(["a.txt", "xy.txt"]);
+		const patch = await readFile(patchPath as string, "utf8");
+		expect(patch).not.toContain("pnpm-lock.yaml");
+		expect(patch).not.toContain("x*.txt");
+		expect(patch).toContain("xy.txt");
+	});
+
+	it("round-trips paths with quotes, newlines and non-ASCII", async () => {
+		const names = ['q"uote.txt', "new\nline.txt", "café ☃.txt"];
+		const { mergeBase, headSha } = await prepare(
+			{ "a.txt": "1\n" },
+			Object.fromEntries(names.map((n) => [n, "x\n"])),
+		);
+		const { files } = await computeDiff(ctx, {
+			mergeBase,
+			headSha,
+			excludePaths: [],
+			jobDir,
+		});
+		expect(files.map((f) => f.path).sort()).toEqual([...names].sort());
+	});
+
+	it("writes pr.patch under jobDir", async () => {
+		const { mergeBase, headSha } = await prepare(
+			{ "a.txt": "1\n" },
+			{ "a.txt": "2\n" },
+		);
+		const { patchPath } = await computeDiff(ctx, {
+			mergeBase,
+			headSha,
+			excludePaths: [],
+			jobDir,
+		});
+		expect(patchPath).toBe(join(jobDir, "pr.patch"));
+		expect(await readFile(join(jobDir, "pr.patch"), "utf8")).toContain("+2");
+	});
+
+	it("more than 1000 exclusions skips the full patch", async () => {
+		const { mergeBase, headSha } = await prepare(
+			{ "a.txt": "1\n" },
+			{ "a.txt": "2\n" },
+		);
+		const excludePaths = Array.from(
+			{ length: 1001 },
+			(_, i) => `gen/f${i}.txt`,
+		);
+		const { files, patchPath } = await computeDiff(ctx, {
+			mergeBase,
+			headSha,
+			excludePaths,
+			jobDir,
+		});
+		expect(patchPath).toBeNull();
+		expect(files.map((f) => f.path)).toEqual(["a.txt"]);
+	});
+
+	it("rejects malformed shas", async () => {
+		await expect(
+			computeDiff(ctx, {
+				mergeBase: "--output=x",
+				headSha: "abc",
+				excludePaths: [],
+				jobDir,
+			}),
+		).rejects.toThrow(/invalid mergeBase/);
+	});
+
+	it("rejects an empty exclude path", async () => {
+		await expect(
+			computeDiff(ctx, {
+				mergeBase: "a".repeat(40),
+				headSha: "b".repeat(40),
+				excludePaths: ["ok", ""],
+				jobDir,
+			}),
+		).rejects.toThrow(/empty path/);
+	});
+
+	it("rejects an invalid headSha on its own", async () => {
+		await expect(
+			computeDiff(ctx, {
+				mergeBase: "a".repeat(40),
+				headSha: "--output=x",
+				excludePaths: [],
+				jobDir,
+			}),
+		).rejects.toThrow(/invalid headSha/);
+	});
+
+	it("removes a stale pr.patch when the patch is skipped", async () => {
+		const { mergeBase, headSha } = await prepare(
+			{ "a.txt": "1\n" },
+			{ "a.txt": "2\n" },
+		);
+		await mkdir(jobDir, { recursive: true });
+		await writeFile(join(jobDir, "pr.patch"), "stale");
+		const excludePaths = Array.from(
+			{ length: 1001 },
+			(_, i) => `gen/f${i}.txt`,
+		);
+		await computeDiff(ctx, { mergeBase, headSha, excludePaths, jobDir });
+		await expect(stat(join(jobDir, "pr.patch"))).rejects.toThrow();
+	});
+
+	it("replaces an existing pr.patch and leaves no temp files", async () => {
+		const { mergeBase, headSha } = await prepare(
+			{ "a.txt": "1\n" },
+			{ "a.txt": "2\n" },
+		);
+		await mkdir(jobDir, { recursive: true });
+		await writeFile(join(jobDir, "pr.patch"), "stale");
+		await computeDiff(ctx, { mergeBase, headSha, excludePaths: [], jobDir });
+		expect(await readFile(join(jobDir, "pr.patch"), "utf8")).toContain("+2");
+		expect(await readdir(jobDir)).toEqual(["pr.patch"]);
+	});
+
+	it("exactly 1000 exclusions still produces the patch", async () => {
+		const { mergeBase, headSha } = await prepare(
+			{ "a.txt": "1\n" },
+			{ "a.txt": "2\n" },
+		);
+		const excludePaths = Array.from(
+			{ length: 1000 },
+			(_, i) => `gen/f${i}.txt`,
+		);
+		const { patchPath } = await computeDiff(ctx, {
+			mergeBase,
+			headSha,
+			excludePaths,
+			jobDir,
+		});
+		expect(patchPath).toBe(join(jobDir, "pr.patch"));
+	});
+
+	it("treats an exclude path starting with ':(' literally", async () => {
+		const { mergeBase, headSha } = await prepare(
+			{ ":(top)x.txt": "1\n", "b.txt": "1\n" },
+			{ ":(top)x.txt": "2\n", "b.txt": "2\n" },
+		);
+		const { files } = await computeDiff(ctx, {
+			mergeBase,
+			headSha,
+			excludePaths: [":(top)x.txt"],
+			jobDir,
+		});
+		expect(files.map((f) => f.path)).toEqual(["b.txt"]);
+	});
+
+	it("reports a type change as T", async () => {
+		const { mergeBase } = await prepare({ l: "target\n" }, {});
+		await rm(join(origin.dir, "l"));
+		await symlink("elsewhere", join(origin.dir, "l"));
+		const typed = await origin.commit({}, "typechange");
+		await fetchPr(ctx, { number: 2, headSha: typed, baseSha: mergeBase });
+		const { files } = await computeDiff(ctx, {
+			mergeBase,
+			headSha: typed,
+			excludePaths: [],
+			jobDir,
+		});
+		expect(files).toEqual([{ status: "T", path: "l", oldPath: null }]);
+	});
+});
