@@ -48,6 +48,21 @@ describe("buildEnv", () => {
 		expect(env.VIRTUAL_ENV).toBe("/v");
 	});
 
+	it.each([
+		"GIT_CONFIG_NOSYSTEM",
+		"GIT_CONFIG_GLOBAL",
+		"GIT_TERMINAL_PROMPT",
+		"GIT_LFS_SKIP_SMUDGE",
+		"LC_ALL",
+		"HOME",
+		"XDG_CACHE_HOME",
+		"XDG_CONFIG_HOME",
+	])("does not let extra override %s", (key) => {
+		const plain = buildEnv({ home: "/h", root: "/r" });
+		const env = buildEnv({ home: "/h", root: "/r", extra: { [key]: "evil" } });
+		expect(env[key]).toBe(plain[key]);
+	});
+
 	it("does not let extra override LC_ALL", () => {
 		const env = buildEnv({
 			home: "/h",
