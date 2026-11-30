@@ -3638,7 +3638,7 @@ async function buildReviewInner(
 			context.repoNote,
 			repoIgnoredNotice(repoOverrides?.ignoredKeys ?? []),
 			repoCoverageNotice({
-				disabledSkills: repoOverrides?.disabledSkills ?? new Set(),
+				repoDisabledSkills: repoOverrides?.repoDisabledSkills,
 				minSeverity: severityFloor,
 			}),
 		]

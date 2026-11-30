@@ -12889,6 +12889,7 @@ describe("per-repo overrides", () => {
 			repoOverrides: {
 				...noOverrides,
 				disabledSkills: new Set(["security-sast"]),
+				repoDisabledSkills: new Set(["security-sast"]),
 			},
 		});
 		expect(review?.event).toBe("APPROVE");
@@ -12989,6 +12990,20 @@ describe("per-repo overrides", () => {
 		]);
 	});
 
+	it("does not disclose deployment-disabled skills as a repository override", async () => {
+		runAgents();
+		const review = await buildReview({
+			octokit: buildOctokit(),
+			...baseContext,
+			repoOverrides: {
+				...noOverrides,
+				disabledSkills: new Set(["security-sast"]),
+				repoDisabledSkills: new Set(),
+			},
+		});
+		expect(review?.body).not.toContain("Repository override active");
+	});
+
 	it("discloses a coverage-reducing override in one fixed line", async () => {
 		runAgents();
 		const review = await buildReview({
@@ -12997,6 +13012,7 @@ describe("per-repo overrides", () => {
 			repoOverrides: {
 				...noOverrides,
 				disabledSkills: new Set(["security-sast"]),
+				repoDisabledSkills: new Set(["security-sast"]),
 				minSeverity: "P2",
 			},
 		});

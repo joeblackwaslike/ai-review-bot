@@ -59,4 +59,13 @@ describe("classifyRepeats", () => {
 		expect(classifyRepeats(same).repeatShare).toBe(0);
 		expect(classifyRepeats([]).repeatShare).toBe(0);
 	});
+
+	it("counts a Jaccard of exactly 0.3 as a repeat and just below as not", () => {
+		const bot = "anthropicreviewbot[bot]";
+		const first = comment(bot, 1, "", "a b c d e f g");
+		const atBoundary = comment(bot, 2, "", "a b c h i j");
+		const justBelow = comment(bot, 2, "", "a b c h i j k");
+		expect(classifyRepeats([first, atBoundary]).repeatShare).toBeCloseTo(1 / 2);
+		expect(classifyRepeats([first, justBelow]).repeatShare).toBe(0);
+	});
 });

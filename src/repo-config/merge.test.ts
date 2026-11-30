@@ -54,6 +54,7 @@ describe("mergeRepoConfig", () => {
 		expect(out.disabledSkills).toEqual(
 			new Set(["comment-analyzer", "security-sast"]),
 		);
+		expect(out.repoDisabledSkills).toEqual(new Set(["security-sast"]));
 	});
 
 	it("no repo file yields the deployment values (nothing disabled, floor from deployment)", () => {
@@ -62,6 +63,7 @@ describe("mergeRepoConfig", () => {
 			reviewerDisabled: false,
 			runOn: undefined,
 			disabledSkills: new Set(),
+			repoDisabledSkills: new Set(),
 			extraSensitivePatterns: [],
 			minSeverity: "P2",
 			ignoredKeys: [],
@@ -268,7 +270,7 @@ describe("repoCoverageNotice", () => {
 		expect(
 			repoCoverageNotice({
 				...none,
-				disabledSkills: new Set(["security-sast", "code-reviewer"]),
+				repoDisabledSkills: new Set(["security-sast", "code-reviewer"]),
 				minSeverity: "P2",
 			}),
 		).toBe(

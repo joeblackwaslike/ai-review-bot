@@ -14,18 +14,20 @@ const BOT_PREFIXES = [
 type ReviewComment = {
 	user: { login: string };
 	pull_request_review_id: number | null;
+	in_reply_to_id?: number | null;
 	body: string;
 };
 
-const gh = <T>(path: string): T[] => {
-	const pages = JSON.parse(
-		execFileSync("gh", ["api", "--paginate", "--slurp", path], {
+const ghJson = <T>(...args: string[]): T =>
+	JSON.parse(
+		execFileSync("gh", ["api", ...args], {
 			encoding: "utf8",
 			maxBuffer: 64 * 1024 * 1024,
 		}),
-	) as T[][];
-	return pages.flat();
-};
+	) as T;
+
+const gh = <T>(path: string): T[] =>
+	ghJson<T[][]>("--paginate", "--slurp", path).flat();
 
 const botOf = (login: string): string | undefined =>
 	BOT_PREFIXES.find((prefix) => login.startsWith(prefix));
@@ -41,25 +43,27 @@ const titleOf = (body: string): string =>
 const [repo, ...flags] = process.argv.slice(2);
 const limitFlag = flags.indexOf("--limit");
 const limit = limitFlag >= 0 ? Number(flags[limitFlag + 1]) : 30;
-if (!repo || !/^[\w.-]+\/[\w.-]+$/.test(repo) || !Number.isInteger(limit)) {
+if (
+	!repo ||
+	!/^[\w.-]+\/[\w.-]+$/.test(repo) ||
+	!Number.isInteger(limit) ||
+	limit < 1 ||
+	limit > 100
+) {
 	console.error(
-		"usage: bun scripts/review-baseline.ts <owner/repo> [--limit 30]",
+		"usage: bun scripts/review-baseline.ts <owner/repo> [--limit 1-100]",
 	);
 	process.exit(1);
 }
 
-const pulls = (
-	JSON.parse(
-		execFileSync(
-			"gh",
-			["api", `repos/${repo}/pulls?state=all&per_page=${Math.min(limit, 100)}`],
-			{ encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
-		),
-	) as { number: number; title: string }[]
-).slice(0, limit);
+const pulls = ghJson<{ number: number; title: string }[]>(
+	`repos/${repo}/pulls?state=all&per_page=${limit}`,
+);
 
 for (const pull of pulls) {
-	const raw = gh<ReviewComment>(`repos/${repo}/pulls/${pull.number}/comments`);
+	const raw = gh<ReviewComment>(
+		`repos/${repo}/pulls/${pull.number}/comments`,
+	).filter((c) => c.in_reply_to_id == null);
 	const reviewIds = new Map<string, number[]>();
 	for (const c of raw) {
 		const bot = botOf(c.user.login);

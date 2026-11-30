@@ -10,6 +10,7 @@ export interface RepoOverrides {
 	reviewerDisabled: boolean;
 	runOn?: Tier[];
 	disabledSkills: ReadonlySet<string>;
+	repoDisabledSkills?: ReadonlySet<string>;
 	extraSensitivePatterns: string[];
 	minSeverity: MinSeverity;
 	ignoredKeys: string[];
@@ -47,12 +48,13 @@ export function mergeRepoConfig(args: {
 		if (runOn.length === 0) reviewerDisabled = true;
 	}
 
-	const disabledSkills = new Set(
-		[
-			...deployment.review.disabledSkills,
-			...Object.keys(repoReviewer?.skills ?? {}),
-		].filter((n) => SKILL_NAMES.has(n)),
+	const repoDisabledSkills = new Set(
+		Object.keys(repoReviewer?.skills ?? {}).filter((n) => SKILL_NAMES.has(n)),
 	);
+	const disabledSkills = new Set([
+		...repoDisabledSkills,
+		...deployment.review.disabledSkills.filter((n) => SKILL_NAMES.has(n)),
+	]);
 
 	const known = new Set(
 		deployment.routing.sensitivePathPatterns.map((p) => p.toLowerCase()),
@@ -91,6 +93,7 @@ export function mergeRepoConfig(args: {
 		reviewerDisabled,
 		runOn,
 		disabledSkills,
+		repoDisabledSkills,
 		extraSensitivePatterns,
 		minSeverity,
 		ignoredKeys,
@@ -105,16 +108,18 @@ export function mergeRepoConfig(args: {
 	};
 }
 
-/** One fixed-text line for the review body when skills are disabled or the
+/** One fixed-text line for the review body when the repo disables skills or the
  * effective severity floor is above P3. Built only from bare skill names in
  * SKILL_NAMES and the floor value. */
 export function repoCoverageNotice(
-	overrides: Pick<RepoOverrides, "disabledSkills" | "minSeverity"> | undefined,
+	overrides:
+		| Pick<RepoOverrides, "repoDisabledSkills" | "minSeverity">
+		| undefined,
 ): string | null {
 	if (!overrides) return null;
 	const parts: string[] = [];
-	if (overrides.disabledSkills.size > 0) {
-		const names = [...overrides.disabledSkills].sort().join(", ");
+	if (overrides.repoDisabledSkills?.size) {
+		const names = [...(overrides.repoDisabledSkills ?? [])].sort().join(", ");
 		parts.push(`skills ${names} disabled`);
 	}
 	if (overrides.minSeverity !== "P3") {
