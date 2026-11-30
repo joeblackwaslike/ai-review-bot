@@ -63,6 +63,17 @@ describe("runGit", () => {
 		expect(() => process.kill(pid, 0)).toThrow();
 	});
 
+	it("kills the whole process group on timeout, including helper children", async () => {
+		const childPidFile = join(dir, "child.pid");
+		const slow = await shim(
+			`sleep 30 &\necho $! > '${childPidFile}'\nsleep 30`,
+		);
+		const err = await failure(["status"], { env: slow, timeoutMs: 1500 });
+		expect(err.message).toMatch(/timed out/);
+		const pid = Number((await readFile(childPidFile, "utf8")).trim());
+		expect(() => process.kill(pid, 0)).toThrow();
+	});
+
 	it("redacts credentials in the message and the stored argv", async () => {
 		const err = await failure(
 			["clone", "https://user:s3cret@example.invalid/x.git", join(dir, "o")],
