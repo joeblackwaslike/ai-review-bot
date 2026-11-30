@@ -679,4 +679,37 @@ describe("computeDiff", () => {
 		expect(small.files.map((f) => f.path)).toEqual(["keep.txt"]);
 		expect(big.files.map((f) => f.path)).toEqual(["keep.txt"]);
 	});
+
+	it.each([
+		[
+			"the old directory",
+			["dirA/"],
+			[{ status: "A", path: "dirB/x.txt", oldPath: null }],
+		],
+		["both directories", ["dirA/", "dirB/"], []],
+	])("a rename across directories with %s excluded matches git in both modes", async (_n, excluded, expected) => {
+		const content = "line of content\n".repeat(20);
+		const { mergeBase, headSha } = await prepare(
+			{ "dirA/x.txt": content },
+			{ "dirB/x.txt": content },
+			["dirA/x.txt"],
+		);
+		const junk = Array.from({ length: 1000 }, (_, i) => `gen/f${i}.txt`);
+
+		const small = await computeDiff(ctx, {
+			mergeBase,
+			headSha,
+			excludePaths: excluded,
+			jobDir,
+		});
+		const big = await computeDiff(ctx, {
+			mergeBase,
+			headSha,
+			excludePaths: [...excluded, ...junk],
+			jobDir,
+		});
+
+		expect(small.files).toEqual(expected);
+		expect(big.files).toEqual(expected);
+	});
 });

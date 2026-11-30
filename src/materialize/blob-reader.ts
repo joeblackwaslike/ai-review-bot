@@ -277,6 +277,7 @@ class Worker {
 		return child;
 	}
 
+	/** Kills the child's process group unless the leader already exited; surviving group members of an exited leader are not signalled. */
 	private discard(): void {
 		const proc = this.child?.proc;
 		if (proc && proc.exitCode === null && proc.signalCode === null) {

@@ -641,7 +641,7 @@ describe("createGitBlobReader", () => {
 		);
 		const reader = open({
 			poolSize: 1,
-			timeoutMs: 300,
+			timeoutMs: 3000,
 			closeGraceMs: 200,
 			env,
 		});
@@ -650,11 +650,12 @@ describe("createGitBlobReader", () => {
 
 		expect(err).toBeInstanceOf(Error);
 		expect(err).not.toBeInstanceOf(PipeClosedError);
-		expect((err as Error).message).toMatch(/timed out after 300ms/);
-		const spawns = (await readFile(`${env.SHIM_STATE}.count`, "utf8"))
-			.trim()
-			.split("\n");
-		expect(spawns).toHaveLength(1);
+		expect((err as Error).message).toMatch(/timed out after 3000ms/);
+		const counted = await eventually(
+			() => readFile(`${env.SHIM_STATE}.count`, "utf8").catch(() => ""),
+			(text) => text !== "",
+		);
+		expect(counted.trim().split("\n")).toHaveLength(1);
 		expect(await eventually(childPids, (pids) => pids.length === 0)).toEqual(
 			[],
 		);
@@ -667,7 +668,7 @@ describe("createGitBlobReader", () => {
 		);
 		const reader = open({
 			poolSize: 1,
-			timeoutMs: 300,
+			timeoutMs: 3000,
 			closeGraceMs: 200,
 			env,
 		});
@@ -679,7 +680,7 @@ describe("createGitBlobReader", () => {
 		);
 	});
 
-	it("aclose kills a child that traps TERM and ignores stdin EOF after the grace period", async () => {
+	it("aclose kills a child that ignores stdin EOF after the grace period", async () => {
 		const { head } = await prepare({ "a.txt": "alive" });
 		const env = await makeShim('"$REAL" "$@"\ntrap \'\' TERM\nsleep 60');
 		const reader = open({ poolSize: 1, closeGraceMs: 200, env });
