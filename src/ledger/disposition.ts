@@ -93,32 +93,28 @@ const straightQuotes = (text: string): string => text.replaceAll("\u2019", "'");
 
 const CHATTER_WORDS = new Set([
 	"thanks",
-	"thank you",
+	"thank",
+	"you",
 	"thx",
 	"ty",
 	"lgtm",
 	"ok",
 	"okay",
-	"sounds good",
-	"+1",
+	"sounds",
+	"good",
 	"nice",
 	"great",
+	"+1",
 ]);
 const WORD_CHAR = /[\p{L}\p{N}]/u;
+const TOKEN_BREAK = /[^\p{L}\p{N}+]+/u;
 
 const isChatter = (body: string): boolean => {
 	const text = body.toLowerCase();
-	let start = 0;
-	let end = text.length;
-	while (
-		start < end &&
-		!WORD_CHAR.test(text[start] as string) &&
-		text[start] !== "+"
-	)
-		start += 1;
-	while (end > start && !WORD_CHAR.test(text[end - 1] as string)) end -= 1;
-	if (start === end) return !WORD_CHAR.test(text);
-	return CHATTER_WORDS.has(text.slice(start, end));
+	if (!WORD_CHAR.test(text)) return true;
+	return text
+		.split(TOKEN_BREAK)
+		.every((token) => token === "" || CHATTER_WORDS.has(token));
 };
 
 const isNewer = (a: DecisionReply, b: DecisionReply): boolean =>

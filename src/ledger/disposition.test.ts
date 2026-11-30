@@ -297,6 +297,11 @@ describe("bare fixed replies", () => {
 		"\u2705",
 		"+1",
 		"Sounds good.",
+		"ok thanks",
+		"thanks, lgtm",
+		"thx ty",
+		"thanks \u{1F44D} lgtm",
+		"thank you thanks",
 	])("ignores a trailing %s when finding the newest reply", (chatter) => {
 		const d = classifyReplies(
 			[
