@@ -1,8 +1,10 @@
 import { randomBytes } from "node:crypto";
 import {
+	type FileHandle,
 	link,
 	mkdir,
 	open,
+	readdir,
 	readFile,
 	rename,
 	rm,
@@ -14,14 +16,28 @@ import { join } from "node:path";
 const POLL_MS = 50;
 const STALE_GUARD_MS = 5_000;
 const DEFAULT_TIMEOUT_MS = 20 * 60 * 1000;
+const NAME_RE = /^[A-Za-z0-9._-]+$/;
+const heldOwners = new Set<string>();
 
 /** A held lock; `release` frees it. */
 export interface LockHandle {
 	release(): Promise<void>;
 }
 
+/** Thrown by `withLock` when the lock is not acquired in time. */
+export class LockTimeoutError extends Error {
+	constructor(
+		readonly path: string,
+		readonly lockName: string,
+		timeoutMs: number,
+	) {
+		super(`timed out after ${timeoutMs}ms waiting for lock "${lockName}"`);
+		this.name = "LockTimeoutError";
+	}
+}
+
 function isErrno(err: unknown, code: string): boolean {
-	return (err as NodeJS.ErrnoException | undefined)?.code === code;
+	return err instanceof Error && "code" in err && err.code === code;
 }
 
 function isAlive(pid: number): boolean {
@@ -29,7 +45,15 @@ function isAlive(pid: number): boolean {
 		process.kill(pid, 0);
 		return true;
 	} catch (err) {
-		return !isErrno(err, "ESRCH");
+		return isErrno(err, "EPERM");
+	}
+}
+
+function assertLockName(name: string): void {
+	if (!NAME_RE.test(name) || name === "." || name === "..") {
+		throw new Error(
+			`invalid lock name ${JSON.stringify(name)}: use letters, digits, ".", "_" and "-"`,
+		);
 	}
 }
 
@@ -52,12 +76,15 @@ async function readOwner(path: string): Promise<string | null> {
 
 function ownerIsLive(content: string): boolean {
 	const pid = Number.parseInt(content, 10);
-	return Number.isInteger(pid) && pid > 0 && isAlive(pid);
+	if (!Number.isInteger(pid) || pid <= 0) return false;
+	if (pid === process.pid) return heldOwners.has(content);
+	return isAlive(pid);
 }
 
 function handleFor(path: string, owner: string): LockHandle {
 	return {
 		async release() {
+			heldOwners.delete(owner);
 			if ((await readOwner(path)) === owner) await rm(path, { force: true });
 		},
 	};
@@ -65,8 +92,8 @@ function handleFor(path: string, owner: string): LockHandle {
 
 async function createExclusive(path: string, owner: string): Promise<boolean> {
 	const tmp = `${path}.${randomSuffix()}.tmp`;
-	await writeFile(tmp, owner);
 	try {
+		await writeFile(tmp, owner);
 		await link(tmp, path);
 		return true;
 	} catch (err) {
@@ -90,7 +117,7 @@ type Takeover = "taken" | "held" | "gone";
 
 async function takeOver(path: string, owner: string): Promise<Takeover> {
 	const guard = `${path}.takeover`;
-	let guardFile: Awaited<ReturnType<typeof open>>;
+	let guardFile: FileHandle;
 	try {
 		guardFile = await open(guard, "wx");
 	} catch (err) {
@@ -104,8 +131,13 @@ async function takeOver(path: string, owner: string): Promise<Takeover> {
 		if (current === null) return "gone";
 		if (ownerIsLive(current)) return "held";
 		const tmp = `${path}.${randomSuffix()}.tmp`;
-		await writeFile(tmp, owner);
-		await rename(tmp, path);
+		try {
+			await writeFile(tmp, owner);
+			await rename(tmp, path);
+		} catch (err) {
+			await rm(tmp, { force: true });
+			throw err;
+		}
 		return "taken";
 	} finally {
 		await rm(guard, { force: true });
@@ -121,23 +153,56 @@ export async function tryLock(
 	lockDir: string,
 	name: string,
 ): Promise<LockHandle | null> {
+	assertLockName(name);
 	await mkdir(lockDir, { recursive: true });
 	const path = join(lockDir, `${name}.lock`);
 	const owner = newOwner();
-	for (;;) {
-		if (await createExclusive(path, owner)) return handleFor(path, owner);
-		const current = await readOwner(path);
-		if (current === null) continue;
-		if (ownerIsLive(current)) return null;
-		const result = await takeOver(path, owner);
-		if (result === "taken") return handleFor(path, owner);
-		if (result === "held") return null;
+	heldOwners.add(owner);
+	let acquired = false;
+	try {
+		for (;;) {
+			if (await createExclusive(path, owner)) {
+				acquired = true;
+				return handleFor(path, owner);
+			}
+			const current = await readOwner(path);
+			if (current === null) continue;
+			if (ownerIsLive(current)) return null;
+			const result = await takeOver(path, owner);
+			if (result === "taken") {
+				acquired = true;
+				return handleFor(path, owner);
+			}
+			if (result === "held") return null;
+		}
+	} finally {
+		if (!acquired) heldOwners.delete(owner);
 	}
 }
 
 /**
+ * Removes every lock, temp and takeover file in `lockDir`. Call at startup or
+ * after a snapshot restore, where pids restart and old owners look alive.
+ */
+export async function clearLockDir(lockDir: string): Promise<void> {
+	let entries: string[];
+	try {
+		entries = await readdir(lockDir);
+	} catch (err) {
+		if (isErrno(err, "ENOENT")) return;
+		throw err;
+	}
+	await Promise.all(
+		entries
+			.filter((f) => /\.(lock|tmp|takeover)$/.test(f))
+			.map((f) => rm(join(lockDir, f), { force: true })),
+	);
+}
+
+/**
  * Runs `fn` under the named lock, polling every 50 ms until it is free.
- * Throws if the lock is not acquired within `timeoutMs` (default 20 minutes).
+ * Throws `LockTimeoutError` if the lock is not acquired within `timeoutMs`
+ * (default 20 minutes). An error from `fn` wins over a failing release.
  */
 export async function withLock<T>(
 	lockDir: string,
@@ -149,16 +214,22 @@ export async function withLock<T>(
 	let handle = await tryLock(lockDir, name);
 	while (handle === null) {
 		if (Date.now() >= deadline) {
-			throw new Error(
-				`timed out after ${timeoutMs}ms waiting for lock "${name}"`,
+			throw new LockTimeoutError(
+				join(lockDir, `${name}.lock`),
+				name,
+				timeoutMs,
 			);
 		}
 		await new Promise((resolve) => setTimeout(resolve, POLL_MS));
 		handle = await tryLock(lockDir, name);
 	}
+	let result: T;
 	try {
-		return await fn();
-	} finally {
-		await handle.release();
+		result = await fn();
+	} catch (err) {
+		await handle.release().catch(() => {});
+		throw err;
 	}
+	await handle.release();
+	return result;
 }

@@ -54,9 +54,9 @@ describe("runGit", () => {
 		const pidFile = join(dir, "pid");
 		const slow = await shim(`echo $$ > '${pidFile}'\nexec sleep 30`);
 		const started = Date.now();
-		const err = await failure(["status"], { env: slow, timeoutMs: 200 });
+		const err = await failure(["status"], { env: slow, timeoutMs: 1500 });
 		expect(Date.now() - started).toBeLessThan(5_000);
-		expect(err.message).toMatch(/timed out after 200ms/);
+		expect(err.message).toMatch(/timed out after 1500ms/);
 		expect(err.signal).toBe("SIGKILL");
 		const pid = Number((await readFile(pidFile, "utf8")).trim());
 		expect(() => process.kill(pid, 0)).toThrow();

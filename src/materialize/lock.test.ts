@@ -1,9 +1,18 @@
-import { spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { spawn, spawnSync } from "node:child_process";
+import {
+	mkdir,
+	mkdtemp,
+	readdir,
+	readFile,
+	rm,
+	stat,
+	utimes,
+	writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { tryLock, withLock } from "./lock.js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { clearLockDir, LockTimeoutError, tryLock, withLock } from "./lock.js";
 
 let base: string;
 let lockDir: string;
@@ -14,35 +23,52 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+	vi.restoreAllMocks();
 	await rm(base, { recursive: true, force: true });
 });
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+function deferred(): { promise: Promise<void>; resolve: () => void } {
+	let resolve!: () => void;
+	const promise = new Promise<void>((r) => {
+		resolve = r;
+	});
+	return { promise, resolve };
+}
+
 describe("withLock", () => {
 	it("serializes two withLock calls on one name", async () => {
 		const events: string[] = [];
-		const run = (tag: string) =>
-			withLock(lockDir, "a", async () => {
-				events.push(`${tag}:start`);
-				await sleep(120);
-				events.push(`${tag}:end`);
-			});
-		await Promise.all([run("x"), run("y")]);
-		expect(events[0]?.endsWith(":start")).toBe(true);
-		expect(events[1]).toBe(`${events[0]?.[0]}:end`);
+		const gate = deferred();
+		const first = withLock(lockDir, "a", async () => {
+			events.push("x:start");
+			await gate.promise;
+			events.push("x:end");
+		});
+		while (!events.includes("x:start")) await sleep(5);
+		const second = withLock(lockDir, "a", async () => {
+			events.push("y:start");
+			events.push("y:end");
+		});
+		await sleep(250);
+		expect(events).toEqual(["x:start"]);
+		gate.resolve();
+		await Promise.all([first, second]);
+		expect(events).toEqual(["x:start", "x:end", "y:start", "y:end"]);
 	});
 
 	it("different names do not block each other", async () => {
-		const events: string[] = [];
+		const started: string[] = [];
+		const bothStarted = deferred();
 		const run = (name: string) =>
 			withLock(lockDir, name, async () => {
-				events.push(`${name}:start`);
-				await sleep(120);
-				events.push(`${name}:end`);
+				started.push(name);
+				if (started.length === 2) bothStarted.resolve();
+				await bothStarted.promise;
 			});
 		await Promise.all([run("a"), run("b")]);
-		expect(events.slice(0, 2).sort()).toEqual(["a:start", "b:start"]);
+		expect([...started].sort()).toEqual(["a", "b"]);
 	});
 
 	it("throws a clear error when the lock is not acquired in time", async () => {
@@ -51,6 +77,40 @@ describe("withLock", () => {
 			/timed out/,
 		);
 		await held?.release();
+	});
+
+	it("throws a LockTimeoutError carrying the path and name", async () => {
+		const held = await tryLock(lockDir, "a");
+		const err = await withLock(lockDir, "a", async () => 1, 100).catch(
+			(e: unknown) => e,
+		);
+		expect(err).toBeInstanceOf(LockTimeoutError);
+		expect((err as LockTimeoutError).name).toBe("LockTimeoutError");
+		expect((err as LockTimeoutError).lockName).toBe("a");
+		expect((err as LockTimeoutError).path).toBe(join(lockDir, "a.lock"));
+		await held?.release();
+	});
+
+	it("rethrows fn's error when release also fails", async () => {
+		const path = join(lockDir, "a.lock");
+		await expect(
+			withLock(lockDir, "a", async () => {
+				await rm(path);
+				await mkdir(path);
+				throw new Error("boom");
+			}),
+		).rejects.toThrow("boom");
+	});
+
+	it("propagates the release error when fn succeeded", async () => {
+		const path = join(lockDir, "a.lock");
+		await expect(
+			withLock(lockDir, "a", async () => {
+				await rm(path);
+				await mkdir(path);
+				return 1;
+			}),
+		).rejects.toThrow(/EISDIR/);
 	});
 
 	it("releases the lock when fn throws", async () => {
@@ -128,5 +188,118 @@ describe("tryLock", () => {
 		expect(await readFile(join(lockDir, "a.lock"), "utf8")).toBe(
 			String(process.ppid),
 		);
+	});
+
+	it.each([
+		[
+			"ESRCH",
+			() => Object.assign(new Error("no such process"), { code: "ESRCH" }),
+			true,
+		],
+		[
+			"EPERM",
+			() => Object.assign(new Error("not permitted"), { code: "EPERM" }),
+			false,
+		],
+		["a RangeError", () => new RangeError("pid out of range"), true],
+	])("treats a kill() failure of %s correctly", async (_label, makeErr, takenOver) => {
+		await mkdir(lockDir, { recursive: true });
+		await writeFile(join(lockDir, "a.lock"), "999999:tok");
+		vi.spyOn(process, "kill").mockImplementation(() => {
+			throw makeErr();
+		});
+		const handle = await tryLock(lockDir, "a");
+		expect(handle !== null).toBe(takenOver);
+		vi.restoreAllMocks();
+		await handle?.release();
+	});
+
+	it("treats a lock file naming this pid with an unknown token as stale", async () => {
+		await mkdir(lockDir, { recursive: true });
+		await writeFile(join(lockDir, "a.lock"), `${process.pid}:deadbeef`);
+		const handle = await tryLock(lockDir, "a");
+		expect(handle).not.toBeNull();
+		await handle?.release();
+	});
+
+	it("keeps a lock held by this process live", async () => {
+		const first = await tryLock(lockDir, "a");
+		expect(await tryLock(lockDir, "a")).toBeNull();
+		await first?.release();
+	});
+
+	it("removes a takeover guard older than 5 s so the next tryLock succeeds", async () => {
+		const child = spawnSync(process.execPath, ["-e", "0"]);
+		await mkdir(lockDir, { recursive: true });
+		await writeFile(join(lockDir, "a.lock"), String(child.pid));
+		const guard = join(lockDir, "a.lock.takeover");
+		await writeFile(guard, "");
+		const old = new Date(Date.now() - 10_000);
+		await utimes(guard, old, old);
+		expect(await tryLock(lockDir, "a")).toBeNull();
+		await expect(stat(guard)).rejects.toThrow();
+		const handle = await tryLock(lockDir, "a");
+		expect(handle).not.toBeNull();
+		await handle?.release();
+	});
+
+	it("keeps a fresh takeover guard", async () => {
+		const child = spawnSync(process.execPath, ["-e", "0"]);
+		await mkdir(lockDir, { recursive: true });
+		await writeFile(join(lockDir, "a.lock"), String(child.pid));
+		const guard = join(lockDir, "a.lock.takeover");
+		await writeFile(guard, "");
+		expect(await tryLock(lockDir, "a")).toBeNull();
+		expect(await tryLock(lockDir, "a")).toBeNull();
+		await expect(stat(guard)).resolves.toBeDefined();
+	});
+
+	it("is blocked by a live holder in another process until it dies", async () => {
+		const holder = spawn("sleep", ["30"], { stdio: "ignore" });
+		try {
+			await mkdir(lockDir, { recursive: true });
+			await writeFile(join(lockDir, "a.lock"), `${holder.pid}:tok`);
+			expect(await tryLock(lockDir, "a")).toBeNull();
+			const exited = new Promise((resolve) => holder.once("exit", resolve));
+			holder.kill("SIGKILL");
+			await exited;
+			const handle = await tryLock(lockDir, "a");
+			expect(handle).not.toBeNull();
+			await handle?.release();
+		} finally {
+			holder.kill("SIGKILL");
+		}
+	});
+
+	it.each([
+		"",
+		".",
+		"..",
+		"../x",
+		"a/b",
+		"a b",
+		"a\u0000b",
+	])("rejects the invalid lock name %j", async (name) => {
+		await expect(tryLock(lockDir, name)).rejects.toThrow(/invalid lock name/);
+	});
+});
+
+describe("clearLockDir", () => {
+	it("removes lock, tmp and takeover files and leaves others", async () => {
+		await mkdir(lockDir, { recursive: true });
+		for (const f of [
+			"a.lock",
+			"a.lock.abc.tmp",
+			"a.lock.takeover",
+			"keep.txt",
+		]) {
+			await writeFile(join(lockDir, f), "x");
+		}
+		await clearLockDir(lockDir);
+		expect(await readdir(lockDir)).toEqual(["keep.txt"]);
+	});
+
+	it("is fine when the directory does not exist", async () => {
+		await expect(clearLockDir(join(base, "missing"))).resolves.toBeUndefined();
 	});
 });
