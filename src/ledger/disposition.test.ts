@@ -206,4 +206,80 @@ describe("bare fixed replies", () => {
 		);
 		expect(d?.status).toBe("fixed");
 	});
+
+	it.each([
+		"nope, still reproduces",
+		"doesn't fix it",
+		"doesn\u2019t fix it",
+		"didn\u2019t work",
+		"still happens",
+		"regression",
+	])("lets a later %s cancel an earlier bare fixed", (later) => {
+		const d = classifyReplies(
+			[reply("fixed", "dev", "2026-01-01"), reply(later, "dev", "2026-01-02")],
+			anyone,
+		);
+		expect(d).toBeNull();
+	});
+
+	it("lets a later done win over an earlier will fix", () => {
+		const d = classifyReplies(
+			[
+				reply("will fix", "dev", "2026-01-01"),
+				reply("done", "dev", "2026-01-02"),
+			],
+			anyone,
+		);
+		expect(d?.bare).toBe(true);
+	});
+
+	it("breaks an equal-timestamp tie by input order", () => {
+		const t = "2026-01-01";
+		expect(
+			classifyReplies(
+				[reply("fixed", "dev", t), reply("still broken", "dev", t)],
+				anyone,
+			),
+		).toBeNull();
+		expect(
+			classifyReplies(
+				[reply("still broken", "dev", t), reply("fixed", "dev", t)],
+				anyone,
+			)?.bare,
+		).toBe(true);
+	});
+
+	it("falls back to input order when createdAt is missing", () => {
+		expect(
+			classifyReplies(
+				[reply("fixed", "dev", ""), reply("still broken", "dev", "")],
+				anyone,
+			),
+		).toBeNull();
+		expect(
+			classifyReplies(
+				[reply("still broken", "dev", ""), reply("fixed", "dev", "")],
+				anyone,
+			)?.bare,
+		).toBe(true);
+	});
+
+	it.each([
+		"Done, thanks!",
+		"Fixed, thanks",
+		"Done. Thank you",
+	])("marks %s fixed and bare", (body) => {
+		expect(classifyReplies([reply(body)], anyone)?.bare).toBe(true);
+	});
+
+	it("keeps an earlier won't fix ahead of a later bare done", () => {
+		const d = classifyReplies(
+			[
+				reply("won't fix", "dev", "2026-01-01"),
+				reply("done", "dev", "2026-01-02"),
+			],
+			anyone,
+		);
+		expect(d?.status).toBe("rejected");
+	});
 });

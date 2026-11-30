@@ -29,10 +29,7 @@ export const FIX_REF =
 
 /** A short reply that says only fixed, done, addressed or resolved. */
 export const BARE_FIXED =
-	/^[^\w>]*(?:(?:all\s+)?(?:fixed|done|addressed|resolved))(?:\s+(?:now|thanks|thank you))?[^\w?]*$/i;
-const REOPENED =
-	/\bnot (?:been )?(?:fixed|addressed|resolved|done)\b|\b(?:isn'?t|wasn'?t|hasn'?t been) (?:fixed|addressed|resolved)\b|\bstill (?:broken|an? (?:issue|problem|bug)|not (?:fixed|working)|failing)\b/i;
-
+	/^[^\w>]*(?:(?:all\s+)?(?:fixed|done|addressed|resolved))(?:[\s,.!-]+(?:now|thanks|thank you))?[^\w?]*$/i;
 const AGREES =
 	/(?:^|[.!?\n]\s*)(?:good catch|you'?re (?:absolutely |totally )?right|agreed|makes sense|fair point|thanks for catching)\b/gi;
 const PROMISES_FIX = new RegExp(
@@ -92,13 +89,15 @@ export function classifyReplies(
 	return null;
 }
 
+const straightQuotes = (text: string): string => text.replaceAll("\u2019", "'");
+
+const isNewer = (a: DecisionReply, b: DecisionReply): boolean =>
+	!a.createdAt || !b.createdAt || a.createdAt >= b.createdAt;
+
 function classifyBare(deciders: DecisionReply[]): ReplyDisposition | null {
-	const newest = deciders
-		.filter((r) => BARE_FIXED.test(r.body) || REOPENED.test(r.body))
-		.sort((a, b) => (a.createdAt || "").localeCompare(b.createdAt || ""))
-		.at(-1);
-	if (!newest || !BARE_FIXED.test(newest.body) || REOPENED.test(newest.body))
-		return null;
+	let newest: DecisionReply | undefined;
+	for (const r of deciders) if (!newest || isNewer(r, newest)) newest = r;
+	if (!newest || !BARE_FIXED.test(newest.body)) return null;
 	return {
 		status: "fixed",
 		reason: newest.body,
