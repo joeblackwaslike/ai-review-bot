@@ -105,7 +105,15 @@ vi.mock("./config/load.js", async (importOriginal) => {
 	return {
 		...real,
 		getConfigTree: () => {
-			const tree = real.getConfigTree();
+			const deploymentTree = real.getConfigTree();
+			const tree = {
+				...deploymentTree,
+				review: {
+					...deploymentTree.review,
+					minSeverity: "P3" as const,
+					disabledSkills: [],
+				},
+			};
 			if (!reviewerPatch.value) return tree;
 			return {
 				...tree,
@@ -10689,6 +10697,38 @@ describe("delta scoping without KV", () => {
 			expect(seen[COMMENTS_SKILL]).toEqual([WHOLE]);
 			expect(seen[SAST]).toEqual([DELTA]);
 			expect(pendingIn(decision?.body)).toEqual([]);
+		});
+
+		it("a pending skill the deployment disabled is dropped and the review approves", async () => {
+			const seen = agents();
+			incremental();
+			const { octokit } = prOctokit({
+				reviews: [
+					{
+						id: 11,
+						body: withPending([COMMENTS_SKILL]),
+						state: "CHANGES_REQUESTED",
+					},
+				],
+				compare: deltaB,
+			});
+
+			const decision = await buildReview({
+				octokit,
+				...baseContext,
+				tier2Enabled: true,
+				repoOverrides: {
+					reviewerDisabled: false,
+					disabledSkills: new Set(["comment-analyzer"]),
+					extraSensitivePatterns: [],
+					minSeverity: "P3",
+					ignoredKeys: [],
+				},
+			});
+
+			expect(seen[COMMENTS_SKILL]).toBeUndefined();
+			expect(pendingIn(decision?.body)).toEqual([]);
+			expect(decision?.event).toBe("APPROVE");
 		});
 
 		it("a pending skill whose file is gone is dropped", async () => {

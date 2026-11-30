@@ -30,6 +30,23 @@ const mockBuildReview = vi.hoisted(() => vi.fn());
 const mockFetchRepoConfig = vi.hoisted(() =>
 	vi.fn(async (): Promise<{ config?: unknown; note?: string }> => ({})),
 );
+vi.mock("./config/load.js", async (importOriginal) => {
+	const real = await importOriginal<typeof import("./config/load.js")>();
+	return {
+		...real,
+		getConfigTree: () => {
+			const tree = real.getConfigTree();
+			return {
+				...tree,
+				review: {
+					...tree.review,
+					minSeverity: "P3" as const,
+					disabledSkills: [],
+				},
+			};
+		},
+	};
+});
 vi.mock("./repo-config/fetch.js", () => ({
 	fetchRepoConfig: mockFetchRepoConfig,
 }));

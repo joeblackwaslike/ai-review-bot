@@ -48,7 +48,10 @@ export function mergeRepoConfig(args: {
 	}
 
 	const disabledSkills = new Set(
-		Object.keys(repoReviewer?.skills ?? {}).filter((n) => SKILL_NAMES.has(n)),
+		[
+			...deployment.review.disabledSkills,
+			...Object.keys(repoReviewer?.skills ?? {}),
+		].filter((n) => SKILL_NAMES.has(n)),
 	);
 
 	const known = new Set(

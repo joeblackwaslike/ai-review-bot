@@ -233,6 +233,12 @@ const ReviewSchema = z
 			.describe(
 				"Findings below this floor are dropped. P0 and P1 are never dropped by the floor; P1 drops P2 and P3.",
 			),
+		disabledSkills: z
+			.array(z.string())
+			.default([])
+			.describe(
+				"Skill names switched off for every repo. Names that are not known skills are ignored.",
+			),
 		agentConcurrency: z
 			.number()
 			.min(1)

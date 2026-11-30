@@ -41,6 +41,21 @@ const merge = (
 	});
 
 describe("mergeRepoConfig", () => {
+	it("unions deployment review.disabledSkills with the repo set and ignores unknown names", () => {
+		const out = merge(
+			{
+				version: 1,
+				reviewers: {
+					claude: { skills: { "security-sast": { enabled: false } } },
+				},
+			},
+			{ dep: deployment({ disabledSkills: ["comment-analyzer", "nonsense"] }) },
+		);
+		expect(out.disabledSkills).toEqual(
+			new Set(["comment-analyzer", "security-sast"]),
+		);
+	});
+
 	it("no repo file yields the deployment values (nothing disabled, floor from deployment)", () => {
 		const out = merge(undefined, { dep: deployment({ minSeverity: "P2" }) });
 		expect(out).toEqual({

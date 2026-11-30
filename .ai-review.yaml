@@ -11,6 +11,11 @@ review:
   diffBudgetChars: 200000
   tier2Enabled: true
   feedbackEnabled: false
+  minSeverity: P2
+  disabledSkills:
+    - type-design-analyzer
+    - comment-analyzer
+    - architect-review
 
 improve:
   enabled: false
