@@ -278,7 +278,10 @@ class Worker {
 	}
 
 	private discard(): void {
-		if (this.child) killGroup(this.child.proc);
+		const proc = this.child?.proc;
+		if (proc && proc.exitCode === null && proc.signalCode === null) {
+			killGroup(proc);
+		}
 		this.child = null;
 	}
 

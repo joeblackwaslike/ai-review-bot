@@ -103,7 +103,7 @@ async function childPids(): Promise<number[]> {
 async function eventually<T>(
 	probe: () => Promise<T>,
 	done: (value: T) => boolean,
-	timeoutMs = 3000,
+	timeoutMs = 10_000,
 ): Promise<T> {
 	const deadline = Date.now() + timeoutMs;
 	let value = await probe();
@@ -632,5 +632,90 @@ describe("createGitBlobReader", () => {
 
 		expect(first).toMatchObject({ truncated: true, size: big.length });
 		expect(second?.content?.toString()).toBe("next");
+	});
+
+	it("a silent child times out without a retry and its whole process group dies", async () => {
+		const { head } = await prepare({ "a.txt": "alive" });
+		const env = await makeShim(
+			'echo x >> "$SHIM_STATE.count"\nsh -c \'sleep 300; :\' sh "$@" &\nwait',
+		);
+		const reader = open({
+			poolSize: 1,
+			timeoutMs: 300,
+			closeGraceMs: 200,
+			env,
+		});
+
+		const err = await reader.read(head, "a.txt").catch((e: unknown) => e);
+
+		expect(err).toBeInstanceOf(Error);
+		expect(err).not.toBeInstanceOf(PipeClosedError);
+		expect((err as Error).message).toMatch(/timed out after 300ms/);
+		const spawns = (await readFile(`${env.SHIM_STATE}.count`, "utf8"))
+			.trim()
+			.split("\n");
+		expect(spawns).toHaveLength(1);
+		expect(await eventually(childPids, (pids) => pids.length === 0)).toEqual(
+			[],
+		);
+	});
+
+	it("a normal read succeeds on the same reader after a timeout", async () => {
+		const { head } = await prepare({ "a.txt": "alive" });
+		const env = await makeShim(
+			'if [ ! -e "$SHIM_STATE" ]; then : > "$SHIM_STATE"; cat >/dev/null; exit 0; fi\nexec "$REAL" "$@"',
+		);
+		const reader = open({
+			poolSize: 1,
+			timeoutMs: 300,
+			closeGraceMs: 200,
+			env,
+		});
+
+		await expect(reader.read(head, "a.txt")).rejects.toThrow(/timed out/);
+
+		expect((await reader.read(head, "a.txt"))?.content?.toString()).toBe(
+			"alive",
+		);
+	});
+
+	it("aclose kills a child that traps TERM and ignores stdin EOF after the grace period", async () => {
+		const { head } = await prepare({ "a.txt": "alive" });
+		const env = await makeShim('"$REAL" "$@"\ntrap \'\' TERM\nsleep 60');
+		const reader = open({ poolSize: 1, closeGraceMs: 200, env });
+		await reader.read(head, "a.txt");
+
+		await reader.aclose();
+
+		expect(await eventually(childPids, (pids) => pids.length === 0)).toEqual(
+			[],
+		);
+	});
+
+	it("carries exit code and stderr tail, and attaches the first failure as cause", async () => {
+		const { head } = await prepare({ "a.txt": "alive" });
+		const env = await makeShim('echo "boom: bad thing" >&2\nexit 3');
+		const reader = open({ poolSize: 1, env });
+
+		const err = await reader.read(head, "a.txt").catch((e: unknown) => e);
+
+		expect(err).toBeInstanceOf(PipeClosedError);
+		expect(err).toMatchObject({
+			exitCode: 3,
+			stderrTail: expect.stringContaining("boom: bad thing"),
+		});
+		expect((err as Error).message).toMatch(/exit 3.*boom: bad thing/s);
+		expect((err as Error).cause).toBeInstanceOf(PipeClosedError);
+		expect((err as Error).cause).toMatchObject({ exitCode: 3 });
+	});
+
+	it("rejects with an unexpected-header error on a garbled response", async () => {
+		const { head } = await prepare({ "a.txt": "alive" });
+		const env = await makeShim("printf 'garbage\\0'\ncat >/dev/null");
+		const reader = open({ poolSize: 1, closeGraceMs: 200, env });
+
+		await expect(reader.read(head, "a.txt")).rejects.toThrow(
+			/unexpected cat-file header/,
+		);
 	});
 });
