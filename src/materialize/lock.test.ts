@@ -273,6 +273,23 @@ describe("tryLock", () => {
 		await handle?.release();
 	});
 
+	it("treats a token-less guard naming a live pid as unowned and age-gated", async () => {
+		const dead = spawnSync(process.execPath, ["-e", "0"]);
+		const holder = spawn("sleep", ["30"], { stdio: "ignore" });
+		try {
+			await mkdir(lockDir, { recursive: true });
+			await writeFile(join(lockDir, "a.lock"), String(dead.pid));
+			const guard = join(lockDir, "a.lock.takeover");
+			await writeFile(guard, String(holder.pid));
+			const old = new Date(Date.now() - 10_000);
+			await utimes(guard, old, old);
+			expect(await tryLock(lockDir, "a")).toBeNull();
+			await expect(stat(guard)).rejects.toThrow();
+		} finally {
+			holder.kill("SIGKILL");
+		}
+	});
+
 	it("keeps a fresh takeover guard", async () => {
 		const child = spawnSync(process.execPath, ["-e", "0"]);
 		await mkdir(lockDir, { recursive: true });

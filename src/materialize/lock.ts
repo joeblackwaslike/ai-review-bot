@@ -115,7 +115,7 @@ async function createExclusive(path: string, owner: string): Promise<boolean> {
 async function dropStaleGuard(guard: string): Promise<void> {
 	try {
 		const recorded = await readFile(guard, "utf8");
-		if (Number.isInteger(Number.parseInt(recorded, 10))) {
+		if (/^\d+:\S+$/.test(recorded)) {
 			if (!ownerIsLive(recorded)) await rm(guard, { force: true });
 			return;
 		}
