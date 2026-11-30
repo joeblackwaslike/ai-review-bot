@@ -1,0 +1,169 @@
+import { paginate } from "./paging.js";
+import { normalizeRepoPath } from "./paths.js";
+import type {
+	BlobReader,
+	BlobResult,
+	Page,
+	Ref,
+	ToolError,
+	Workspace,
+} from "./types.js";
+
+const DEFAULT_LIMIT = 120;
+const MAX_LIMIT = 500;
+const DEFAULT_WINDOW = 60;
+const MAX_LINE_CHARS = 500;
+const MAX_PAGE_BYTES = 64 * 1024;
+
+/** Arguments of read_file: a range by offset and limit, or by around_line and window, never both. */
+export interface ReadFileInput {
+	path: string;
+	ref: Ref;
+	offset?: number;
+	limit?: number;
+	around_line?: number;
+	window?: number;
+}
+
+/** One page of numbered lines plus the file size in bytes, or a ToolError. */
+export type ReadFileResult =
+	| (Page<{ n: number; text: string }> & { bytes: number })
+	| ToolError;
+
+const excludedError = (): ToolError => ({
+	error: "excluded",
+	message: "path is excluded from this review",
+});
+
+const badArgs = (message: string): ToolError => ({
+	error: "bad_args",
+	message,
+});
+
+const isInt = (v: number | undefined, min: number): boolean =>
+	v === undefined || (Number.isInteger(v) && v >= min);
+
+function splitLines(text: string): string[] {
+	if (text === "") return [];
+	const lines = text.split("\n");
+	if (lines[lines.length - 1] === "") lines.pop();
+	return lines.map((line) =>
+		(line.endsWith("\r") ? line.slice(0, -1) : line).slice(0, MAX_LINE_CHARS),
+	);
+}
+
+function fileError(blob: Exclude<BlobResult, { kind: "text" }>): ToolError {
+	switch (blob.kind) {
+		case "missing":
+			return { error: "not_found", message: "no such file at this ref" };
+		case "directory":
+			return { error: "directory", message: "path is a directory" };
+		case "submodule":
+			return { error: "submodule", message: "path is a submodule" };
+		case "binary":
+			return { error: "binary", message: "binary file has no text content" };
+		case "lfs_pointer":
+			return { error: "lfs_pointer", message: "file is a Git LFS pointer" };
+		case "too_large":
+			return {
+				error: "too_large",
+				message: `file is ${blob.bytes} bytes, over the read cap; use search instead`,
+			};
+	}
+}
+
+function capPageBytes<T extends { text: string }>(page: Page<T>): Page<T> {
+	let used = 0;
+	let keep = 0;
+	for (const item of page.items) {
+		used += Buffer.byteLength(item.text);
+		if (used > MAX_PAGE_BYTES && keep > 0) break;
+		keep++;
+	}
+	if (keep === page.items.length) return page;
+	const end = page.offset + keep;
+	return {
+		...page,
+		items: page.items.slice(0, keep),
+		returned: keep,
+		next_offset: end < page.total ? end : null,
+		notes: [
+			...page.notes,
+			"page cut at 64 KiB of text; continue at next_offset",
+		],
+	};
+}
+
+/** Read one page of a file from the git object store on either side of the PR. */
+export async function readFile(
+	env: { blobs: BlobReader; ws: Workspace },
+	input: ReadFileInput,
+): Promise<ReadFileResult> {
+	const byLine = input.around_line !== undefined || input.window !== undefined;
+	const byRange = input.offset !== undefined || input.limit !== undefined;
+	if (byLine && byRange) {
+		return badArgs("use offset and limit, or around_line and window, not both");
+	}
+	if (
+		!isInt(input.offset, 0) ||
+		!isInt(input.limit, 1) ||
+		!isInt(input.around_line, 1) ||
+		!isInt(input.window, 0)
+	) {
+		return badArgs(
+			"offset, limit, around_line and window must be valid integers",
+		);
+	}
+	if (input.window !== undefined && input.around_line === undefined) {
+		return badArgs("window needs around_line");
+	}
+
+	const normalized = normalizeRepoPath(input.path);
+	if (!("ok" in normalized)) return normalized;
+	const path = normalized.path;
+	if (env.ws.excluded(path)) return excludedError();
+
+	let blob: BlobResult;
+	let renamedFrom: string | undefined;
+	try {
+		blob = await env.blobs.read(input.ref, path);
+		if (blob.kind === "missing" && input.ref === "base") {
+			const old = env.ws.renamedFrom(path);
+			if (old !== undefined) {
+				if (env.ws.excluded(old)) return excludedError();
+				blob = await env.blobs.read("base", old);
+				if (blob.kind === "text") renamedFrom = old;
+			}
+		}
+	} catch (err) {
+		return {
+			error: "tool_failed",
+			message: `reading the file failed: ${err instanceof Error ? err.message : String(err)}`,
+		};
+	}
+	if (blob.kind !== "text") return fileError(blob);
+
+	const lines = splitLines(blob.text).map((text, i) => ({ n: i + 1, text }));
+	let offset = input.offset;
+	let limit = input.limit;
+	const notes: string[] =
+		renamedFrom === undefined
+			? []
+			: [`read base path ${renamedFrom} (renamed from)`];
+	if (input.around_line !== undefined) {
+		const maxWindow = Math.floor((MAX_LIMIT - 1) / 2);
+		const requested = input.window ?? DEFAULT_WINDOW;
+		const window = Math.min(requested, maxWindow);
+		if (window !== requested) notes.push(`window clamped to ${maxWindow}`);
+		offset = Math.max(0, input.around_line - 1 - window);
+		limit = input.around_line - 1 + window - offset + 1;
+	}
+	const page = paginate(lines, {
+		offset,
+		limit,
+		defaultLimit: DEFAULT_LIMIT,
+		maxLimit: MAX_LIMIT,
+		notes,
+	});
+	return { ...capPageBytes(page), bytes: blob.bytes };
+}
