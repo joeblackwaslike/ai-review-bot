@@ -9,17 +9,18 @@ function redact(text: string): string {
 }
 
 /**
- * A failed git invocation, carrying the redacted argv, exit code, raw stderr,
- * the terminating signal and the spawn error code. The message never contains
+ * A failed git invocation, carrying the redacted argv, exit code, redacted
+ * stderr, the terminating signal and the spawn error code. The message never contains
  * URL credentials and quotes at most 4096 chars of stderr.
  */
 export class GitError extends Error {
 	readonly args: string[];
+	readonly stderr: string;
 
 	constructor(
 		args: string[],
 		readonly exitCode: number | null,
-		readonly stderr: string,
+		stderr: string,
 		readonly details: {
 			signal?: NodeJS.Signals | null;
 			code?: string | number | null;
@@ -28,7 +29,8 @@ export class GitError extends Error {
 		} = {},
 	) {
 		const redacted = args.map(redact);
-		const shown = redact(stderr.trim()).slice(0, MESSAGE_STDERR_LIMIT);
+		const cleanStderr = redact(stderr);
+		const shown = cleanStderr.trim().slice(0, MESSAGE_STDERR_LIMIT);
 		super(
 			details.timedOutMs === undefined
 				? `git ${redacted.join(" ")} failed (exit ${exitCode}): ${shown}`
@@ -37,6 +39,7 @@ export class GitError extends Error {
 		);
 		this.name = "GitError";
 		this.args = redacted;
+		this.stderr = cleanStderr;
 	}
 
 	get signal(): NodeJS.Signals | null {
@@ -63,6 +66,7 @@ export function runGit(
 		env: Record<string, string>;
 		input?: Buffer;
 		timeoutMs?: number;
+		maxBuffer?: number;
 	},
 ): Promise<{ stdout: Buffer }> {
 	const argv = opts.gitDir ? ["--git-dir", opts.gitDir, ...args] : args;
@@ -75,7 +79,7 @@ export function runGit(
 				cwd: opts.cwd,
 				env: opts.env,
 				encoding: "buffer",
-				maxBuffer: MAX_BUFFER,
+				maxBuffer: opts.maxBuffer ?? MAX_BUFFER,
 				timeout: timeoutMs,
 				killSignal: "SIGKILL",
 			},
@@ -90,8 +94,13 @@ export function runGit(
 						{
 							signal: err.signal,
 							code,
-							timedOutMs: err.killed ? timeoutMs : undefined,
-							cause: err,
+							timedOutMs:
+								err.killed &&
+								err.signal === "SIGKILL" &&
+								err.code !== "ERR_CHILD_PROCESS_STDIO_MAXBUFFER"
+									? timeoutMs
+									: undefined,
+							cause: new Error(redact(err.message.split("\n")[0] ?? "")),
 						},
 					),
 				);

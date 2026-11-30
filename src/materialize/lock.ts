@@ -84,8 +84,11 @@ function ownerIsLive(content: string): boolean {
 function handleFor(path: string, owner: string): LockHandle {
 	return {
 		async release() {
-			heldOwners.delete(owner);
-			if ((await readOwner(path)) === owner) await rm(path, { force: true });
+			try {
+				if ((await readOwner(path)) === owner) await rm(path, { force: true });
+			} finally {
+				heldOwners.delete(owner);
+			}
 		},
 	};
 }
@@ -145,7 +148,8 @@ async function takeOver(path: string, owner: string): Promise<Takeover> {
 }
 
 /**
- * Takes the named lock without waiting. Returns null when a live pid holds it.
+ * Takes the named lock without waiting. The held-owner set assumes one thread
+ * per process (`worker_threads` are unsupported). Returns null when a live pid holds it.
  * It exists next to `defaultWithLock` (src/auth.ts) because holds last minutes
  * (clones, fetches): it is async, takes an explicit lock dir and no
  * `process.env`, and decides staleness by pid rather than by age.

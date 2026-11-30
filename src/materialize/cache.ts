@@ -42,7 +42,8 @@ function assertNoCredentials(url: string): void {
 	} catch {
 		return;
 	}
-	if (parsed.username !== "" || parsed.password !== "") {
+	const webScheme = parsed.protocol === "http:" || parsed.protocol === "https:";
+	if (parsed.password !== "" || (webScheme && parsed.username !== "")) {
 		throw new Error(
 			"repository url must not embed credentials; pass them via the git env",
 		);
@@ -79,6 +80,8 @@ export async function ensureCache(ctx: CacheContext): Promise<void> {
 		try {
 			await runGit(
 				[
+					"-c",
+					"transfer.fsckObjects=true",
 					"clone",
 					"--bare",
 					"--filter=blob:none",

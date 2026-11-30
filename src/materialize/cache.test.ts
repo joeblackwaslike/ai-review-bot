@@ -64,7 +64,7 @@ async function logShim(
 	const log = join(home, "shim.log");
 	await writeFile(
 		join(shimDir, "git"),
-		`#!/bin/sh\nif [ "$1" = --git-dir ]; then sub="$3"; else sub="$1"; fi\necho "$sub" >> '${log}'\n${extra}\nPATH='${ctx.env.PATH}' exec git "$@"\n`,
+		`#!/bin/sh\nif [ "$1" = --git-dir ]; then sub="$3"; elif [ "$1" = -c ]; then sub="$3"; else sub="$1"; fi\necho "$sub" >> '${log}'\n${extra}\nPATH='${ctx.env.PATH}' exec git "$@"\n`,
 	);
 	await chmod(join(shimDir, "git"), 0o755);
 	return {
@@ -171,14 +171,24 @@ describe("ensureCache boundary and failure handling", () => {
 		);
 	});
 
-	it("rejects a url with userinfo without echoing the credential", async () => {
+	it.each([
+		"https://tok@example.invalid/x.git",
+		"https://user:hunter2@example.invalid/x.git",
+		"ssh://user:hunter2@example.invalid/x.git",
+	])("rejects the credential url %s without echoing it", async (url) => {
+		const err = await ensureCache({ ...ctx, url }).catch((e: unknown) => e);
+		expect(err).toBeInstanceOf(Error);
+		expect(err).not.toBeInstanceOf(GitError);
+		expect((err as Error).message).toMatch(/credentials/);
+		expect((err as Error).message).not.toMatch(/hunter2|tok/);
+	});
+
+	it("accepts an ssh url whose username is the transport user", async () => {
 		const err = await ensureCache({
 			...ctx,
-			url: "https://user:hunter2@example.invalid/x.git",
-		}).catch((e: unknown) => e as Error);
-		expect(err).toBeInstanceOf(Error);
-		expect((err as Error).message).toMatch(/credentials/);
-		expect((err as Error).message).not.toContain("hunter2");
+			url: "ssh://git@127.0.0.1:1/org/repo.git",
+		}).catch((e: unknown) => e);
+		expect(err).toBeInstanceOf(GitError);
 	});
 
 	it("re-clones a cache dir that has no HEAD", async () => {
@@ -228,6 +238,18 @@ describe("ensureCache locking", { timeout: 30_000 }, () => {
 });
 
 describe("ensureCache branch and argv safety", () => {
+	it("applies fsck checks to the clone itself", async () => {
+		await origin.commit({ "a.txt": "a" }, "c0");
+		const { shimmed, log } = await logShim(
+			`[ "$sub" = clone ] && echo "$*" > '${join(home, "clone.argv")}'`,
+		);
+		await ensureCache(shimmed);
+		expect(await readFile(join(home, "clone.argv"), "utf8")).toContain(
+			"-c transfer.fsckObjects=true",
+		);
+		expect((await subcommands(log)).includes("clone")).toBe(true);
+	});
+
 	it("clones the default branch even when origin HEAD is another branch", async () => {
 		const c0 = await origin.commit({ "a.txt": "a" }, "c0");
 		await origin.branch("feature", c0);

@@ -18,7 +18,7 @@
 - No inline comments, banner comments or commented-out code; named exports only; relative imports end in `.js`; docstrings only on public exports.
 - Every child process: `execFile`/`spawn` with an argv array, never a shell, and an explicit `env` built by `buildEnv` (§4). Never inherit `process.env`.
 - Scratch lives under `$ROOT/tmp` or `$JOBDIR`, never `/tmp`.
-- Always use SHAs, never branch names (§1). Lock files are never deleted (§3).
+- Always use SHAs, never branch names (§1). Lock files are deleted on release by their owner (§3 deviation).
 - Tests build a real fixture repo with `git` in a temp dir and a local `file://` origin; no network.
 - `CACHE` is blobless, non-shallow: `git clone --bare --filter=blob:none --no-tags --single-branch`, config `gc.auto 0`, `maintenance.auto false`, `fetch.writeCommitGraph true`, `core.symlinks false`, `core.hooksPath /dev/null` (§6).
 - Lock decision (not in spec): Node has no flock. `withLock` uses an O_EXCL lock file holding the owner pid; a lock whose pid is dead is stale and is taken over.

@@ -8,6 +8,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { inspect } from "node:util";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { GitError, runGit } from "./git.js";
 
@@ -106,5 +107,25 @@ describe("runGit", () => {
 			input: Buffer.alloc(8 * 1024 * 1024, 1),
 		});
 		expect(err.exitCode).toBe(3);
+	});
+
+	it("leaks no credential through stderr, details, cause, JSON or inspect", async () => {
+		const err = await failure(
+			["clone", "https://user:tok@127.0.0.1:1/x.git", join(dir, "o")],
+			{ env },
+		);
+		for (const dump of [JSON.stringify(err), inspect(err, { depth: 10 })]) {
+			expect(dump).not.toContain("tok");
+			expect(dump).not.toContain("user:");
+		}
+		expect(err.stderr).not.toContain("tok@");
+		expect(err.cause).toBeInstanceOf(Error);
+		expect(Object.keys(err.cause as object)).not.toContain("cmd");
+	});
+
+	it("does not call a maxBuffer kill a timeout", async () => {
+		const loud = await shim(`head -c 5000 /dev/zero | tr '\\0' 'x'`);
+		const err = await failure(["status"], { env: loud, maxBuffer: 100 });
+		expect(err.message).not.toMatch(/timed out/);
 	});
 });

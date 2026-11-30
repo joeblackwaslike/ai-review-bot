@@ -356,7 +356,7 @@ git -C "$CACHE" fetch --filter=blob:none --no-tags --no-write-fetch-head origin 
 - Readers (diff, cat-file, checkout) don't take the lock. git writes packs and refs atomically.
 - Auth: on Vercel, injected by the network policy (§9). Locally, the credential helper (§2b).
 
-**TypeScript port deviations.** The clone adds `--branch <default>` so the cache tracks the default branch even when origin's HEAD points elsewhere. The refspec is `+refs/heads/X:refs/heads/X`. Object checks are on (`transfer.fsckObjects`, `fetch.fsckObjects`). Every git call has a timeout (default 10 minutes) and is killed when it expires. A repository URL that embeds credentials is rejected.
+**TypeScript port deviations.** The clone adds `--branch <default>` so the cache tracks the default branch even when origin's HEAD points elsewhere. The refspec is `+refs/heads/X:refs/heads/X`. Object checks are on (`transfer.fsckObjects`, `fetch.fsckObjects`). Every git call has a timeout (default 10 minutes) and is killed when it expires. A repository URL that embeds credentials is rejected (any password, or a username on http and https; `ssh://git@host` is fine). Default branch names are restricted to `[A-Za-z0-9._/-]` (no `+`, `@` or `#`) on purpose, so a name can never be read as a refspec modifier or revision syntax.
 
 ## 7. Worktrees
 
