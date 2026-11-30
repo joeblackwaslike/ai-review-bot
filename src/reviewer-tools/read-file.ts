@@ -98,7 +98,7 @@ function capPageBytes<T extends { text: string }>(page: Page<T>): Page<T> {
 	};
 }
 
-/** Read one page of a file from the git object store on either side of the PR. */
+/** Read one page of a file from the git object store on either side of the PR. Returns a ToolError instead of throwing, except that it rethrows when the caller's AbortSignal fires. */
 export async function readFile(
 	env: {
 		blobs: BlobReader;
@@ -153,9 +153,14 @@ export async function readFile(
 			}
 		}
 	} catch (err) {
+		if (env.signal?.aborted) throw err;
+		if ((err as { killed?: unknown } | null)?.killed === true) {
+			return { error: "timeout", message: "reading the file timed out" };
+		}
 		return {
 			error: "tool_failed",
-			message: `reading the file failed: ${err instanceof Error ? err.message : String(err)}`,
+			message: "reading the file failed",
+			detail: err instanceof Error ? err.message : String(err),
 		};
 	}
 	if (blob.kind !== "text") return fileError(blob);

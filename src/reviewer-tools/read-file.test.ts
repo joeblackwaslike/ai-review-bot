@@ -407,6 +407,57 @@ describe("readFile errors", () => {
 		expect(result).toMatchObject({ error: "tool_failed" });
 	});
 
+	it("hides git command lines and server paths in the tool_failed message", async () => {
+		const { env } = await setup({ "a.txt": "x\n" });
+		const blobs: BlobReader = {
+			read: async () => {
+				throw new Error("Command failed: git -C /srv/secret/dir cat-file");
+			},
+		};
+		const result = await readFile(
+			{ ...env, blobs },
+			{ path: "a.txt", ref: "head" },
+		);
+		expect(result).toEqual({
+			error: "tool_failed",
+			message: "reading the file failed",
+			detail: "Command failed: git -C /srv/secret/dir cat-file",
+		});
+	});
+
+	it("returns timeout when the reader's git child was killed", async () => {
+		const { env } = await setup({ "a.txt": "x\n" });
+		const blobs: BlobReader = {
+			read: async () => {
+				throw Object.assign(new Error("timed out"), { killed: true });
+			},
+		};
+		expect(
+			await readFile({ ...env, blobs }, { path: "a.txt", ref: "head" }),
+		).toMatchObject({
+			error: "timeout",
+			message: "reading the file timed out",
+		});
+	});
+
+	it("rethrows the abort when the caller's signal has fired", async () => {
+		const { env } = await setup({ "a.txt": "x\n" });
+		const controller = new AbortController();
+		const abortError = new Error("aborted");
+		const blobs: BlobReader = {
+			read: async () => {
+				controller.abort();
+				throw abortError;
+			},
+		};
+		await expect(
+			readFile(
+				{ ...env, blobs, signal: controller.signal },
+				{ path: "a.txt", ref: "head" },
+			),
+		).rejects.toBe(abortError);
+	});
+
 	it("returns excluded without calling the blob reader", async () => {
 		const read = vi.fn();
 		const { env } = await setup(

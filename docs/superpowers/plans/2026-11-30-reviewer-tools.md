@@ -62,7 +62,7 @@
   - `normalizeRepoPath(path: string): { ok: true; path: string } | ToolError`
   - `safeGlob(glob: string | undefined): { ok: true; glob?: string } | ToolError`
   - `escapeGlobPath(path: string): string`, which escapes glob metacharacters and a leading `!` or `#` so a literal path matches only itself
-  - `isolatedEnv(): NodeJS.ProcessEnv`, an allowlist env for git children (`PATH`, `TMPDIR`, `SYSTEMROOT`, `LANG` plus isolation settings), with no parent secrets and no repo-redirecting `GIT_*` variables
+  - `isolatedEnv(): NodeJS.ProcessEnv`, an allowlist env for git children (`PATH`, `TMPDIR`, `SYSTEMROOT` plus isolation settings), with no parent secrets and no repo-redirecting `GIT_*` variables
   - `makeFixtureRepo(files: Record<string, string | Buffer>, opts?: { symlinks?: Record<string, string>; second?: Record<string, string | Buffer | null>; gitlinks?: Record<string, string> }): Promise<{ dir: string; baseSha: string; headSha: string }>` building a real git repo with a base commit and a head commit. `gitlinks` maps a path to a commit sha and is kept in both commits.
 
 - [ ] **Step 1: Write failing tests.** `paging.test.ts`: pages joined equal the list; `next_offset` is `null` on the last page; offset past the end is an empty page with the total; oversize `limit` is clamped and the reply's `limit` shows the cap. `paths.test.ts`: `./a.ts` becomes `a.ts`; each of `/etc/x`, `a\\b`, `a\0b`, `../x`, `.GIT/config`, `a/.git/x` is `bad_path`; a glob `!x` is `bad_args`.

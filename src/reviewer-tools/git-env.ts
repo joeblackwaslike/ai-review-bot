@@ -1,4 +1,4 @@
-const INHERITED = ["PATH", "TMPDIR", "SYSTEMROOT", "LANG"];
+const INHERITED = ["PATH", "TMPDIR", "SYSTEMROOT"];
 
 /** Minimal env for a git child: an allowlist from process.env plus isolation settings, so no parent secret or repo-redirecting GIT_* variable reaches git. */
 export function isolatedEnv(): NodeJS.ProcessEnv {

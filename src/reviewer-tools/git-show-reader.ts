@@ -34,6 +34,17 @@ function isAbsentPath(err: unknown): boolean {
 	return code === 128 && ABSENT_PATH.test(String(stderr));
 }
 
+function rethrowIfCancelled(err: unknown, signal?: AbortSignal): void {
+	const killed = (err as { killed?: unknown } | null)?.killed === true;
+	if (signal?.aborted || killed) throw err;
+}
+
+function isGitlinkMiss(err: unknown): boolean {
+	if (typeof err !== "object" || err === null) return false;
+	const { code, stderr } = err as { code?: unknown; stderr?: unknown };
+	return code === 128 && /could not get object info/i.test(String(stderr));
+}
+
 async function isGitlink(
 	dir: string,
 	sha: string,
@@ -47,28 +58,49 @@ async function isGitlink(
 			signal,
 		);
 		return out.toString().startsWith("160000 commit ");
-	} catch {
+	} catch (err) {
+		rethrowIfCancelled(err, signal);
 		return false;
 	}
 }
 
-function isGitlinkMiss(err: unknown): boolean {
-	if (typeof err !== "object" || err === null) return false;
-	const { code, stderr } = err as { code?: unknown; stderr?: unknown };
-	return code === 128 && /could not get object info/i.test(String(stderr));
+async function objectType(
+	dir: string,
+	rev: string,
+	signal?: AbortSignal,
+): Promise<string> {
+	return (await git(dir, ["cat-file", "-t", rev], signal)).toString().trim();
 }
 
-async function commitExists(
+async function pathIsAbsent(
 	dir: string,
 	sha: string,
+	path: string,
 	signal?: AbortSignal,
 ): Promise<boolean> {
 	try {
-		await git(dir, ["cat-file", "-e", `${sha}^{commit}`], signal);
-		return true;
-	} catch {
-		return false;
+		await objectType(dir, `${sha}^{tree}`, signal);
+	} catch (err) {
+		rethrowIfCancelled(err, signal);
+		throw err;
 	}
+	const segments = path.split("/");
+	for (let i = 1; i < segments.length; i++) {
+		const prefix = segments.slice(0, i).join("/");
+		let type: string;
+		try {
+			type = await objectType(dir, `${sha}:${prefix}`, signal);
+		} catch (err) {
+			rethrowIfCancelled(err, signal);
+			if (isAbsentPath(err)) return true;
+			if (isGitlinkMiss(err) && (await isGitlink(dir, sha, prefix, signal))) {
+				return true;
+			}
+			throw err;
+		}
+		if (type !== "tree") return true;
+	}
+	return true;
 }
 
 function requireSha(label: string, sha: string): void {
@@ -97,14 +129,13 @@ export function gitShowReader(
 			const rev = `${sha}:${path}`;
 			let type: string;
 			try {
-				type = (await git(dir, ["cat-file", "-t", rev], signal))
-					.toString()
-					.trim();
+				type = await objectType(dir, rev, signal);
 			} catch (err) {
+				rethrowIfCancelled(err, signal);
 				if (isGitlinkMiss(err) && (await isGitlink(dir, sha, path, signal))) {
 					return { kind: "submodule" };
 				}
-				if (isAbsentPath(err) && (await commitExists(dir, sha, signal))) {
+				if (isAbsentPath(err) && (await pathIsAbsent(dir, sha, path, signal))) {
 					return { kind: "missing" };
 				}
 				throw err;

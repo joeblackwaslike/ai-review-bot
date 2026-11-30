@@ -31,6 +31,11 @@ describe("isolatedEnv", () => {
 		expect(env.LC_ALL).toBe("C");
 	});
 
+	it("does not pass LANG, since LC_ALL=C overrides it", () => {
+		vi.stubEnv("LANG", "de_DE.UTF-8");
+		expect(isolatedEnv().LANG).toBeUndefined();
+	});
+
 	it("keeps PATH from the parent", () => {
 		expect(isolatedEnv().PATH).toBe(process.env.PATH);
 	});

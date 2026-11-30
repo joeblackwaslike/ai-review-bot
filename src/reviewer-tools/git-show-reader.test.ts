@@ -1,10 +1,14 @@
+import { execFile } from "node:child_process";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { makeFixtureRepo } from "./fixture-repo.js";
+import { isolatedEnv } from "./git-env.js";
 import { gitShowReader } from "./git-show-reader.js";
 
+const run = promisify(execFile);
 const MAX_BYTES = 2 * 1024 * 1024;
 const dirs: string[] = [];
 
@@ -42,6 +46,39 @@ describe("gitShowReader failures", () => {
 			headSha: "0".repeat(40),
 		});
 		await expect(blobs.read("head", "a.txt")).rejects.toThrow();
+	});
+});
+
+describe("gitShowReader absent paths", () => {
+	it("reports a deeply nested absent path as missing", async () => {
+		const { blobs } = await reader({ "a/b/c.txt": "x\n" });
+		expect(await blobs.read("head", "a/b/zz/y/w.txt")).toEqual({
+			kind: "missing",
+		});
+		expect(await blobs.read("head", "q/r/s.txt")).toEqual({ kind: "missing" });
+	});
+
+	it("reports a path below a file as missing", async () => {
+		const { blobs } = await reader({ "a.txt": "x\n" });
+		expect(await blobs.read("head", "a.txt/x")).toEqual({ kind: "missing" });
+	});
+
+	it("throws when a tree object on the path is gone from the object store", async () => {
+		const repo = await makeFixtureRepo({ "d/a.txt": "x\n" });
+		dirs.push(repo.dir);
+		const opts = { cwd: repo.dir, env: isolatedEnv() };
+		const { stdout } = await run(
+			"git",
+			["rev-parse", `${repo.headSha}:d`],
+			opts,
+		);
+		const tree = stdout.trim();
+		await rm(
+			join(repo.dir, ".git", "objects", tree.slice(0, 2), tree.slice(2)),
+		);
+		const blobs = gitShowReader(repo.dir, repo);
+		await expect(blobs.read("head", "d/a.txt")).rejects.toThrow();
+		await expect(blobs.read("head", "d/zz.txt")).rejects.toThrow();
 	});
 });
 
@@ -144,6 +181,34 @@ describe("gitShowReader cancellation", () => {
 		await expect(
 			blobs.read("head", "a.txt", AbortSignal.abort()),
 		).rejects.toThrow();
+	});
+
+	it("rejects with the abort error when the signal fires during the follow-up probe", async () => {
+		const repo = await makeFixtureRepo({ "a.txt": "x\n" });
+		dirs.push(repo.dir);
+		const blobs = gitShowReader(repo.dir, repo);
+		const bin = await mkdtemp(join(tmpdir(), "fake-git-"));
+		dirs.push(bin);
+		const marker = join(bin, "first");
+		const pidFile = join(bin, "pid");
+		await writeFile(
+			join(bin, "git"),
+			`#!/bin/sh\nif [ -e "${marker}" ]; then echo $$ > "${pidFile}"; exec sleep 60; fi\ntouch "${marker}"\necho "fatal: path 'x' does not exist in 'y'" >&2\nexit 128\n`,
+		);
+		await chmod(join(bin, "git"), 0o755);
+		vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
+		const controller = new AbortController();
+		const pending = blobs.read("head", "x", controller.signal);
+		const assertion = expect(pending).rejects.toMatchObject({
+			name: "AbortError",
+		});
+		await vi.waitFor(async () => {
+			if (!(await readFile(pidFile, "utf8").catch(() => "")).trim()) {
+				throw new Error("probe not started");
+			}
+		});
+		controller.abort();
+		await assertion;
 	});
 
 	it("kills a running git child when the signal aborts", async () => {

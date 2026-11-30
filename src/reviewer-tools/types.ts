@@ -30,6 +30,7 @@ export type ToolErrorCode =
 export interface ToolError {
 	error: ToolErrorCode;
 	message: string;
+	detail?: string;
 }
 
 export type BlobResult =
