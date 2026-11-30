@@ -11,4 +11,15 @@ describe("layoutFor", () => {
 		expect(l.tmpDir).toBe("/r/tmp");
 		expect(l.lockDir).toBe("/r/locks");
 	});
+
+	it.each([
+		"",
+		".",
+		"..",
+		"../x",
+		"a/b",
+		"a b",
+	])("jobDir rejects the run id %j", (runId) => {
+		expect(() => layoutFor("/r").jobDir(runId)).toThrow(/invalid run id/);
+	});
 });

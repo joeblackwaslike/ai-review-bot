@@ -4,7 +4,9 @@ const DEFAULT_PATH = "/usr/local/bin:/usr/bin:/bin";
 
 /**
  * Builds the explicit base environment for every child process (spec section 4).
- * Never reads `process.env`; `extra` overrides any key, including PATH.
+ * Never reads `process.env`; `extra` overrides any key except `LC_ALL`, which
+ * stays "C" so git output is parseable. Callers must pass the tool PATH and
+ * CA bundle via `extra`.
  */
 export function buildEnv(opts: {
 	home: string;
@@ -17,7 +19,6 @@ export function buildEnv(opts: {
 		XDG_CACHE_HOME: join(opts.home, ".cache"),
 		XDG_CONFIG_HOME: configHome,
 		PATH: DEFAULT_PATH,
-		LC_ALL: "C",
 		GIT_TERMINAL_PROMPT: "0",
 		GIT_LFS_SKIP_SMUDGE: "1",
 		GIT_CONFIG_NOSYSTEM: "1",
@@ -28,5 +29,6 @@ export function buildEnv(opts: {
 		UV_NO_CONFIG: "1",
 		UV_NO_PROGRESS: "1",
 		...opts.extra,
+		LC_ALL: "C",
 	};
 }

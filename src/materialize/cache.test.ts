@@ -12,13 +12,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+	assertSha,
 	type CacheContext,
 	ensureCache,
 	fetchPr,
 	resolveMergeBase,
 } from "./cache.js";
 import { buildEnv } from "./env.js";
-import { runGit } from "./git.js";
+import { GitError, runGit } from "./git.js";
 import { layoutFor } from "./paths.js";
 import { makeOrigin, type Origin } from "./test-fixture.js";
 
@@ -77,6 +78,8 @@ describe("ensureCache", () => {
 		expect(await cfg("fetch.writeCommitGraph")).toBe("true");
 		expect(await cfg("core.symlinks")).toBe("false");
 		expect(await cfg("core.hooksPath")).toBe("/dev/null");
+		expect(await cfg("transfer.fsckObjects")).toBe("true");
+		expect(await cfg("fetch.fsckObjects")).toBe("true");
 		expect(await cacheText(["rev-parse", "refs/heads/main"])).toBe(c0);
 	});
 
@@ -97,6 +100,69 @@ describe("ensureCache", () => {
 		await writeFile(join(partial, "junk"), "half-cloned");
 		await ensureCache(ctx);
 		expect(await cacheText(["rev-parse", "--is-bare-repository"])).toBe("true");
+		expect(await readdir(ctx.layout.tmpDir)).toEqual([]);
+	});
+});
+
+describe("ensureCache boundary and failure handling", () => {
+	it.each([
+		["zero", 0],
+		["negative", -1],
+		["fractional", 1.5],
+		["NaN", Number.NaN],
+	])("rejects a %s repoId", async (_label, repoId) => {
+		await expect(ensureCache({ ...ctx, repoId })).rejects.toThrow(
+			/invalid repoId/,
+		);
+	});
+
+	it.each([
+		"-x",
+		"/x",
+		"a..b",
+		"a b",
+		"",
+		"a;b",
+	])("rejects the defaultBranch %j", async (defaultBranch) => {
+		await expect(ensureCache({ ...ctx, defaultBranch })).rejects.toThrow(
+			/invalid defaultBranch/,
+		);
+	});
+
+	it("rejects a url with userinfo without echoing the credential", async () => {
+		const err = await ensureCache({
+			...ctx,
+			url: "https://user:hunter2@example.invalid/x.git",
+		}).catch((e: unknown) => e as Error);
+		expect(err).toBeInstanceOf(Error);
+		expect((err as Error).message).toMatch(/credentials/);
+		expect((err as Error).message).not.toContain("hunter2");
+	});
+
+	it("re-clones a cache dir that has no HEAD", async () => {
+		const c0 = await origin.commit({ "a.txt": "a" }, "c0");
+		const dir = ctx.layout.cacheDir(ctx.repoId);
+		await mkdir(dir, { recursive: true });
+		await writeFile(join(dir, "junk"), "x");
+		await ensureCache(ctx);
+		expect(await cacheText(["rev-parse", "refs/heads/main"])).toBe(c0);
+	});
+
+	it("removes the .partial dir when a post-clone step fails", async () => {
+		await origin.commit({ "a.txt": "a" }, "c0");
+		const shimDir = join(home, "shim");
+		await mkdir(shimDir);
+		const shim = join(shimDir, "git");
+		await writeFile(
+			shim,
+			`#!/bin/sh\nfor a in "$@"; do [ "$a" = config ] && { echo "fatal: no config" >&2; exit 1; }; done\nPATH='${ctx.env.PATH}' exec git "$@"\n`,
+		);
+		await chmod(shim, 0o755);
+		const shimmed = {
+			...ctx,
+			env: { ...ctx.env, PATH: `${shimDir}:${ctx.env.PATH}` },
+		};
+		await expect(ensureCache(shimmed)).rejects.toThrow(/no config/);
 		expect(await readdir(ctx.layout.tmpDir)).toEqual([]);
 	});
 });
@@ -177,6 +243,50 @@ describe("fetchPr", () => {
 		await expect(
 			cacheGit(["rev-parse", "--verify", "refs/rb/pr/9/head"]),
 		).rejects.toThrow();
+		await expect(
+			cacheGit(["rev-parse", "--verify", "refs/rb/pr/9/base"]),
+		).rejects.toThrow();
+	});
+
+	it("rejects with a GitError, not stale, when the base sha is unknown but the pull ref exists", async () => {
+		const base = await origin.commit({ "a.txt": "a" }, "base");
+		await origin.branch("feature", base);
+		const head = await origin.commit({ "b.txt": "b" }, "head");
+		await origin.setRef("refs/pull/6/head", head);
+		await ensureCache(ctx);
+
+		await expect(
+			fetchPr(ctx, { number: 6, headSha: head, baseSha: "3".repeat(40) }),
+		).rejects.toBeInstanceOf(GitError);
+	});
+
+	it("does not swallow a non-git failure from the first attempt", async () => {
+		const base = await origin.commit({ "a.txt": "a" }, "base");
+		await ensureCache(ctx);
+		const broken = { ...ctx, env: { ...ctx.env, BAD: "a\0b" } };
+
+		const err = await fetchPr(broken, {
+			number: 3,
+			headSha: "4".repeat(40),
+			baseSha: base,
+		}).catch((e: unknown) => e);
+
+		expect(err).toBeInstanceOf(Error);
+		expect(err).not.toBeInstanceOf(GitError);
+	});
+
+	it.each([
+		["zero", 0],
+		["negative", -2],
+		["fractional", 2.5],
+	])("rejects a %s PR number", async (_label, number) => {
+		await expect(
+			fetchPr(ctx, {
+				number,
+				headSha: "a".repeat(40),
+				baseSha: "b".repeat(40),
+			}),
+		).rejects.toThrow(/invalid PR number/);
 	});
 
 	it("returns stale and removes the head ref when the pull ref is missing", async () => {
@@ -262,7 +372,36 @@ describe("fetchPr", () => {
 	});
 });
 
+describe("assertSha", () => {
+	it.each([
+		["40 lowercase hex", "a".repeat(40)],
+		["64 lowercase hex", "0".repeat(64)],
+	])("accepts %s", (_label, value) => {
+		expect(() => assertSha("sha", value)).not.toThrow();
+	});
+
+	it.each([
+		["39 chars", "a".repeat(39)],
+		["41 chars", "a".repeat(41)],
+		["65 chars", "a".repeat(65)],
+		["uppercase", "A".repeat(40)],
+		["trailing newline", `${"a".repeat(40)}\n`],
+		["option prefix", `--x${"a".repeat(40)}`],
+		["trailing option", `${"a".repeat(40)} --all`],
+	])("rejects %s", (_label, value) => {
+		expect(() => assertSha("sha", value)).toThrow(/invalid sha/);
+	});
+});
+
 describe("resolveMergeBase", () => {
+	it("rejects with a GitError when an object is missing", async () => {
+		await origin.commit({ "a.txt": "a" }, "c0");
+		await ensureCache(ctx);
+		await expect(
+			resolveMergeBase(ctx, "5".repeat(40), "6".repeat(40)),
+		).rejects.toBeInstanceOf(GitError);
+	});
+
 	it("returns the fork point and null for unrelated histories", async () => {
 		const fork = await origin.commit({ "a.txt": "a" }, "fork");
 		const baseTip = await origin.commit({ "m.txt": "m" }, "main moves");

@@ -14,13 +14,50 @@ export interface CacheContext {
 }
 
 const lockName = (ctx: CacheContext) => `${ctx.repoId}.git`;
+const BRANCH_RE = /^[A-Za-z0-9._/-]+$/;
+
+function assertPositiveInt(label: string, value: number): void {
+	if (!Number.isSafeInteger(value) || value <= 0) {
+		throw new Error(`invalid ${label}: expected a positive integer`);
+	}
+}
+
+function assertContext(ctx: CacheContext): void {
+	assertPositiveInt("repoId", ctx.repoId);
+	const branch = ctx.defaultBranch;
+	if (
+		!BRANCH_RE.test(branch) ||
+		branch.startsWith("-") ||
+		branch.startsWith("/") ||
+		branch.includes("..")
+	) {
+		throw new Error(`invalid defaultBranch ${JSON.stringify(branch)}`);
+	}
+}
+
+function assertNoCredentials(url: string): void {
+	let parsed: URL;
+	try {
+		parsed = new URL(url);
+	} catch {
+		return;
+	}
+	if (parsed.username !== "" || parsed.password !== "") {
+		throw new Error(
+			"repository url must not embed credentials; pass them via the git env",
+		);
+	}
+}
 
 async function exists(path: string): Promise<boolean> {
 	try {
 		await stat(path);
 		return true;
-	} catch {
-		return false;
+	} catch (err) {
+		if (err instanceof Error && "code" in err && err.code === "ENOENT") {
+			return false;
+		}
+		throw err;
 	}
 }
 
@@ -29,44 +66,54 @@ async function exists(path: string): Promise<boolean> {
  * the clone happens in a `.partial` dir and is renamed into place atomically.
  */
 export async function ensureCache(ctx: CacheContext): Promise<void> {
+	assertContext(ctx);
+	assertNoCredentials(ctx.url);
 	const { layout, env, repoId } = ctx;
 	const cacheDir = layout.cacheDir(repoId);
 	await withLock(layout.lockDir, lockName(ctx), async () => {
-		if (await exists(cacheDir)) return;
+		if (await exists(join(cacheDir, "HEAD"))) return;
+		await rm(cacheDir, { recursive: true, force: true });
 		const partial = join(layout.tmpDir, `${repoId}.git.partial`);
 		await mkdir(layout.tmpDir, { recursive: true });
 		await rm(partial, { recursive: true, force: true });
-		await runGit(
-			[
-				"clone",
-				"--bare",
-				"--filter=blob:none",
-				"--no-tags",
-				"--single-branch",
-				"--branch",
-				ctx.defaultBranch,
-				"--",
-				ctx.url,
-				partial,
-			],
-			{ env },
-		);
-		const config: [string, string][] = [
-			[
-				"remote.origin.fetch",
-				`+refs/heads/${ctx.defaultBranch}:refs/heads/${ctx.defaultBranch}`,
-			],
-			["gc.auto", "0"],
-			["maintenance.auto", "false"],
-			["fetch.writeCommitGraph", "true"],
-			["core.symlinks", "false"],
-			["core.hooksPath", "/dev/null"],
-		];
-		for (const [key, value] of config) {
-			await runGit(["config", key, value], { gitDir: partial, env });
+		try {
+			await runGit(
+				[
+					"clone",
+					"--bare",
+					"--filter=blob:none",
+					"--no-tags",
+					"--single-branch",
+					"--branch",
+					ctx.defaultBranch,
+					"--",
+					ctx.url,
+					partial,
+				],
+				{ env },
+			);
+			const config: [string, string][] = [
+				[
+					"remote.origin.fetch",
+					`+refs/heads/${ctx.defaultBranch}:refs/heads/${ctx.defaultBranch}`,
+				],
+				["gc.auto", "0"],
+				["maintenance.auto", "false"],
+				["fetch.writeCommitGraph", "true"],
+				["core.symlinks", "false"],
+				["core.hooksPath", "/dev/null"],
+				["transfer.fsckObjects", "true"],
+				["fetch.fsckObjects", "true"],
+			];
+			for (const [key, value] of config) {
+				await runGit(["config", key, value], { gitDir: partial, env });
+			}
+			await mkdir(dirname(cacheDir), { recursive: true });
+			await rename(partial, cacheDir);
+		} catch (err) {
+			await rm(partial, { recursive: true, force: true });
+			throw err;
 		}
-		await mkdir(dirname(cacheDir), { recursive: true });
-		await rename(partial, cacheDir);
 	});
 }
 
@@ -83,12 +130,12 @@ function fetchArgs(refspecs: string[]): string[] {
 	];
 }
 
-const SHA_RE = /^[0-9a-f]{40,64}$/;
+const SHA_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
-/** Throws unless `value` is a 40-64 char lowercase hex object id. */
+/** Throws unless `value` is a 40 or 64 char lowercase hex object id. */
 export function assertSha(label: string, value: string): void {
 	if (!SHA_RE.test(value)) {
-		throw new Error(`invalid ${label}: expected 40-64 lowercase hex chars`);
+		throw new Error(`invalid ${label}: expected 40 or 64 lowercase hex chars`);
 	}
 }
 
@@ -102,6 +149,8 @@ export async function fetchPr(
 	ctx: CacheContext,
 	pr: { number: number; headSha: string; baseSha: string },
 ): Promise<{ status: "ok" } | { status: "stale" }> {
+	assertContext(ctx);
+	assertPositiveInt("PR number", pr.number);
 	assertSha("headSha", pr.headSha);
 	assertSha("baseSha", pr.baseSha);
 	const { layout, env } = ctx;
@@ -111,8 +160,10 @@ export async function fetchPr(
 	return withLock(layout.lockDir, lockName(ctx), async () => {
 		const stale = async () => {
 			await runGit(["update-ref", "-d", head], { gitDir, env });
+			await runGit(["update-ref", "-d", base], { gitDir, env });
 			return { status: "stale" } as const;
 		};
+		let firstError: GitError;
 		try {
 			await runGit(
 				fetchArgs([`+${pr.headSha}:${head}`, `+${pr.baseSha}:${base}`]),
@@ -121,6 +172,7 @@ export async function fetchPr(
 			return { status: "ok" } as const;
 		} catch (err) {
 			if (!(err instanceof GitError)) throw err;
+			firstError = err;
 		}
 		try {
 			await runGit(
@@ -137,7 +189,7 @@ export async function fetchPr(
 			) {
 				return stale();
 			}
-			throw err;
+			throw firstError;
 		}
 		const { stdout } = await runGit(["rev-parse", head], { gitDir, env });
 		return stdout.toString("utf8").trim() === pr.headSha
@@ -152,6 +204,7 @@ export async function resolveMergeBase(
 	baseSha: string,
 	headSha: string,
 ): Promise<string | null> {
+	assertContext(ctx);
 	assertSha("baseSha", baseSha);
 	assertSha("headSha", headSha);
 	try {

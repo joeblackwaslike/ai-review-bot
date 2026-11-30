@@ -146,6 +146,9 @@ async function takeOver(path: string, owner: string): Promise<Takeover> {
 
 /**
  * Takes the named lock without waiting. Returns null when a live pid holds it.
+ * It exists next to `defaultWithLock` (src/auth.ts) because holds last minutes
+ * (clones, fetches): it is async, takes an explicit lock dir and no
+ * `process.env`, and decides staleness by pid rather than by age.
  * Creation is atomic with the owner inside; stale takeovers are serialized
  * through a guard file and re-check the owner under the guard.
  */

@@ -51,7 +51,9 @@ export class GitError extends Error {
 /**
  * Runs git with argv only and the caller's explicit env (never `process.env`).
  * Kills git after `timeoutMs` (default 10 minutes). Rejects with a `GitError`
- * carrying the exit code and stderr.
+ * carrying the exit code and stderr. It exists next to `defaultGitRunner`
+ * (src/sources.ts) because that one is sync and cwd-bound; this one is async,
+ * takes an explicit env and can target a bare repo with `gitDir`.
  */
 export function runGit(
 	args: string[],

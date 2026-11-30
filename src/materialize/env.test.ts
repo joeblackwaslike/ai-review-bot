@@ -47,4 +47,13 @@ describe("buildEnv", () => {
 		expect(env.PATH).toBe("/x/bin");
 		expect(env.VIRTUAL_ENV).toBe("/v");
 	});
+
+	it("does not let extra override LC_ALL", () => {
+		const env = buildEnv({
+			home: "/h",
+			root: "/r",
+			extra: { LC_ALL: "en_US.UTF-8" },
+		});
+		expect(env.LC_ALL).toBe("C");
+	});
 });
