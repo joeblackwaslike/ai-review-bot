@@ -2661,7 +2661,7 @@ async function buildReviewInner(
 		...otherItems.slice(warmUp.length),
 	];
 	if (allSkills.length === 0 && repoOverrides?.disabledSkills.size) {
-		console.log("every skill is disabled by the repository; posting nothing", {
+		console.log("every skill is disabled by configuration; posting nothing", {
 			owner: context.owner,
 			repo: context.repo,
 			pullNumber: context.pullNumber,
@@ -3638,7 +3638,7 @@ async function buildReviewInner(
 			context.repoNote,
 			repoIgnoredNotice(repoOverrides?.ignoredKeys ?? []),
 			repoCoverageNotice({
-				repoDisabledSkills: repoOverrides?.repoDisabledSkills,
+				repoDisabledSkills: repoOverrides?.repoDisabledSkills ?? new Set(),
 				minSeverity: severityFloor,
 			}),
 		]

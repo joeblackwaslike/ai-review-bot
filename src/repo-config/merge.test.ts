@@ -266,13 +266,13 @@ describe("repoCoverageNotice", () => {
 	const none = {
 		reviewerDisabled: false,
 		disabledSkills: new Set<string>(),
+		repoDisabledSkills: new Set<string>(),
 		extraSensitivePatterns: [],
 		minSeverity: "P3" as const,
 		ignoredKeys: [] as string[],
 	};
 	it("is null when nothing reduces coverage", () => {
 		expect(repoCoverageNotice(none)).toBeNull();
-		expect(repoCoverageNotice(undefined)).toBeNull();
 	});
 	it("names skills and the floor from fixed strings", () => {
 		expect(

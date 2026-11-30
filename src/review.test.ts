@@ -6855,6 +6855,7 @@ describe("buildReview ledger suppression", () => {
 					...baseContext,
 					repoOverrides: {
 						reviewerDisabled: false,
+						repoDisabledSkills: new Set<string>(),
 						disabledSkills: new Set<string>(),
 						extraSensitivePatterns: [],
 						minSeverity: "P1",
@@ -9736,6 +9737,7 @@ describe("delta scoping without KV", () => {
 		const floorOverrides = (minSeverity: "P3" | "P2" | "P1") => ({
 			reviewerDisabled: false,
 			disabledSkills: new Set<string>(),
+			repoDisabledSkills: new Set<string>(),
 			extraSensitivePatterns: [],
 			minSeverity,
 			ignoredKeys: [] as string[],
@@ -10937,6 +10939,7 @@ describe("delta scoping without KV", () => {
 				tier2Enabled: true,
 				repoOverrides: {
 					reviewerDisabled: false,
+					repoDisabledSkills: new Set<string>(),
 					disabledSkills: new Set(["comment-analyzer"]),
 					extraSensitivePatterns: [],
 					minSeverity: "P3",
@@ -12692,6 +12695,7 @@ describe("per-repo overrides", () => {
 	const noOverrides = {
 		reviewerDisabled: false,
 		disabledSkills: new Set<string>(),
+		repoDisabledSkills: new Set<string>(),
 		extraSensitivePatterns: [],
 		minSeverity: "P3" as const,
 		ignoredKeys: [] as string[],
@@ -12724,6 +12728,7 @@ describe("per-repo overrides", () => {
 			...baseContext,
 			repoOverrides: {
 				...noOverrides,
+				repoDisabledSkills: new Set<string>(),
 				disabledSkills: new Set(["security-sast"]),
 			},
 		});
@@ -12962,6 +12967,7 @@ describe("per-repo overrides", () => {
 			repoOverrides: {
 				...noOverrides,
 				minSeverity: "P2",
+				repoDisabledSkills: new Set<string>(),
 				disabledSkills: new Set(["security-sast"]),
 			},
 		});
@@ -12975,6 +12981,7 @@ describe("per-repo overrides", () => {
 			...baseContext,
 			repoOverrides: {
 				...noOverrides,
+				repoDisabledSkills: new Set<string>(),
 				disabledSkills: new Set([
 					"code-reviewer",
 					"silent-failure-hunter",
@@ -13079,6 +13086,7 @@ describe("per-repo overrides", () => {
 			headSha,
 			repoOverrides: {
 				...noOverrides,
+				repoDisabledSkills: new Set<string>(),
 				disabledSkills: new Set(["security-sast"]),
 			},
 		});
