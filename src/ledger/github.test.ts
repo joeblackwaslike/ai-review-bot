@@ -158,6 +158,30 @@ describe("buildLedger", () => {
 		});
 	});
 
+	it("keeps a decider-resolved thread resolved and not bare under a Done reply", () => {
+		const [e] = build([
+			thread({
+				isResolved: true,
+				resolvedBy: "joe",
+				replies: [reply({ author: "joe", body: "Done" })],
+			}),
+		]);
+		expect(e.status).toBe("resolved");
+		expect(e.bare).toBeUndefined();
+	});
+
+	it("reads a Done reply as fixed and bare when a non-decider resolved the thread", () => {
+		const [e] = build([
+			thread({
+				isResolved: true,
+				resolvedBy: "rando",
+				replies: [reply({ author: "joe", body: "Done" })],
+			}),
+		]);
+		expect(e.status).toBe("fixed");
+		expect(e.bare).toBe(true);
+	});
+
 	it("resolves an author-resolved thread without a reply", () => {
 		const [e] = build([thread({ isResolved: true, resolvedBy: "joe" })]);
 		expect(e.status).toBe("resolved");

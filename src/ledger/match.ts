@@ -202,7 +202,19 @@ export function findSettledMatch(
 	finding: ClaimLike,
 	ledger: Ledger,
 ): LedgerEntry | null {
-	return findMatch(finding, ledger, isSettled);
+	return findMatch(
+		finding,
+		ledger,
+		(e) => isSettled(e) && !reVerifies(e, finding),
+	);
+}
+
+/** A bare-reply fix is unverified, so a P0 or P1 restatement is posted again. */
+export function reVerifies(entry: LedgerEntry, finding: ClaimLike): boolean {
+	return (
+		entry.bare === true &&
+		(finding.severity === "P0" || finding.severity === "P1")
+	);
 }
 
 /** The acknowledged entry the finding restates, or null. */

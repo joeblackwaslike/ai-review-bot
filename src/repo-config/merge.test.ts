@@ -41,12 +41,37 @@ const merge = (
 	});
 
 describe("mergeRepoConfig", () => {
+	it("unions deployment review.disabledSkills with the repo set and ignores unknown names", () => {
+		const out = merge(
+			{
+				version: 1,
+				reviewers: {
+					claude: { skills: { "security-sast": { enabled: false } } },
+				},
+			},
+			{ dep: deployment({ disabledSkills: ["comment-analyzer", "nonsense"] }) },
+		);
+		expect(out.disabledSkills).toEqual(
+			new Set(["comment-analyzer", "security-sast"]),
+		);
+		expect(out.repoDisabledSkills).toEqual(new Set(["security-sast"]));
+	});
+
+	it("no repo file still disables the deployment skills, none as repo-sourced", () => {
+		const out = merge(undefined, {
+			dep: deployment({ disabledSkills: ["comment-analyzer"] }),
+		});
+		expect(out.disabledSkills).toEqual(new Set(["comment-analyzer"]));
+		expect(out.repoDisabledSkills).toEqual(new Set());
+	});
+
 	it("no repo file yields the deployment values (nothing disabled, floor from deployment)", () => {
 		const out = merge(undefined, { dep: deployment({ minSeverity: "P2" }) });
 		expect(out).toEqual({
 			reviewerDisabled: false,
 			runOn: undefined,
 			disabledSkills: new Set(),
+			repoDisabledSkills: new Set(),
 			extraSensitivePatterns: [],
 			minSeverity: "P2",
 			ignoredKeys: [],
@@ -109,6 +134,9 @@ describe("mergeRepoConfig", () => {
 		const dep = deployment({ minSeverity: "P2" });
 		expect(merge(repo("P1"), { dep }).minSeverity).toBe("P1");
 		expect(merge(repo("P3"), { dep }).minSeverity).toBe("P2");
+		expect(merge(repo("P1"), { dep }).repoMinSeverity).toBe("P1");
+		expect(merge(repo("P3"), { dep }).repoMinSeverity).toBeUndefined();
+		expect(merge(undefined, { dep }).repoMinSeverity).toBeUndefined();
 	});
 
 	it("sensitive patterns are appended and deduplicated", () => {
@@ -241,20 +269,20 @@ describe("repoCoverageNotice", () => {
 	const none = {
 		reviewerDisabled: false,
 		disabledSkills: new Set<string>(),
+		repoDisabledSkills: new Set<string>(),
 		extraSensitivePatterns: [],
 		minSeverity: "P3" as const,
 		ignoredKeys: [] as string[],
 	};
 	it("is null when nothing reduces coverage", () => {
 		expect(repoCoverageNotice(none)).toBeNull();
-		expect(repoCoverageNotice(undefined)).toBeNull();
 	});
 	it("names skills and the floor from fixed strings", () => {
 		expect(
 			repoCoverageNotice({
 				...none,
-				disabledSkills: new Set(["security-sast", "code-reviewer"]),
-				minSeverity: "P2",
+				repoDisabledSkills: new Set(["security-sast", "code-reviewer"]),
+				repoMinSeverity: "P2",
 			}),
 		).toBe(
 			"Repository override active: skills code-reviewer, security-sast disabled; findings below P2 are hidden.",
@@ -264,7 +292,7 @@ describe("repoCoverageNotice", () => {
 		expect(
 			repoCoverageNotice({
 				...none,
-				minSeverity: "P1",
+				repoMinSeverity: "P1",
 			}),
 		).toBe("Repository override active: findings below P1 are hidden.");
 	});

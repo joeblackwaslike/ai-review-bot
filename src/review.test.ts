@@ -53,6 +53,7 @@ import {
 	sanitizeInlineComments,
 	severityBadge,
 	TIER1_SKILLS,
+	withHeld,
 } from "./review.js";
 import { readMetadataBlock } from "./review-metadata.js";
 import type { PersistedFinding } from "./review-state.js";
@@ -105,7 +106,15 @@ vi.mock("./config/load.js", async (importOriginal) => {
 	return {
 		...real,
 		getConfigTree: () => {
-			const tree = real.getConfigTree();
+			const deploymentTree = real.getConfigTree();
+			const tree = {
+				...deploymentTree,
+				review: {
+					...deploymentTree.review,
+					minSeverity: "P3" as const,
+					disabledSkills: [],
+				},
+			};
 			if (!reviewerPatch.value) return tree;
 			return {
 				...tree,
@@ -5440,6 +5449,29 @@ describe("formatReviewBody", () => {
 	});
 });
 
+describe("withHeld", () => {
+	const finding = (id: string, severity: string): PersistedFinding => ({
+		id,
+		severity,
+		title: id,
+		path: "src/a.ts",
+		line: 1,
+		status: "open",
+	});
+
+	it("raises a finding already carried in place and appends one it lacks", () => {
+		const out = withHeld(
+			[finding("a", "P2")],
+			[finding("a", "P1"), finding("b", "P2")],
+		);
+
+		expect(out.map((f) => [f.id, f.severity])).toEqual([
+			["a", "P1"],
+			["b", "P2"],
+		]);
+	});
+});
+
 describe("buildReview ledger suppression", () => {
 	const OLD_SHA = "0000000000000000";
 	const REPEAT_TITLE = "Token cache never expires";
@@ -6684,6 +6716,201 @@ describe("buildReview ledger suppression", () => {
 			]);
 			expect(decision?.body ?? "").not.toContain("ai-review:carry=");
 			expect(decision?.body ?? "").not.toContain("open held");
+		});
+
+		describe("holding an open entry no carried finding stands behind", () => {
+			const patchOf = (middle: string) =>
+				[
+					"@@ -1,2 +1,4 @@",
+					" const first = loadTokens();",
+					`+${middle}`,
+					" const third = store.set(key, value);",
+					" const fourth = store.flush(key);",
+				].join("\n");
+			const ORIGINAL = patchOf("const second = tokenCache.get(key);");
+			const fpOf = (patch: string) =>
+				anchorFingerprint({
+					category: repeat.category,
+					path: "src/review.ts",
+					line: 2,
+					patch,
+				}) ?? "";
+			const withFp = (fp: string) => ({
+				...ownComment,
+				body: `${ownComment.body}\n\n<!-- ai-review:fp=${fp} -->`,
+			});
+			const run = (comment: typeof ownComment, patch: string) =>
+				buildReview({
+					octokit: ledgerOctokit({
+						reviews: [round0, round1],
+						comments: [comment],
+						threadNodes: [threadOn(comment)],
+						patch,
+					}),
+					...baseContext,
+				});
+			const repeatRound = () =>
+				routeAgents(
+					{ "code-reviewer.md": onlyRepeat("REQUEST_CHANGES") },
+					onlyRepeat(),
+				);
+
+			it("holds it at an unchanged anchor, and keeps it in the body and carry marker", async () => {
+				repeatRound();
+
+				const decision = await run(withFp(fpOf(ORIGINAL)), ORIGINAL);
+
+				expect(decision?.comments).toEqual([]);
+				expect(decision?.event).toBe("REQUEST_CHANGES");
+				expect(decision?.body).toContain(CARRIED);
+				expect(decision?.body).toContain("<!-- ai-review:carry=r0:c11:0 -->");
+			});
+
+			it("does not approve a following clean round over the held finding", async () => {
+				repeatRound();
+				const heldDecision = await run(withFp(fpOf(ORIGINAL)), ORIGINAL);
+				if (!heldDecision) throw new Error("expected a posted review");
+				const held = posted(heldDecision, 102);
+				routeAgents({}, nothing);
+
+				const next = await buildReview({
+					octokit: ledgerOctokit({
+						reviews: [round0, round1, held.review],
+						comments: [withFp(fpOf(ORIGINAL)), ...held.comments],
+						threadNodes: [threadOn(withFp(fpOf(ORIGINAL)))],
+						patch: ORIGINAL,
+					}),
+					...baseContext,
+					headSha: NEXT_SHA,
+				});
+
+				expect(next?.event).toBe("REQUEST_CHANGES");
+				expect(next?.body).toContain(CARRIED);
+				expect(next?.body).toContain("<!-- ai-review:carry=r0:c11:0 -->");
+			});
+
+			it("does not hold it again when revalidation resolved it this round", async () => {
+				repeatRound();
+				mockRevalidateFindings.mockResolvedValueOnce([
+					findingId("src/review.ts", 2, REPEAT_TITLE),
+				]);
+				const comment = withFp(fpOf(ORIGINAL));
+
+				const decision = await buildReview({
+					octokit: ledgerOctokit({
+						reviews: [carrying()],
+						comments: [comment],
+						threadNodes: [threadOn(comment)],
+						patch: ORIGINAL,
+					}),
+					...baseContext,
+				});
+
+				expect(mockRevalidateFindings).toHaveBeenCalled();
+				expect(decision?.event).not.toBe("REQUEST_CHANGES");
+				expect(decision?.body ?? "").not.toContain("ai-review:carry=");
+				expect(decision?.body ?? "").not.toContain("open held");
+			});
+
+			it("keeps a held P1 under a P2 floor", async () => {
+				repeatRound();
+
+				const decision = await buildReview({
+					octokit: ledgerOctokit({
+						reviews: [round0, round1],
+						comments: [withFp(fpOf(ORIGINAL))],
+						threadNodes: [threadOn(withFp(fpOf(ORIGINAL)))],
+						patch: ORIGINAL,
+					}),
+					...baseContext,
+					repoOverrides: {
+						reviewerDisabled: false,
+						disabledSkills: new Set<string>(),
+						repoDisabledSkills: new Set<string>(),
+						extraSensitivePatterns: [],
+						minSeverity: "P2",
+						ignoredKeys: [],
+					},
+				});
+
+				expect(decision?.event).toBe("REQUEST_CHANGES");
+				expect(decision?.body).toContain("<!-- ai-review:carry=r0:c11:0 -->");
+			});
+
+			it("drops a held finding below the minSeverity floor", async () => {
+				repeatRound();
+				const p2 = withFp(fpOf(ORIGINAL));
+				const lowComment = {
+					...p2,
+					body: p2.body.replace("**P1**", "**P2**"),
+				};
+
+				const decision = await buildReview({
+					octokit: ledgerOctokit({
+						reviews: [round0, round1],
+						comments: [lowComment],
+						threadNodes: [threadOn(lowComment)],
+						patch: ORIGINAL,
+					}),
+					...baseContext,
+					repoOverrides: {
+						reviewerDisabled: false,
+						repoDisabledSkills: new Set<string>(),
+						disabledSkills: new Set<string>(),
+						extraSensitivePatterns: [],
+						minSeverity: "P1",
+						ignoredKeys: [],
+					},
+				});
+
+				expect(decision?.comments).toEqual([]);
+				expect(decision?.body ?? "").not.toContain("ai-review:carry=");
+			});
+
+			it("posts it when the anchor changed", async () => {
+				repeatRound();
+				const changed = patchOf("const second = somethingElseEntirely(key);");
+
+				const decision = await run(withFp(fpOf(ORIGINAL)), changed);
+
+				expect(decision?.comments).toEqual([
+					expect.objectContaining({ path: "src/review.ts", line: 2 }),
+				]);
+				expect(decision?.body ?? "").not.toContain("ai-review:carry=");
+			});
+
+			it("posts it when the entry has no fingerprint", async () => {
+				repeatRound();
+
+				const decision = await run(ownComment, ORIGINAL);
+
+				expect(decision?.comments).toEqual([
+					expect.objectContaining({ path: "src/review.ts", line: 2 }),
+				]);
+			});
+
+			it("posts it when the bot resolved the entry", async () => {
+				repeatRound();
+
+				const decision = await buildReview({
+					octokit: ledgerOctokit({
+						reviews: [round0, round1],
+						comments: [withFp(fpOf(ORIGINAL))],
+						threadNodes: [
+							threadOn(withFp(fpOf(ORIGINAL)), {
+								resolvedBy: "ai-review-bot",
+							}),
+						],
+						patch: ORIGINAL,
+					}),
+					...baseContext,
+				});
+
+				expect(decision?.comments).toEqual([
+					expect.objectContaining({ path: "src/review.ts", line: 2 }),
+				]);
+				expect(decision?.body ?? "").not.toContain("ai-review:carry=");
+			});
 		});
 
 		it("posts a restatement of a finding the bot resolved in an earlier round", async () => {
@@ -9510,6 +9737,7 @@ describe("delta scoping without KV", () => {
 		const floorOverrides = (minSeverity: "P3" | "P2" | "P1") => ({
 			reviewerDisabled: false,
 			disabledSkills: new Set<string>(),
+			repoDisabledSkills: new Set<string>(),
 			extraSensitivePatterns: [],
 			minSeverity,
 			ignoredKeys: [] as string[],
@@ -10689,6 +10917,39 @@ describe("delta scoping without KV", () => {
 			expect(seen[COMMENTS_SKILL]).toEqual([WHOLE]);
 			expect(seen[SAST]).toEqual([DELTA]);
 			expect(pendingIn(decision?.body)).toEqual([]);
+		});
+
+		it("a pending skill the deployment disabled is dropped and the review approves", async () => {
+			const seen = agents();
+			incremental();
+			const { octokit } = prOctokit({
+				reviews: [
+					{
+						id: 11,
+						body: withPending([COMMENTS_SKILL]),
+						state: "CHANGES_REQUESTED",
+					},
+				],
+				compare: deltaB,
+			});
+
+			const decision = await buildReview({
+				octokit,
+				...baseContext,
+				tier2Enabled: true,
+				repoOverrides: {
+					reviewerDisabled: false,
+					repoDisabledSkills: new Set<string>(),
+					disabledSkills: new Set(["comment-analyzer"]),
+					extraSensitivePatterns: [],
+					minSeverity: "P3",
+					ignoredKeys: [],
+				},
+			});
+
+			expect(seen[COMMENTS_SKILL]).toBeUndefined();
+			expect(pendingIn(decision?.body)).toEqual([]);
+			expect(decision?.event).toBe("APPROVE");
 		});
 
 		it("a pending skill whose file is gone is dropped", async () => {
@@ -12434,6 +12695,7 @@ describe("per-repo overrides", () => {
 	const noOverrides = {
 		reviewerDisabled: false,
 		disabledSkills: new Set<string>(),
+		repoDisabledSkills: new Set<string>(),
 		extraSensitivePatterns: [],
 		minSeverity: "P3" as const,
 		ignoredKeys: [] as string[],
@@ -12466,6 +12728,7 @@ describe("per-repo overrides", () => {
 			...baseContext,
 			repoOverrides: {
 				...noOverrides,
+				repoDisabledSkills: new Set<string>(),
 				disabledSkills: new Set(["security-sast"]),
 			},
 		});
@@ -12658,6 +12921,7 @@ describe("per-repo overrides", () => {
 			repoOverrides: {
 				...noOverrides,
 				disabledSkills: new Set(["security-sast"]),
+				repoDisabledSkills: new Set(["security-sast"]),
 			},
 		});
 		expect(review?.event).toBe("APPROVE");
@@ -12679,7 +12943,11 @@ describe("per-repo overrides", () => {
 			}),
 			...baseContext,
 			headSha: "1234567890abcdef",
-			repoOverrides: { ...noOverrides, minSeverity: "P2" },
+			repoOverrides: {
+				...noOverrides,
+				minSeverity: "P2",
+				repoMinSeverity: "P2",
+			},
 		});
 		expect(review?.event).toBe("APPROVE");
 		expect(review?.body).toContain(
@@ -12703,6 +12971,7 @@ describe("per-repo overrides", () => {
 			repoOverrides: {
 				...noOverrides,
 				minSeverity: "P2",
+				repoDisabledSkills: new Set<string>(),
 				disabledSkills: new Set(["security-sast"]),
 			},
 		});
@@ -12716,6 +12985,7 @@ describe("per-repo overrides", () => {
 			...baseContext,
 			repoOverrides: {
 				...noOverrides,
+				repoDisabledSkills: new Set<string>(),
 				disabledSkills: new Set([
 					"code-reviewer",
 					"silent-failure-hunter",
@@ -12758,6 +13028,30 @@ describe("per-repo overrides", () => {
 		]);
 	});
 
+	it("does not disclose deployment-disabled skills as a repository override", async () => {
+		runAgents();
+		const review = await buildReview({
+			octokit: buildOctokit(),
+			...baseContext,
+			repoOverrides: {
+				...noOverrides,
+				disabledSkills: new Set(["security-sast"]),
+				repoDisabledSkills: new Set(),
+			},
+		});
+		expect(review?.body).not.toContain("Repository override active");
+	});
+
+	it("does not disclose a deployment-only severity floor as a repository override", async () => {
+		runAgents();
+		const review = await buildReview({
+			octokit: buildOctokit(),
+			...baseContext,
+			repoOverrides: { ...noOverrides, minSeverity: "P2" },
+		});
+		expect(review?.body).not.toContain("Repository override active");
+	});
+
 	it("discloses a coverage-reducing override in one fixed line", async () => {
 		runAgents();
 		const review = await buildReview({
@@ -12766,7 +13060,9 @@ describe("per-repo overrides", () => {
 			repoOverrides: {
 				...noOverrides,
 				disabledSkills: new Set(["security-sast"]),
+				repoDisabledSkills: new Set(["security-sast"]),
 				minSeverity: "P2",
+				repoMinSeverity: "P2",
 			},
 		});
 		const lines = (review?.body ?? "")
@@ -12805,6 +13101,7 @@ describe("per-repo overrides", () => {
 			headSha,
 			repoOverrides: {
 				...noOverrides,
+				repoDisabledSkills: new Set<string>(),
 				disabledSkills: new Set(["security-sast"]),
 			},
 		});
@@ -12853,6 +13150,28 @@ describe("per-repo overrides", () => {
 			});
 			expect(review?.body).toContain("Kept P1");
 			expect(review?.event).toBe("COMMENT");
+		});
+
+		it("a P2 floor keeps a fresh P1 and P0, drops a P3, and requests changes", async () => {
+			agentFor(() =>
+				buildModelReview({
+					event: "REQUEST_CHANGES",
+					general_findings: [
+						{ ...finding("Fresh P1", "P2"), severity: "P1" as never },
+						{ ...finding("Fresh P0", "P2"), severity: "P0" as never },
+						finding("Dropped P3", "P3"),
+					],
+				}),
+			);
+			const review = await buildReview({
+				octokit: buildOctokit(),
+				...baseContext,
+				repoOverrides: { ...noOverrides, minSeverity: "P2" },
+			});
+			expect(review?.body).toContain("Fresh P1");
+			expect(review?.body).toContain("Fresh P0");
+			expect(review?.body).not.toContain("Dropped P3");
+			expect(review?.event).toBe("REQUEST_CHANGES");
 		});
 
 		it("a round where the floor removed everything is a clean round and approves", async () => {

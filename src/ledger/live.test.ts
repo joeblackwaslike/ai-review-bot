@@ -139,6 +139,16 @@ describe("loadLedger timeout", () => {
 	});
 });
 
+describe("reconcileSurvivingPrior with a bare-fixed entry", () => {
+	const bare = entry({ status: "fixed", bare: true });
+
+	it("drops a P2 prior and keeps a P1 prior", () => {
+		const p2 = prior({ severity: "P2" });
+		const p1 = prior({ id: "f2", severity: "P1" });
+		expect(reconcileSurvivingPrior([p2, p1], [bare])).toEqual([p1]);
+	});
+});
+
 describe("reconcileSurvivingPrior", () => {
 	it("drops a prior finding the ledger shows settled", () => {
 		expect(reconcileSurvivingPrior([prior({})], [entry({})])).toEqual([]);

@@ -27,9 +27,27 @@ const DEFAULT_METADATA = {
 };
 
 const mockBuildReview = vi.hoisted(() => vi.fn());
+const deploymentDisabledSkills = vi.hoisted(() => ({ value: [] as string[] }));
 const mockFetchRepoConfig = vi.hoisted(() =>
 	vi.fn(async (): Promise<{ config?: unknown; note?: string }> => ({})),
 );
+vi.mock("./config/load.js", async (importOriginal) => {
+	const real = await importOriginal<typeof import("./config/load.js")>();
+	return {
+		...real,
+		getConfigTree: () => {
+			const tree = real.getConfigTree();
+			return {
+				...tree,
+				review: {
+					...tree.review,
+					minSeverity: "P3" as const,
+					disabledSkills: deploymentDisabledSkills.value,
+				},
+			};
+		},
+	};
+});
 vi.mock("./repo-config/fetch.js", () => ({
 	fetchRepoConfig: mockFetchRepoConfig,
 }));
@@ -213,6 +231,23 @@ describe("maybeSubmitReview", () => {
 			expect(args.repoNote).toBe("a note");
 			expect(args.repoOverrides.minSeverity).toBe("P2");
 			expect([...args.repoOverrides.disabledSkills]).toEqual(["security-sast"]);
+		});
+
+		it("passes deployment review.disabledSkills into buildReview as disabled, not as repo-sourced", async () => {
+			deploymentDisabledSkills.value = ["comment-analyzer"];
+			try {
+				const { app } = buildMockApp();
+
+				await maybeSubmitReview({ app, ...baseArgs });
+
+				const args = mockBuildReview.mock.calls[0]?.[0];
+				expect([...args.repoOverrides.disabledSkills]).toContain(
+					"comment-analyzer",
+				);
+				expect([...args.repoOverrides.repoDisabledSkills]).toEqual([]);
+			} finally {
+				deploymentDisabledSkills.value = [];
+			}
 		});
 
 		it("a repo-file fetch failure still posts the review", async () => {

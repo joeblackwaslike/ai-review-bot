@@ -1903,38 +1903,67 @@ function addRestated(
 }
 
 /** The ledger open-restatement suppression may match: every settled entry,
- * and the open or acknowledged entries behind a carried finding (so not one
+ * the open entries whose anchor still reads the same in the current patch
+ * (held even when no carried finding stands behind them, but never one in a
+ * resolved thread or in `resolvedNow`, the ids triage resolved this round), and the open or
+ * acknowledged entries behind a carried finding (so not one
  * triage resolved this round, one the bot resolved earlier, or one whose file
  * left the PR). An acknowledged advisory entry is never carried, so it is
  * matched whenever its file is in the PR, and its advisory repeat is dropped
  * without holding the verdict. A restatement of any other entry posts fresh.
  * `prPaths` is null when the PR file list is cut short and a missing path
  * proves nothing. */
-function holdableLedger(
+export function holdableLedger(
 	ledger: LedgerEntry[],
 	carried: PersistedFinding[],
 	prPaths: ReadonlySet<string> | null,
+	files: PullFile[],
+	resolvedNow: ReadonlySet<string> = new Set(),
 ): LedgerEntry[] {
 	const carriedIds = new Set(carried.map((f) => f.id));
+	const patches = new Map(files.map((f) => [f.filename, f.patch]));
+	const anchorUnchanged = (e: LedgerEntry): boolean => {
+		const patch = e.path === null ? undefined : patches.get(e.path);
+		if (!e.fp || !patch || e.path === null || e.line === null) return false;
+		return (
+			anchorFingerprint({
+				category: e.fp.split("|")[0],
+				path: e.path,
+				line: e.line,
+				patch,
+			}) === e.fp
+		);
+	};
 	return ledger.filter((e) => {
 		if (isSettled(e)) return true;
 		const f = ledgerEntryFinding(e);
 		const inPr = !prPaths || f.path === null || prPaths.has(f.path);
-		return inPr && (carriedIds.has(f.id) || (isAcknowledged(e) && e.advisory));
+		return (
+			inPr &&
+			(carriedIds.has(f.id) ||
+				(isAcknowledged(e) && e.advisory) ||
+				(e.status === "open" &&
+					!e.threadResolved &&
+					!resolvedNow.has(f.id) &&
+					anchorUnchanged(e)))
+		);
 	});
 }
 
 /** The carried list with each held finding's severity raised to its most
- * severe restatement. */
-function withHeld(
+ * severe restatement, and a held finding the list lacks appended so it stays
+ * in the body, the carry marker and the next baseline. */
+export function withHeld(
 	prior: PersistedFinding[],
 	held: PersistedFinding[],
 ): PersistedFinding[] {
 	const severityOf = new Map(held.map((f) => [f.id, f.severity]));
-	return prior.map((f) => {
+	const priorIds = new Set(prior.map((f) => f.id));
+	const raised = prior.map((f) => {
 		const s = severityOf.get(f.id);
 		return s ? { ...f, severity: moreSevere(f.severity, s) } : f;
 	});
+	return [...raised, ...held.filter((f) => !priorIds.has(f.id))];
 }
 
 /** The open ledger entry ids behind the carried findings, for the
@@ -2632,7 +2661,7 @@ async function buildReviewInner(
 		...otherItems.slice(warmUp.length),
 	];
 	if (allSkills.length === 0 && repoOverrides?.disabledSkills.size) {
-		console.log("every skill is disabled by the repository; posting nothing", {
+		console.log("every skill is disabled by configuration; posting nothing", {
 			owner: context.owner,
 			repo: context.repo,
 			pullNumber: context.pullNumber,
@@ -3066,6 +3095,8 @@ async function buildReviewInner(
 		ledger,
 		survivingPrior,
 		fileListComplete ? new Set(files.map((f) => f.filename)) : null,
+		files,
+		resolvedNowIds,
 	);
 	const restated = new Map<string, PersistedFinding>();
 	const severityFloor =
@@ -3607,8 +3638,8 @@ async function buildReviewInner(
 			context.repoNote,
 			repoIgnoredNotice(repoOverrides?.ignoredKeys ?? []),
 			repoCoverageNotice({
-				disabledSkills: repoOverrides?.disabledSkills ?? new Set(),
-				minSeverity: severityFloor,
+				repoDisabledSkills: repoOverrides?.repoDisabledSkills ?? new Set(),
+				repoMinSeverity: repoOverrides?.repoMinSeverity,
 			}),
 		]
 			.filter(Boolean)

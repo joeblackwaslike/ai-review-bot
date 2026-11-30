@@ -10,6 +10,8 @@ export interface ReplyDisposition {
 	status: "deferred" | "rejected" | "fixed" | "acknowledged";
 	reason: string;
 	evidence: string[];
+	/** Set when only a bare "fixed" reply, with no commit reference, settled it. */
+	bare?: boolean;
 }
 
 const FIX_VERBS =
@@ -25,6 +27,9 @@ export const REJECTED =
 export const FIX_REF =
 	/\bfixed in\b|\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b/i;
 
+/** A short reply that says only fixed, done, addressed or resolved. */
+export const BARE_FIXED =
+	/^[^\w>]*(?:(?:all\s+)?(?:fixed|done|addressed|resolved))(?:[\s,.!-]+(?:now|thanks|thank you))?[^\w?]*$/i;
 const AGREES =
 	/(?:^|[.!?\n]\s*)(?:good catch|you'?re (?:absolutely |totally )?right|agreed|makes sense|fair point|thanks for catching)\b/gi;
 const PROMISES_FIX = new RegExp(
@@ -68,7 +73,11 @@ export function classifyReplies(
 ): ReplyDisposition | null {
 	const deciders = replies.filter(isDecider);
 	for (const [status, re] of PATTERNS) {
-		const hits = deciders.filter((r) => re.test(r.body));
+		if (status === "acknowledged") {
+			const bare = classifyBare(deciders);
+			if (bare) return bare;
+		}
+		const hits = deciders.filter((r) => re.test(straightQuotes(r.body)));
 		if (hits.length) {
 			return {
 				status,
@@ -78,4 +87,48 @@ export function classifyReplies(
 		}
 	}
 	return null;
+}
+
+const straightQuotes = (text: string): string => text.replaceAll("\u2019", "'");
+
+const CHATTER_WORDS = new Set([
+	"thanks",
+	"thank",
+	"you",
+	"thx",
+	"ty",
+	"lgtm",
+	"ok",
+	"okay",
+	"sounds",
+	"good",
+	"nice",
+	"great",
+	"+1",
+]);
+const WORD_CHAR = /[\p{L}\p{N}]/u;
+const TOKEN_BREAK = /[^\p{L}\p{N}+]+/u;
+
+const isChatter = (body: string): boolean => {
+	const text = body.toLowerCase();
+	if (!WORD_CHAR.test(text)) return true;
+	return text
+		.split(TOKEN_BREAK)
+		.every((token) => token === "" || CHATTER_WORDS.has(token));
+};
+
+const isNewer = (a: DecisionReply, b: DecisionReply): boolean =>
+	!a.createdAt || !b.createdAt || a.createdAt >= b.createdAt;
+
+function classifyBare(deciders: DecisionReply[]): ReplyDisposition | null {
+	let newest: DecisionReply | undefined;
+	for (const r of deciders)
+		if (!isChatter(r.body) && (!newest || isNewer(r, newest))) newest = r;
+	if (!newest || !BARE_FIXED.test(newest.body)) return null;
+	return {
+		status: "fixed",
+		reason: newest.body,
+		evidence: [`${newest.createdAt || "unknown"}|${newest.body}`],
+		bare: true,
+	};
 }

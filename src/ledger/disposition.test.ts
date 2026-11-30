@@ -143,3 +143,209 @@ describe("classifyReplies", () => {
 		});
 	});
 });
+
+describe("bare fixed replies", () => {
+	it.each([
+		"fixed",
+		"Done.",
+		"Addressed!",
+		"resolved",
+	])("marks %s fixed and bare", (body) => {
+		const d = classifyReplies([reply(body)], anyone);
+		expect(d?.status).toBe("fixed");
+		expect(d?.bare).toBe(true);
+	});
+
+	it("does not flag a commit-ref fix as bare", () => {
+		const d = classifyReplies([reply("addressed in abc123d")], anyone);
+		expect(d?.status).toBe("fixed");
+		expect(d?.bare).toBeUndefined();
+	});
+
+	it.each([
+		"not fixed",
+		"fixed? no",
+		"fixed?",
+		"Fixed??",
+		"> fixed",
+		"this is not fixed yet",
+	])("does not match %s", (body) => {
+		expect(classifyReplies([reply(body)], anyone)).toBeNull();
+	});
+
+	it.each([
+		"actually, this is not fixed",
+		"still broken",
+		"still an issue",
+	])("lets a later %s reopen the entry", (later) => {
+		const d = classifyReplies(
+			[reply("fixed", "dev", "2026-01-01"), reply(later, "dev", "2026-01-02")],
+			anyone,
+		);
+		expect(d).toBeNull();
+	});
+
+	it("lets a later bare fixed win over an earlier reopen", () => {
+		const d = classifyReplies(
+			[
+				reply("still broken", "dev", "2026-01-01"),
+				reply("done", "dev", "2026-01-02"),
+			],
+			anyone,
+		);
+		expect(d?.status).toBe("fixed");
+	});
+
+	it("keeps a commit-ref fix even when a later reply says not fixed", () => {
+		const d = classifyReplies(
+			[
+				reply("fixed in a1b2c3d4", "dev", "2026-01-01"),
+				reply("not fixed", "dev", "2026-01-02"),
+			],
+			anyone,
+		);
+		expect(d?.status).toBe("fixed");
+	});
+
+	it.each([
+		"nope, still reproduces",
+		"doesn't fix it",
+		"doesn\u2019t fix it",
+		"didn\u2019t work",
+		"still happens",
+		"regression",
+	])("lets a later %s cancel an earlier bare fixed", (later) => {
+		const d = classifyReplies(
+			[reply("fixed", "dev", "2026-01-01"), reply(later, "dev", "2026-01-02")],
+			anyone,
+		);
+		expect(d).toBeNull();
+	});
+
+	it("lets a later done win over an earlier will fix", () => {
+		const d = classifyReplies(
+			[
+				reply("will fix", "dev", "2026-01-01"),
+				reply("done", "dev", "2026-01-02"),
+			],
+			anyone,
+		);
+		expect(d?.bare).toBe(true);
+	});
+
+	it("breaks an equal-timestamp tie by input order", () => {
+		const t = "2026-01-01";
+		expect(
+			classifyReplies(
+				[reply("fixed", "dev", t), reply("still broken", "dev", t)],
+				anyone,
+			),
+		).toBeNull();
+		expect(
+			classifyReplies(
+				[reply("still broken", "dev", t), reply("fixed", "dev", t)],
+				anyone,
+			)?.bare,
+		).toBe(true);
+	});
+
+	it("falls back to input order when createdAt is missing", () => {
+		expect(
+			classifyReplies(
+				[reply("fixed", "dev", ""), reply("still broken", "dev", "")],
+				anyone,
+			),
+		).toBeNull();
+		expect(
+			classifyReplies(
+				[reply("still broken", "dev", ""), reply("fixed", "dev", "")],
+				anyone,
+			)?.bare,
+		).toBe(true);
+	});
+
+	it.each([
+		"Done, thanks!",
+		"Fixed, thanks",
+		"Done. Thank you",
+	])("marks %s fixed and bare", (body) => {
+		expect(classifyReplies([reply(body)], anyone)?.bare).toBe(true);
+	});
+
+	it("keeps an earlier won't fix ahead of a later bare done", () => {
+		const d = classifyReplies(
+			[
+				reply("won't fix", "dev", "2026-01-01"),
+				reply("done", "dev", "2026-01-02"),
+			],
+			anyone,
+		);
+		expect(d?.status).toBe("rejected");
+	});
+
+	it("reads a curly apostrophe in won\u2019t fix as rejected", () => {
+		expect(classifyReplies([reply("won\u2019t fix")], anyone)?.status).toBe(
+			"rejected",
+		);
+	});
+
+	it.each([
+		"thanks!",
+		"lgtm",
+		"ok",
+		"\u{1F44D}",
+		"\u2705",
+		"+1",
+		"Sounds good.",
+		"ok thanks",
+		"thanks, lgtm",
+		"thx ty",
+		"thanks \u{1F44D} lgtm",
+		"thank you thanks",
+	])("ignores a trailing %s when finding the newest reply", (chatter) => {
+		const d = classifyReplies(
+			[
+				reply("Fixed.", "dev", "2026-01-01"),
+				reply(chatter, "dev", "2026-01-02"),
+			],
+			anyone,
+		);
+		expect(d?.bare).toBe(true);
+	});
+
+	it("lets a real reply after Fixed. still cancel it", () => {
+		const d = classifyReplies(
+			[
+				reply("Fixed.", "dev", "2026-01-01"),
+				reply("still happens", "dev", "2026-01-02"),
+			],
+			anyone,
+		);
+		expect(d).toBeNull();
+	});
+
+	it.each([
+		"Не исправлено",
+		"まだ直っていない",
+	])("does not treat %s as chatter", (later) => {
+		const d = classifyReplies(
+			[reply("Fixed.", "dev", "2026-01-01"), reply(later, "dev", "2026-01-02")],
+			anyone,
+		);
+		expect(d).toBeNull();
+	});
+
+	it.each([
+		["a long emoji run before words", `${"\u2705".repeat(10000)} still broken`],
+		["a long punctuation run before a letter", `${"!".repeat(30000)}x`],
+		["a long punctuation run after fixed", `fixed${"!".repeat(30000)}x`],
+		["a long space run after fixed", `fixed${" ".repeat(30000)}x`],
+	])("classifies %s quickly", (_name, later) => {
+		const started = performance.now();
+		classifyReplies(
+			[reply("Fixed.", "dev", "2026-01-01"), reply(later, "dev", "2026-01-02")],
+			anyone,
+		);
+		expect(performance.now() - started).toBeLessThan(200);
+	});
+});

@@ -36,6 +36,17 @@ describe("ConfigSchema", () => {
 		expect(ConfigSchema.safeParse(cfg).success).toBe(false);
 	});
 
+	it("defaults review.disabledSkills to empty and accepts a list", () => {
+		expect(ConfigSchema.parse(minimal()).review.disabledSkills).toEqual([]);
+		const cfg = {
+			...minimal(),
+			review: { disabledSkills: ["comment-analyzer"] },
+		};
+		expect(ConfigSchema.parse(cfg).review.disabledSkills).toEqual([
+			"comment-analyzer",
+		]);
+	});
+
 	it("accepts a tier model that has no models entry", () => {
 		const cfg = minimal();
 		cfg.reviewers.claude.tiers.deep = {

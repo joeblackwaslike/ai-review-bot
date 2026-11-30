@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { SKILL_NAMES } from "../skill-names.js";
 import {
 	getConfigTree,
 	getLoadedConfig,
@@ -90,5 +91,20 @@ describe("getConfigTree", () => {
 			(tree as { version: number }).version = 2;
 		}).toThrow(TypeError);
 		expect(getLoadedConfig().config).toBe(tree);
+	});
+});
+
+describe("the repository's own .ai-review.yaml", () => {
+	it("disables only known skills and floors findings at P2", () => {
+		const { config } = loadConfig({ env: {} });
+		expect(config.review.minSeverity).toBe("P2");
+		expect([...config.review.disabledSkills].sort()).toEqual([
+			"architect-review",
+			"comment-analyzer",
+			"type-design-analyzer",
+		]);
+		expect(config.review.disabledSkills).not.toContain("security-auditor");
+		for (const name of config.review.disabledSkills)
+			expect(SKILL_NAMES.has(name)).toBe(true);
 	});
 });

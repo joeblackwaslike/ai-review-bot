@@ -1,6 +1,6 @@
 import type { ClaimLike } from "../claim-dedupe.js";
-import { recoverLocation } from "../review-state.js";
-import { findOpenMatch, findSettledMatch } from "./match.js";
+import { moreSevere, recoverLocation } from "../review-state.js";
+import { findOpenMatch, findSettledMatch, reVerifies } from "./match.js";
 import { isSettled, type Ledger, type LedgerEntry } from "./types.js";
 
 export interface Suppressed<T> {
@@ -21,7 +21,7 @@ export function suppressSettled<T extends ClaimLike>(
 	for (const finding of findings) {
 		const named = declared?.(finding);
 		const entry = named
-			? isSettled(named)
+			? isSettled(named) && !reVerifies(named, finding)
 				? named
 				: null
 			: findSettledMatch(finding, ledger);
@@ -52,7 +52,17 @@ export function suppressOpenRestatements<T extends ClaimLike>(
 			entry !== null &&
 			blocksVerdict(finding) &&
 			!holdsVerdict({ finding, entry });
-		if (entry && !wouldLoseBlock) suppressed.push({ finding, entry });
+		const escalates =
+			entry !== null &&
+			!finding.advisory &&
+			isBlockingSeverity(finding.severity) &&
+			[entry, ...open.filter((e) => findOpenMatch(finding, [e]))].every(
+				(e) =>
+					e.severity !== finding.severity &&
+					moreSevere(e.severity, finding.severity ?? "") === finding.severity,
+			);
+		if (entry && !wouldLoseBlock && !escalates)
+			suppressed.push({ finding, entry });
 		else kept.push(finding);
 	}
 	return { kept, suppressed };

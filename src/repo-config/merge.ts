@@ -10,8 +10,10 @@ export interface RepoOverrides {
 	reviewerDisabled: boolean;
 	runOn?: Tier[];
 	disabledSkills: ReadonlySet<string>;
+	repoDisabledSkills: ReadonlySet<string>;
 	extraSensitivePatterns: string[];
 	minSeverity: MinSeverity;
+	repoMinSeverity?: MinSeverity;
 	ignoredKeys: string[];
 	customPrompt?: string;
 	command?: string;
@@ -47,9 +49,13 @@ export function mergeRepoConfig(args: {
 		if (runOn.length === 0) reviewerDisabled = true;
 	}
 
-	const disabledSkills = new Set(
+	const repoDisabledSkills = new Set(
 		Object.keys(repoReviewer?.skills ?? {}).filter((n) => SKILL_NAMES.has(n)),
 	);
+	const disabledSkills = new Set([
+		...repoDisabledSkills,
+		...deployment.review.disabledSkills.filter((n) => SKILL_NAMES.has(n)),
+	]);
 
 	const known = new Set(
 		deployment.routing.sensitivePathPatterns.map((p) => p.toLowerCase()),
@@ -65,12 +71,13 @@ export function mergeRepoConfig(args: {
 	if (disabledSkills.size >= SKILL_NAMES.size) reviewerDisabled = true;
 
 	const repoFloor = repo?.review?.minSeverity;
-	const minSeverity =
+	const repoMinSeverity =
 		repoFloor &&
 		SEVERITY_ORDER.indexOf(repoFloor) >
 			SEVERITY_ORDER.indexOf(deployment.review.minSeverity)
 			? repoFloor
-			: deployment.review.minSeverity;
+			: undefined;
+	const minSeverity = repoMinSeverity ?? deployment.review.minSeverity;
 
 	const ignoredKeys: string[] = [];
 	if (
@@ -88,8 +95,10 @@ export function mergeRepoConfig(args: {
 		reviewerDisabled,
 		runOn,
 		disabledSkills,
+		repoDisabledSkills,
 		extraSensitivePatterns,
 		minSeverity,
+		repoMinSeverity,
 		ignoredKeys,
 		customPrompt:
 			repoMayOverride(sources["review.customPrompt"]) &&
@@ -102,20 +111,19 @@ export function mergeRepoConfig(args: {
 	};
 }
 
-/** One fixed-text line for the review body when skills are disabled or the
- * effective severity floor is above P3. Built only from bare skill names in
+/** One fixed-text line for the review body when the repo disables skills or the
+ * repo raises the severity floor above the deployment's. Built only from bare skill names in
  * SKILL_NAMES and the floor value. */
 export function repoCoverageNotice(
-	overrides: Pick<RepoOverrides, "disabledSkills" | "minSeverity"> | undefined,
+	overrides: Pick<RepoOverrides, "repoDisabledSkills" | "repoMinSeverity">,
 ): string | null {
-	if (!overrides) return null;
 	const parts: string[] = [];
-	if (overrides.disabledSkills.size > 0) {
-		const names = [...overrides.disabledSkills].sort().join(", ");
+	if (overrides.repoDisabledSkills.size) {
+		const names = [...overrides.repoDisabledSkills].sort().join(", ");
 		parts.push(`skills ${names} disabled`);
 	}
-	if (overrides.minSeverity !== "P3") {
-		parts.push(`findings below ${overrides.minSeverity} are hidden`);
+	if (overrides.repoMinSeverity) {
+		parts.push(`findings below ${overrides.repoMinSeverity} are hidden`);
 	}
 	return parts.length === 0
 		? null
