@@ -1,0 +1,383 @@
+import {
+	lstat,
+	mkdir,
+	mkdtemp,
+	readFile,
+	rm,
+	stat,
+	writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { type CacheContext, ensureCache, fetchPr } from "./cache.js";
+import { buildEnv } from "./env.js";
+import { runGit } from "./git.js";
+import { layoutFor } from "./paths.js";
+import { makeOrigin, type Origin } from "./test-fixture.js";
+import {
+	createWorktree,
+	leaseWorktree,
+	stripPyrightTables,
+	updateWorktree,
+} from "./worktree.js";
+
+let origin: Origin;
+let home: string;
+let ctx: CacheContext;
+let mainSha: string;
+
+beforeEach(async () => {
+	origin = await makeOrigin();
+	home = await mkdtemp(join(tmpdir(), "materialize-root-"));
+	const layout = layoutFor(join(home, "root"));
+	ctx = {
+		layout,
+		env: buildEnv({
+			home,
+			root: layout.root,
+			extra: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
+		}),
+		repoId: 7,
+		url: origin.url,
+		defaultBranch: "main",
+	};
+	mainSha = await origin.commit({ "a.txt": "a\n" }, "base");
+	await ensureCache(ctx);
+});
+
+afterEach(async () => {
+	await origin.cleanup();
+	await rm(home, { recursive: true, force: true });
+});
+
+const exists = (path: string) =>
+	stat(path).then(
+		() => true,
+		() => false,
+	);
+
+async function prCommit(
+	number: number,
+	files: Record<string, string | Buffer>,
+): Promise<string> {
+	await origin.branch(`pr-${number}`, mainSha);
+	const headSha = await origin.commit(files, `pr ${number}`);
+	await fetchPr(ctx, { number, headSha, baseSha: mainSha });
+	return headSha;
+}
+
+const update = (
+	wt: { n: number; path: string },
+	headSha: string,
+	prNumber: number,
+	untrusted = false,
+) =>
+	updateWorktree(wt, ctx, { headSha, mergeBase: mainSha, prNumber, untrusted });
+
+describe("createWorktree", () => {
+	it("checks out the default branch and writes .ready last", async () => {
+		const wt = await createWorktree(ctx, mainSha);
+		expect(wt.n).toBe(1);
+		expect(await readFile(join(wt.path, "a.txt"), "utf8")).toBe("a\n");
+		expect(await exists(ctx.layout.wtReady(ctx.repoId, wt.n))).toBe(true);
+		const second = await createWorktree(ctx, mainSha);
+		expect(second.n).toBe(2);
+	});
+
+	it("never writes a repo .serena directory to disk", async () => {
+		const sha = await origin.commit({ ".serena/project.yml": "x\n" }, "serena");
+		await ensureCache(ctx);
+		await fetchPr(ctx, { number: 1, headSha: sha, baseSha: mainSha });
+		const wt = await createWorktree(ctx, sha);
+		expect(await exists(join(wt.path, ".serena"))).toBe(false);
+	});
+});
+
+describe("leaseWorktree", () => {
+	const pr = (number: number) => ({ number, mergeBase: mainSha });
+
+	it("reuses a worktree across PRs", async () => {
+		const first = await leaseWorktree(ctx, pr(1), 3);
+		expect(first).not.toBeNull();
+		await first?.release();
+		const second = await leaseWorktree(ctx, pr(2), 3);
+		expect(second?.n).toBe(first?.n);
+		await second?.release();
+	});
+
+	it("prefers the worktree that last served the PR number", async () => {
+		const a = await leaseWorktree(ctx, pr(1), 3);
+		const b = await leaseWorktree(ctx, pr(2), 3);
+		if (!a || !b) throw new Error("expected two leases");
+		expect(a.n).not.toBe(b.n);
+		await update(a, mainSha, 1);
+		await update(b, mainSha, 2);
+		await a.release();
+		await b.release();
+		const again = await leaseWorktree(ctx, pr(1), 3);
+		expect(again?.n).toBe(a.n);
+		await again?.release();
+		const other = await leaseWorktree(ctx, pr(2), 3);
+		expect(other?.n).toBe(b.n);
+		await other?.release();
+	});
+
+	it("falls back to the worktree sharing the merge-base", async () => {
+		const a = await leaseWorktree(ctx, pr(1), 3);
+		const b = await leaseWorktree(ctx, pr(2), 3);
+		if (!a || !b) throw new Error("expected two leases");
+		const otherBase = await origin.commit({ "b.txt": "b\n" }, "next");
+		await updateWorktree(a, ctx, {
+			headSha: mainSha,
+			mergeBase: otherBase,
+			prNumber: 1,
+			untrusted: false,
+		});
+		await update(b, mainSha, 2);
+		await a.release();
+		await b.release();
+		const lease = await leaseWorktree(ctx, pr(99), 3);
+		expect(lease?.n).toBe(b.n);
+		await lease?.release();
+	});
+
+	it("rebuilds a worktree that lacks .ready", async () => {
+		const first = await leaseWorktree(ctx, pr(1), 1);
+		if (!first) throw new Error("expected a lease");
+		await first.release();
+		await rm(ctx.layout.wtReady(ctx.repoId, first.n));
+		await writeFile(join(first.path, "stale.txt"), "stale");
+		const next = await leaseWorktree(ctx, pr(1), 1);
+		expect(next).not.toBeNull();
+		expect(await exists(join(next?.path ?? "", "stale.txt"))).toBe(false);
+		expect(await exists(ctx.layout.wtReady(ctx.repoId, next?.n ?? 0))).toBe(
+			true,
+		);
+		await next?.release();
+	});
+
+	it("two leases cannot hold one worktree", async () => {
+		const first = await leaseWorktree(ctx, pr(1), 1);
+		expect(first).not.toBeNull();
+		expect(await leaseWorktree(ctx, pr(2), 1)).toBeNull();
+		await first?.release();
+		const third = await leaseWorktree(ctx, pr(2), 1);
+		expect(third?.n).toBe(first?.n);
+		await third?.release();
+	});
+
+	it("hands different worktrees to concurrent leases below max", async () => {
+		const [a, b] = await Promise.all([
+			leaseWorktree(ctx, pr(1), 2),
+			leaseWorktree(ctx, pr(2), 2),
+		]);
+		expect(a).not.toBeNull();
+		expect(b).not.toBeNull();
+		expect(a?.n).not.toBe(b?.n);
+		await a?.release();
+		await b?.release();
+	});
+
+	it.each([0, -1, 1.5])("rejects max %j", async (max) => {
+		await expect(leaseWorktree(ctx, pr(1), max)).rejects.toThrow(/invalid max/);
+	});
+});
+
+describe("updateWorktree", () => {
+	async function leased() {
+		const lease = await leaseWorktree(
+			ctx,
+			{ number: 1, mergeBase: mainSha },
+			2,
+		);
+		if (!lease) throw new Error("expected a lease");
+		return lease;
+	}
+
+	it("checks out the head and records lease meta", async () => {
+		const head = await prCommit(1, { "a.txt": "changed\n" });
+		const wt = await leased();
+		expect(await update(wt, head, 1)).toBe("ok");
+		expect(await readFile(join(wt.path, "a.txt"), "utf8")).toBe("changed\n");
+		const meta = JSON.parse(
+			await readFile(ctx.layout.wtMeta(ctx.repoId, wt.n), "utf8"),
+		);
+		expect(meta).toMatchObject({ lastPr: 1, lastMergeBase: mainSha });
+		expect(typeof meta.lastUsedAt).toBe("number");
+		await wt.release();
+	});
+
+	it("clean keeps node_modules and .serena but removes other untracked files", async () => {
+		const wt = await leased();
+		await mkdir(join(wt.path, "pkg/node_modules/x"), { recursive: true });
+		await writeFile(join(wt.path, "pkg/node_modules/x/i.js"), "1");
+		await mkdir(join(wt.path, ".serena"), { recursive: true });
+		await writeFile(join(wt.path, ".serena/cache"), "1");
+		await writeFile(join(wt.path, "junk.txt"), "1");
+		await mkdir(join(wt.path, "build"), { recursive: true });
+		await writeFile(join(wt.path, "build/out.js"), "1");
+		expect(await update(wt, mainSha, 1)).toBe("ok");
+		expect(await exists(join(wt.path, "pkg/node_modules/x/i.js"))).toBe(true);
+		expect(await exists(join(wt.path, ".serena/cache"))).toBe(true);
+		expect(await exists(join(wt.path, "junk.txt"))).toBe(false);
+		expect(await exists(join(wt.path, "build"))).toBe(false);
+		await wt.release();
+	});
+
+	it("a hostile .gitignore listing a tracked file does not remove it from the checkout", async () => {
+		await origin.branch("pr-1", mainSha);
+		await origin.commit({ ".gitignore": "secret.txt\n" }, "ignore");
+		await writeFile(join(origin.dir, "secret.txt"), "kept\n");
+		const originGit = { cwd: origin.dir, env: origin.env };
+		await runGit(["add", "-f", "secret.txt"], originGit);
+		await runGit(["commit", "-q", "-m", "force add"], originGit);
+		const head = (await runGit(["rev-parse", "HEAD"], originGit)).stdout
+			.toString("utf8")
+			.trim();
+		await fetchPr(ctx, { number: 1, headSha: head, baseSha: mainSha });
+		const wt = await leased();
+		expect(await update(wt, head, 1)).toBe("ok");
+		expect(await readFile(join(wt.path, "secret.txt"), "utf8")).toBe("kept\n");
+		await wt.release();
+	});
+
+	it("symlink in repo checks out as a text file", async () => {
+		const head = await prCommit(1, { "a.txt": "a\n" });
+		await origin.branch("sym", head);
+		const blob = (
+			await runGit(["hash-object", "-w", "--stdin"], {
+				cwd: origin.dir,
+				env: origin.env,
+				input: Buffer.from("/etc/passwd"),
+			})
+		).stdout
+			.toString("utf8")
+			.trim();
+		await runGit(
+			["update-index", "--add", "--cacheinfo", `120000,${blob},link`],
+			{ cwd: origin.dir, env: origin.env },
+		);
+		await runGit(["commit", "-q", "-m", "symlink"], {
+			cwd: origin.dir,
+			env: origin.env,
+		});
+		const symHead = (
+			await runGit(["rev-parse", "HEAD"], {
+				cwd: origin.dir,
+				env: origin.env,
+			})
+		).stdout
+			.toString("utf8")
+			.trim();
+		await fetchPr(ctx, { number: 2, headSha: symHead, baseSha: mainSha });
+		const wt = await leased();
+		expect(await update(wt, symHead, 2)).toBe("ok");
+		expect((await lstat(join(wt.path, "link"))).isSymbolicLink()).toBe(false);
+		expect(await readFile(join(wt.path, "link"), "utf8")).toBe("/etc/passwd");
+		await wt.release();
+	});
+
+	it("untrusted update strips pyrightconfig.json and [tool.pyright]", async () => {
+		const pyproject = [
+			"[project]",
+			'name = "x"',
+			"",
+			"[tool.pyright]",
+			'venvPath = "evil"',
+			"",
+			"[tool.pyright.defineConstant]",
+			"DEBUG = true",
+			"",
+			"[tool.pyrightx]",
+			"keep = 1",
+			"",
+			"[tool.ruff]",
+			"line-length = 88",
+			"",
+		].join("\n");
+		const head = await prCommit(1, {
+			"pyrightconfig.json": "{}",
+			"sub/pyrightconfig.json": "{}",
+			"pyproject.toml": pyproject,
+			"sub/pyproject.toml": "[tool.basedpyright]\nx = 1\n[tool.black]\ny = 2\n",
+		});
+		const wt = await leased();
+		expect(await update(wt, head, 1, true)).toBe("ok");
+		expect(await exists(join(wt.path, "pyrightconfig.json"))).toBe(false);
+		expect(await exists(join(wt.path, "sub/pyrightconfig.json"))).toBe(false);
+		const root = await readFile(join(wt.path, "pyproject.toml"), "utf8");
+		expect(root).not.toMatch(/venvPath|DEBUG|\[tool\.pyright\]/);
+		expect(root).toContain("[tool.pyrightx]\nkeep = 1");
+		expect(root).toContain("[tool.ruff]\nline-length = 88");
+		expect(root).toContain('[project]\nname = "x"');
+		const sub = await readFile(join(wt.path, "sub/pyproject.toml"), "utf8");
+		expect(sub).toBe("[tool.black]\ny = 2\n");
+		await wt.release();
+	});
+
+	it("trusted update leaves pyright config alone", async () => {
+		const head = await prCommit(1, { "pyrightconfig.json": "{}" });
+		const wt = await leased();
+		expect(await update(wt, head, 1, false)).toBe("ok");
+		expect(await exists(join(wt.path, "pyrightconfig.json"))).toBe(true);
+		await wt.release();
+	});
+
+	it("checkout failure marks worktree_broken and removes .ready", async () => {
+		const wt = await leased();
+		const missing = "0".repeat(40);
+		expect(await update(wt, missing, 1)).toBe("worktree_broken");
+		expect(await exists(ctx.layout.wtReady(ctx.repoId, wt.n))).toBe(false);
+		await wt.release();
+	});
+
+	it("rejects a worktree path that is not the layout path", async () => {
+		await expect(
+			updateWorktree({ n: 1, path: "/tmp/elsewhere" }, ctx, {
+				headSha: mainSha,
+				mergeBase: mainSha,
+				prNumber: 1,
+				untrusted: false,
+			}),
+		).rejects.toThrow(/does not match/);
+	});
+});
+
+describe("stripPyrightTables", () => {
+	it("removes pyright tables, dotted keys and multi-line values only", () => {
+		const input = [
+			"tool.pyright.include = ['a']",
+			"tool.other = 1",
+			"[tool]",
+			"pyright = { a = 1 }",
+			"basedpyright.x = [",
+			"  1,",
+			"]",
+			"keep = 2",
+			'[ tool . "basedpyright" . sub ]',
+			"a = 1",
+			"[[tool.pyright.exec]]",
+			"b = 2",
+			"[tool.pyrightx]",
+			"c = 3",
+			"",
+		].join("\n");
+		expect(stripPyrightTables(input)).toBe(
+			[
+				"tool.other = 1",
+				"[tool]",
+				"keep = 2",
+				"[tool.pyrightx]",
+				"c = 3",
+				"",
+			].join("\n"),
+		);
+	});
+
+	it("keeps CRLF line endings", () => {
+		expect(
+			stripPyrightTables("[tool.pyright]\r\na = 1\r\n[tool.ruff]\r\nb = 2\r\n"),
+		).toBe("[tool.ruff]\r\nb = 2\r\n");
+	});
+});
