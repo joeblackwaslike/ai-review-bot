@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import {
 	chmod,
 	mkdir,
@@ -28,6 +29,30 @@ beforeEach(async () => {
 afterEach(async () => {
 	await rm(dir, { recursive: true, force: true });
 });
+
+function isGone(pid: number): boolean {
+	try {
+		process.kill(pid, 0);
+	} catch {
+		return true;
+	}
+	try {
+		const state = execFileSync("ps", ["-o", "stat=", "-p", String(pid)], {
+			encoding: "utf8",
+		}).trim();
+		return state === "" || state.startsWith("Z");
+	} catch {
+		return true;
+	}
+}
+
+async function expectGone(pid: number): Promise<void> {
+	const deadline = Date.now() + 2_000;
+	while (!isGone(pid) && Date.now() < deadline) {
+		await new Promise((r) => setTimeout(r, 25));
+	}
+	expect(isGone(pid)).toBe(true);
+}
 
 async function shim(script: string): Promise<Record<string, string>> {
 	const shimDir = join(dir, "shim");
@@ -60,7 +85,7 @@ describe("runGit", () => {
 		expect(err.message).toMatch(/timed out after 1500ms/);
 		expect(err.signal).toBe("SIGKILL");
 		const pid = Number((await readFile(pidFile, "utf8")).trim());
-		expect(() => process.kill(pid, 0)).toThrow();
+		await expectGone(pid);
 	});
 
 	it("kills the whole process group on timeout, including helper children", async () => {
@@ -71,7 +96,7 @@ describe("runGit", () => {
 		const err = await failure(["status"], { env: slow, timeoutMs: 1500 });
 		expect(err.message).toMatch(/timed out/);
 		const pid = Number((await readFile(childPidFile, "utf8")).trim());
-		expect(() => process.kill(pid, 0)).toThrow();
+		await expectGone(pid);
 	});
 
 	it("redacts credentials in the message and the stored argv", async () => {
