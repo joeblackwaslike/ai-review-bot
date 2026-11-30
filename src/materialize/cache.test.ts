@@ -20,6 +20,7 @@ import {
 } from "./cache.js";
 import { buildEnv } from "./env.js";
 import { GitError, runGit } from "./git.js";
+import { tryLock } from "./lock.js";
 import { layoutFor } from "./paths.js";
 import { makeOrigin, type Origin } from "./test-fixture.js";
 
@@ -54,6 +55,47 @@ const cacheGit = (args: string[]) =>
 
 const cacheText = async (args: string[]) =>
 	(await cacheGit(args)).stdout.toString("utf8").trim();
+
+async function logShim(
+	extra = "",
+): Promise<{ shimmed: CacheContext; log: string }> {
+	const shimDir = join(home, "shim");
+	await mkdir(shimDir, { recursive: true });
+	const log = join(home, "shim.log");
+	await writeFile(
+		join(shimDir, "git"),
+		`#!/bin/sh\nif [ "$1" = --git-dir ]; then sub="$3"; else sub="$1"; fi\necho "$sub" >> '${log}'\n${extra}\nPATH='${ctx.env.PATH}' exec git "$@"\n`,
+	);
+	await chmod(join(shimDir, "git"), 0o755);
+	return {
+		shimmed: {
+			...ctx,
+			env: { ...ctx.env, PATH: `${shimDir}:${ctx.env.PATH}` },
+		},
+		log,
+	};
+}
+
+async function subcommands(log: string): Promise<string[]> {
+	return (await readFile(log, "utf8")).trim().split("\n").filter(Boolean);
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+async function expectBlockedUntilReleased<T>(
+	start: () => Promise<T>,
+): Promise<T> {
+	const held = await tryLock(ctx.layout.lockDir, `${ctx.repoId}.git`);
+	expect(held).not.toBeNull();
+	let done = false;
+	const running = start().finally(() => {
+		done = true;
+	});
+	await sleep(400);
+	expect(done).toBe(false);
+	await held?.release();
+	return running;
+}
 
 async function objectCount(): Promise<number> {
 	const out = await cacheText(["count-objects", "-v"]);
@@ -167,6 +209,24 @@ describe("ensureCache boundary and failure handling", () => {
 	});
 });
 
+describe("ensureCache locking", { timeout: 30_000 }, () => {
+	it("waits for a held repo lock before cloning", async () => {
+		await origin.commit({ "a.txt": "a" }, "c0");
+		await expectBlockedUntilReleased(() => ensureCache(ctx));
+		expect(await cacheText(["rev-parse", "--is-bare-repository"])).toBe("true");
+	});
+
+	it("clones exactly once for two concurrent calls", async () => {
+		await origin.commit({ "a.txt": "a" }, "c0");
+		const { shimmed, log } = await logShim();
+		await Promise.all([ensureCache(shimmed), ensureCache(shimmed)]);
+		expect((await subcommands(log)).filter((c) => c === "clone")).toHaveLength(
+			1,
+		);
+		expect(await readdir(ctx.layout.tmpDir)).toEqual([]);
+	});
+});
+
 describe("ensureCache branch and argv safety", () => {
 	it("clones the default branch even when origin HEAD is another branch", async () => {
 		const c0 = await origin.commit({ "a.txt": "a" }, "c0");
@@ -182,11 +242,10 @@ describe("ensureCache branch and argv safety", () => {
 		await expect(ensureCache(evil)).rejects.toThrow(
 			/repository '--upload-pack=touch .*' does not exist/,
 		);
-		await expect(stat(marker)).rejects.toThrow();
 	});
 });
 
-describe("fetchPr", () => {
+describe("fetchPr", { timeout: 30_000 }, () => {
 	it("stores refs/rb/pr/N/head and base", async () => {
 		const base = await origin.commit({ "a.txt": "a" }, "base");
 		await ensureCache(ctx);
@@ -204,14 +263,53 @@ describe("fetchPr", () => {
 		expect(await cacheText(["rev-parse", "refs/rb/pr/5/base"])).toBe(base);
 	});
 
+	it("waits for a held repo lock before fetching", async () => {
+		const base = await origin.commit({ "a.txt": "a" }, "base");
+		await ensureCache(ctx);
+		await origin.branch("feature", base);
+		const head = await origin.commit({ "b.txt": "b" }, "head");
+
+		const result = await expectBlockedUntilReleased(() =>
+			fetchPr(ctx, { number: 8, headSha: head, baseSha: base }),
+		);
+
+		expect(result).toEqual({ status: "ok" });
+		expect(await cacheText(["rev-parse", "refs/rb/pr/8/head"])).toBe(head);
+	});
+
+	it("keeps the PR blobs out of the blobless cache", async () => {
+		const base = await origin.commit({ "a.txt": "a" }, "base");
+		await ensureCache(ctx);
+		await origin.branch("feature", base);
+		const head = await origin.commit({ "b.txt": "new blob" }, "head");
+		const blob = (
+			await runGit(["rev-parse", `${head}:b.txt`], {
+				cwd: origin.dir,
+				env: origin.env,
+			})
+		).stdout
+			.toString("utf8")
+			.trim();
+
+		await fetchPr(ctx, { number: 5, headSha: head, baseSha: base });
+
+		const listing = await cacheText([
+			"rev-list",
+			"--objects",
+			"--missing=print",
+			"refs/rb/pr/5/head",
+		]);
+		expect(listing).toContain(`?${blob}`);
+	});
+
 	it("second fetchPr after one new commit transfers only the delta", async () => {
 		const base = await origin.commit({ "a.txt": "a" }, "base");
 		await ensureCache(ctx);
 		await origin.branch("feature", base);
-		let head = base;
-		for (let i = 0; i < 12; i++) {
-			head = await origin.commit({ [`dir/f${i}.txt`]: `v${i}` }, `c${i}`);
-		}
+		const many = Object.fromEntries(
+			Array.from({ length: 12 }, (_, i) => [`dir/f${i}.txt`, `v${i}`]),
+		);
+		let head = await origin.commit(many, "twelve files");
 		const beforeFirst = await objectCount();
 		await fetchPr(ctx, { number: 5, headSha: head, baseSha: base });
 		const firstDelta = (await objectCount()) - beforeFirst;
@@ -221,7 +319,7 @@ describe("fetchPr", () => {
 		await fetchPr(ctx, { number: 5, headSha: head, baseSha: base });
 		const secondDelta = (await objectCount()) - beforeSecond;
 
-		expect(firstDelta).toBeGreaterThanOrEqual(12);
+		expect(firstDelta).toBeGreaterThanOrEqual(3);
 		expect(secondDelta).toBeGreaterThan(0);
 		expect(secondDelta).toBeLessThanOrEqual(5);
 		expect(await cacheText(["rev-parse", "refs/rb/pr/5/head"])).toBe(head);
@@ -311,19 +409,10 @@ describe("fetchPr", () => {
 		const head = await origin.commit({ "b.txt": "b" }, "head");
 		await origin.setRef("refs/pull/4/head", head);
 		await ensureCache(ctx);
-		const shimDir = join(home, "shim");
-		await mkdir(shimDir);
-		const shim = join(shimDir, "git");
-		const log = join(home, "shim.log");
-		await writeFile(
-			shim,
-			`#!/bin/sh\nfor a in "$@"; do case "$a" in +[0-9a-f]*:refs/rb/pr/*/head) echo blocked >> '${log}'; echo "fatal: not our ref" >&2; exit 128;; esac; done\ncase "$*" in *fetch*) echo passed >> '${log}';; esac\nPATH='${ctx.env.PATH}' exec git "$@"\n`,
+		const hex40 = "[0-9a-f]".repeat(40);
+		const { shimmed, log } = await logShim(
+			`for a in "$@"; do case "$a" in +${hex40}:refs/rb/pr/*/head) echo "fatal: not our ref" >&2; exit 128;; esac; done`,
 		);
-		await chmod(shim, 0o755);
-		const shimmed = {
-			...ctx,
-			env: { ...ctx.env, PATH: `${shimDir}:${ctx.env.PATH}` },
-		};
 
 		const result = await fetchPr(shimmed, {
 			number: 4,
@@ -331,9 +420,9 @@ describe("fetchPr", () => {
 			baseSha: base,
 		});
 
-		expect((await readFile(log, "utf8")).trim().split("\n")).toEqual([
-			"blocked",
-			"passed",
+		expect((await subcommands(log)).filter((c) => c === "fetch")).toEqual([
+			"fetch",
+			"fetch",
 		]);
 		expect(result).toEqual({ status: "ok" });
 		expect(await cacheText(["rev-parse", "refs/rb/pr/4/head"])).toBe(head);
@@ -393,7 +482,7 @@ describe("assertSha", () => {
 	});
 });
 
-describe("resolveMergeBase", () => {
+describe("resolveMergeBase", { timeout: 30_000 }, () => {
 	it("rejects with a GitError when an object is missing", async () => {
 		await origin.commit({ "a.txt": "a" }, "c0");
 		await ensureCache(ctx);

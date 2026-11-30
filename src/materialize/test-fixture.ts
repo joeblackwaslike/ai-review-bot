@@ -17,6 +17,15 @@ export interface Origin {
 /** Test-only: a local origin served over `file://` so `--filter` is honored. */
 export async function makeOrigin(): Promise<Origin> {
 	const base = await mkdtemp(join(tmpdir(), "materialize-origin-"));
+	try {
+		return await initOrigin(base);
+	} catch (err) {
+		await rm(base, { recursive: true, force: true });
+		throw err;
+	}
+}
+
+async function initOrigin(base: string): Promise<Origin> {
 	const dir = join(base, "origin");
 	await mkdir(dir);
 	const env: Record<string, string> = {

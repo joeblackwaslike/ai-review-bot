@@ -11,6 +11,7 @@
 	"include": ["src/**/*.ts"],
 	"exclude": [
 		"**/*.test.ts",
+		"src/materialize/test-fixture.ts",
 		"src/testing.ts",
 		"src/replay/seeds/**/base",
 		"src/replay/seeds/**/head"
