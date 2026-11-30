@@ -288,4 +288,34 @@ describe("bare fixed replies", () => {
 			"rejected",
 		);
 	});
+
+	it.each([
+		"thanks!",
+		"lgtm",
+		"ok",
+		"\u{1F44D}",
+		"\u2705",
+		"+1",
+		"Sounds good.",
+	])("ignores a trailing %s when finding the newest reply", (chatter) => {
+		const d = classifyReplies(
+			[
+				reply("Fixed.", "dev", "2026-01-01"),
+				reply(chatter, "dev", "2026-01-02"),
+			],
+			anyone,
+		);
+		expect(d?.bare).toBe(true);
+	});
+
+	it("lets a real reply after Fixed. still cancel it", () => {
+		const d = classifyReplies(
+			[
+				reply("Fixed.", "dev", "2026-01-01"),
+				reply("still happens", "dev", "2026-01-02"),
+			],
+			anyone,
+		);
+		expect(d).toBeNull();
+	});
 });

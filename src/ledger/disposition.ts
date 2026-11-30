@@ -91,12 +91,16 @@ export function classifyReplies(
 
 const straightQuotes = (text: string): string => text.replaceAll("\u2019", "'");
 
+const CHATTER =
+	/^[^\w]*(?:thanks|thank you|thx|ty|lgtm|ok|okay|sounds good|\+1|\p{Extended_Pictographic}|\u2705|\s|[,.!-])*$/iu;
+
 const isNewer = (a: DecisionReply, b: DecisionReply): boolean =>
 	!a.createdAt || !b.createdAt || a.createdAt >= b.createdAt;
 
 function classifyBare(deciders: DecisionReply[]): ReplyDisposition | null {
 	let newest: DecisionReply | undefined;
-	for (const r of deciders) if (!newest || isNewer(r, newest)) newest = r;
+	for (const r of deciders)
+		if (!CHATTER.test(r.body) && (!newest || isNewer(r, newest))) newest = r;
 	if (!newest || !BARE_FIXED.test(newest.body)) return null;
 	return {
 		status: "fixed",

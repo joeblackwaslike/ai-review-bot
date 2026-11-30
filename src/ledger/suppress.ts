@@ -56,8 +56,11 @@ export function suppressOpenRestatements<T extends ClaimLike>(
 			entry !== null &&
 			!finding.advisory &&
 			isBlockingSeverity(finding.severity) &&
-			entry.severity !== finding.severity &&
-			moreSevere(entry.severity, finding.severity ?? "") === finding.severity;
+			[entry, ...open.filter((e) => findOpenMatch(finding, [e]))].every(
+				(e) =>
+					e.severity !== finding.severity &&
+					moreSevere(e.severity, finding.severity ?? "") === finding.severity,
+			);
 		if (entry && !wouldLoseBlock && !escalates)
 			suppressed.push({ finding, entry });
 		else kept.push(finding);

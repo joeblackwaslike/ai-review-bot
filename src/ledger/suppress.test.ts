@@ -387,6 +387,14 @@ describe("open entry severity", () => {
 		}
 	});
 
+	it("holds a P0 restatement when an open P1 and an open P0 entry both match", () => {
+		const p1 = { ...open, id: "a", severity: "P1" };
+		const p0 = { ...open, id: "b", severity: "P0" };
+		const finding = { ...repeat, severity: "P0" };
+		expect(suppressOpenRestatements([finding], [p1, p0]).kept).toEqual([]);
+		expect(suppressOpenRestatements([finding], [p0, p1]).kept).toEqual([]);
+	});
+
 	it("still holds a same-severity or lower restatement", () => {
 		const same = { ...repeat, severity: "P3" };
 		expect(suppressOpenRestatements([same], [p3]).kept).toEqual([]);
