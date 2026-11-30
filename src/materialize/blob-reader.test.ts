@@ -492,10 +492,20 @@ describe("createGitBlobReader", () => {
 		expect(await childPids()).toEqual([]);
 	});
 
-	it("poolSize 0 is clamped to one child", async () => {
+	it.each([
+		["poolSize 0", { poolSize: 0 }],
+		["poolSize NaN", { poolSize: Number.NaN }],
+		["poolSize Infinity", { poolSize: Number.POSITIVE_INFINITY }],
+		["poolSize 1.9", { poolSize: 1.9 }],
+		["timeoutMs NaN", { timeoutMs: Number.NaN }],
+		["closeGraceMs NaN", { closeGraceMs: Number.NaN }],
+		["maxBytes NaN", { maxBytes: Number.NaN }],
+	])("%s still reads and closes", async (_n, opts) => {
 		const { head } = await prepare({ "a.txt": "a" });
+		const reader = open(opts);
 
-		const result = await open({ poolSize: 0 }).read(head, "a.txt");
+		const result = await reader.read(head, "a.txt");
+		await reader.aclose();
 
 		expect(result?.content?.toString()).toBe("a");
 	});
@@ -612,13 +622,18 @@ describe("createGitBlobReader", () => {
 	});
 
 	it("returns null for an ambiguous response and stays in sync", async () => {
-		const { head } = await prepare({ "a.txt": "alive" });
+		const { head } = await prepare({ "a.txt": "alive", "b.txt": "next" });
+		const requestBytes = `${head}:a.txt\0`.length;
 		const env = await makeShim(
-			'if [ ! -e "$SHIM_STATE" ]; then : > "$SHIM_STATE"; printf "x:y ambiguous\\0"; cat >/dev/null; exit 0; fi\nexec "$REAL" "$@"',
+			`if [ ! -e "$SHIM_STATE" ]; then : > "$SHIM_STATE"; dd bs=1 count=${requestBytes} of=/dev/null 2>/dev/null; printf "x:y ambiguous\\0"; fi\nexec "$REAL" "$@"`,
 		);
 		const reader = open({ poolSize: 1, closeGraceMs: 200, env });
 
 		expect(await reader.read(head, "a.txt")).toBeNull();
+
+		expect((await reader.read(head, "b.txt"))?.content?.toString()).toBe(
+			"next",
+		);
 	});
 
 	it("drains an oversize multi-chunk blob and the next read is correct", async () => {

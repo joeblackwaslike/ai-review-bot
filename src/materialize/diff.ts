@@ -5,6 +5,7 @@ import { assertSha, type CacheContext } from "./cache.js";
 import { runGit } from "./git.js";
 
 const MAX_EXCLUSIONS_FOR_PATCH = 1000;
+const MAX_EXCLUDE_ARGV_BYTES = 100_000;
 const MAX_EXCLUDE_PATH_BYTES = 4096;
 
 /** One changed file; `status` is git's first status letter and `oldPath` is set for renames. */
@@ -81,10 +82,14 @@ function applyExclusions(file: DiffFile, excluded: string[]): DiffFile[] {
 /**
  * Computes the PR diff against the blobless cache (spec section 8). Returns
  * the changed files (renames carry `oldPath`) and the path of `pr.patch` in
- * `jobDir`, or a null `patchPath` when there are more than 1000 exclusions.
+ * `jobDir`, or a null `patchPath` when there are more than 1000 exclusions or
+ * more than 100 000 bytes of exclude text (an argv-size guard). In that case the
+ * list is filtered in JS after an unfiltered name-status, so rename pairing may
+ * differ from git's: an excluded file takes part in rename detection and can
+ * claim a rename candidate before it is filtered out.
  * Excluded paths are matched literally and appear in neither output. A rename
  * with only one side excluded appears as an add (old side excluded) or a
- * delete (new side excluded), in both the git and the over-1000 code paths.
+ * delete (new side excluded), in both the git and the JS-filter code paths.
  */
 export async function computeDiff(
 	ctx: CacheContext,
@@ -101,7 +106,10 @@ export async function computeDiff(
 		assertExcludePath(i, p);
 	});
 	const gitDir = ctx.layout.cacheDir(ctx.repoId);
-	const skipPatch = a.excludePaths.length > MAX_EXCLUSIONS_FOR_PATCH;
+	const skipPatch =
+		a.excludePaths.length > MAX_EXCLUSIONS_FOR_PATCH ||
+		a.excludePaths.reduce((n, p) => n + Buffer.byteLength(p), 0) >
+			MAX_EXCLUDE_ARGV_BYTES;
 	const pathspecs = [
 		"--",
 		".",

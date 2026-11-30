@@ -353,11 +353,19 @@ function isSafePath(path: string): boolean {
 	return !segments.includes("..") && !segments.includes(".git");
 }
 
+function positiveInt(value: number | undefined, fallback: number): number {
+	return value !== undefined && Number.isFinite(value) && value >= 1
+		? Math.floor(value)
+		: fallback;
+}
+
 /**
  * Creates a pool of `git cat-file --batch -Z` children, spawned lazily, one
- * request at a time per child. `env` is passed to git as-is. Each request
- * is bounded by `timeoutMs` (default 60 s); a timed-out child's process group
- * is killed and the read rejects without retry. `closeGraceMs` bounds how long
+ * request at a time per child. `env` is passed to git as-is. The
+ * timer is armed per attempt, `timeoutMs` (default 60 s) each, so a read that
+ * hits the one respawn retry can take about twice that; a timed-out child's
+ * process group is killed and the read rejects without retry. Numeric options
+ * that are not finite or below 1 fall back to their defaults. `closeGraceMs` bounds how long
  * `aclose()` waits for children to exit before killing them.
  */
 export function createGitBlobReader(opts: {
@@ -368,13 +376,13 @@ export function createGitBlobReader(opts: {
 	timeoutMs?: number;
 	closeGraceMs?: number;
 }): BlobReader {
-	const poolSize = Math.max(1, opts.poolSize ?? DEFAULT_POOL_SIZE);
+	const poolSize = positiveInt(opts.poolSize, DEFAULT_POOL_SIZE);
 	const workerOpts: WorkerOptions = {
 		gitDir: opts.gitDir,
 		env: opts.env,
-		maxBytes: opts.maxBytes ?? DEFAULT_MAX_BYTES,
-		timeoutMs: opts.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-		closeGraceMs: opts.closeGraceMs ?? DEFAULT_CLOSE_GRACE_MS,
+		maxBytes: positiveInt(opts.maxBytes, DEFAULT_MAX_BYTES),
+		timeoutMs: positiveInt(opts.timeoutMs, DEFAULT_TIMEOUT_MS),
+		closeGraceMs: positiveInt(opts.closeGraceMs, DEFAULT_CLOSE_GRACE_MS),
 	};
 	const workers: Worker[] = [];
 	const waiters: Array<(worker: Worker) => void> = [];

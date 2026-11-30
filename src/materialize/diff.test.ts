@@ -308,8 +308,8 @@ describe("computeDiff", () => {
 		["absolute", "/etc/secret-token"],
 		["a parent segment", "dir/../secret-token"],
 		["a leading parent segment", "../secret-token"],
-		["a NUL", "secret\0token"],
-		["a newline", "secret\ntoken"],
+		["a NUL", "secret-token\0x"],
+		["a newline", "secret-token\nx"],
 		["over 4096 bytes", `secret-token${"x".repeat(4100)}`],
 		["a leading ./ segment", "./secret-token"],
 		["a middle . segment", "a/./secret-token"],
@@ -711,5 +711,33 @@ describe("computeDiff", () => {
 
 		expect(small.files).toEqual(expected);
 		expect(big.files).toEqual(expected);
+	});
+
+	it("falls back to the JS filter when exclude text exceeds the argv budget", async () => {
+		const { mergeBase, headSha } = await prepare(
+			{ "a.txt": "1\n", "dir/x.txt": "1\n" },
+			{ "a.txt": "2\n", "dir/x.txt": "2\n" },
+		);
+		const bulky = Array.from(
+			{ length: 50 },
+			(_, i) => `gen/${i}/${"x".repeat(4000)}`,
+		);
+		const small = await computeDiff(ctx, {
+			mergeBase,
+			headSha,
+			excludePaths: ["dir"],
+			jobDir,
+		});
+
+		const big = await computeDiff(ctx, {
+			mergeBase,
+			headSha,
+			excludePaths: ["dir", ...bulky],
+			jobDir,
+		});
+
+		expect(big.patchPath).toBeNull();
+		expect(big.files).toEqual(small.files);
+		expect(big.files.map((f) => f.path)).toEqual(["a.txt"]);
 	});
 });
