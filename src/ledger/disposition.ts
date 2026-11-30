@@ -77,7 +77,7 @@ export function classifyReplies(
 			const bare = classifyBare(deciders);
 			if (bare) return bare;
 		}
-		const hits = deciders.filter((r) => re.test(r.body));
+		const hits = deciders.filter((r) => re.test(straightQuotes(r.body)));
 		if (hits.length) {
 			return {
 				status,

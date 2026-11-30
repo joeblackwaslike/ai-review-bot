@@ -282,4 +282,10 @@ describe("bare fixed replies", () => {
 		);
 		expect(d?.status).toBe("rejected");
 	});
+
+	it("reads a curly apostrophe in won\u2019t fix as rejected", () => {
+		expect(classifyReplies([reply("won\u2019t fix")], anyone)?.status).toBe(
+			"rejected",
+		);
+	});
 });
