@@ -15,11 +15,11 @@
 
 - Five tools only: `read_file`, `search`, `symbols_overview`, `find_symbol`, `find_references`. No `result` tool, no cursors. Every tool returns a `Page` or a `ToolError`, never throws.
 - `Page` fields: `total`, `offset` (0-based), `limit`, `returned`, `next_offset` (`null` at the end), `items`, `total_exact`, `notes`. Extras: `bytes` on `read_file`, `per_file` (top 20) on `search` and `find_references`, `precision` on symbol tools.
-- Defaults 120 lines (`read_file`) and 25 items (others). Counting stops at 5,000 matches. One line is cut at 500 characters. A `limit` above the cap is clamped.
+- Defaults 120 lines (`read_file`) and 25 items (others). `read_file` clamps `limit` to 500, defaults `window` to 60 and clamps it to 249, stops a page at 64 KiB of line text with a note and a `next_offset` at the first line not returned, notes how many lines were cut at 500 characters, and returns `too_large` over 2 MiB. Counting stops at 5,000 matches. One line is cut at 500 characters. A `limit` above the cap is clamped.
 - `read_file` reads the git object store on both sides, never the worktree. Slicing happens after the read. `n` is the 1-based line number. `around_line` and `window` replace `offset` and `limit`; sending both modes is `bad_args`.
-- ripgrep runs `rg --no-ignore --hidden --no-follow --sort path --glob '!.git' --glob '!**/node_modules/**' --glob '!.serena/**' -- <pattern>` with `cwd` at the worktree. `pattern`, `glob` and `name` reach it only as values; a `glob` starting with `!` is `bad_args`.
+- ripgrep runs the architecture doc's flags plus `--sort path`, as `rg --no-ignore --hidden --no-follow --sort path --glob '!.git' --glob '!**/node_modules/**' --glob '!.serena/**' -- <pattern>` with `cwd` at the worktree. `pattern`, `glob` and `name` reach it only as values; a `glob` starting with `!` is `bad_args`.
 - Error codes: `not_found`, `directory`, `submodule`, `binary`, `lfs_pointer`, `too_large`, `bad_path`, `excluded`, `bad_args`, `ambiguous`, `calls_exhausted`, `timeout`, `tool_failed`, `warming_up`.
-- Paths: drop a leading `./`; absolute, backslash, NUL, `..` segment, or a `.git` segment (case-insensitive) is `bad_path`.
+- Paths: drop a leading `./`; absolute, backslash, NUL or any other control character, `..` segment, or a `.git` segment (case-insensitive) is `bad_path`.
 - Loop: one review-wide agent deadline (600s start), reserve 120s inside it, 12-step ceiling with tools off on step 12, at most 12 tool calls counted inside `execute`, 30s per call, tools off when under 15s remain before the reserve, an agent starting with less than reserve plus 30s runs tool-free.
 - Tool output is wrapped in a delimiter with a random per-call nonce; copies of the delimiter inside content are escaped.
 - No comments in code except where nothing else works. No banner comments. Docstrings on exported functions. Tests are named by behavior. Named exports, `.js` extensions on relative imports.
@@ -47,21 +47,23 @@
 ### Task 1: Types, ports, paging and path rules
 
 **Files:**
-- Create: `src/reviewer-tools/types.ts`, `src/reviewer-tools/paging.ts`, `src/reviewer-tools/paths.ts`, `src/reviewer-tools/fixture-repo.ts` (test helper, not exported from the package)
-- Test: `src/reviewer-tools/paging.test.ts`, `src/reviewer-tools/paths.test.ts`
+- Create: `src/reviewer-tools/types.ts`, `src/reviewer-tools/paging.ts`, `src/reviewer-tools/paths.ts`, `src/reviewer-tools/git-env.ts`, `src/reviewer-tools/fixture-repo.ts` (test helper, excluded from `tsconfig.build.json`)
+- Test: `src/reviewer-tools/paging.test.ts`, `src/reviewer-tools/paths.test.ts`, `src/reviewer-tools/git-env.test.ts`, `src/reviewer-tools/fixture-repo.test.ts`
 
 **Interfaces:**
 - Produces:
   - `type Ref = "base" | "head"`
   - `interface Page<T> { total: number; offset: number; limit: number; returned: number; next_offset: number | null; items: T[]; total_exact: boolean; notes: string[] }`
   - `interface ToolError { error: ToolErrorCode; message: string }` and `type ToolErrorCode` (the Global Constraints list)
-  - `interface BlobReader { read(ref: Ref, path: string): Promise<BlobResult> }` with `type BlobResult = { kind: "text"; text: string; bytes: number } | { kind: "directory" | "submodule" | "binary" | "lfs_pointer" | "missing" } | { kind: "too_large"; bytes: number }`
-  - `interface Workspace { headRoot: string; baseRoot(): Promise<string | "warming_up">; renamedFrom(path: string): string | undefined; excluded(path: string): boolean; skippedPaths: string[]; trusted: boolean }`
+  - `interface BlobReader { read(ref: Ref, path: string, signal?: AbortSignal): Promise<BlobResult> }` with `type BlobResult = { kind: "text"; text: string; bytes: number } | { kind: "directory" | "submodule" | "binary" | "lfs_pointer" | "missing" } | { kind: "too_large"; bytes: number }`
+  - `interface Workspace { headRoot: string; baseRoot(): Promise<string | "warming_up">; renamedFrom(path: string): string | undefined; excluded(path: string): boolean; skippedPaths: string[]; trusted: boolean; degraded?: string[] }`
   - `interface SymbolBackend { available(): "ready" | "unavailable" | "starting"; symbols(path: string): Promise<Declaration[]>; find(name: string, opts: { path?: string }): Promise<Declaration[]>; references(decl: Declaration): Promise<Site[]> }` with `Declaration = { name: string; path: string; line: number; end: number | null; kind: string }` and `Site = { path: string; line: number; context: string }`
   - `paginate<T>(all: T[], opts: { offset?: number; limit?: number; defaultLimit: number; maxLimit: number; totalExact?: boolean; notes?: string[] }): Page<T>`
   - `normalizeRepoPath(path: string): { ok: true; path: string } | ToolError`
   - `safeGlob(glob: string | undefined): { ok: true; glob?: string } | ToolError`
-  - `makeFixtureRepo(files: Record<string, string>, opts?: { symlinks?: Record<string, string>; second?: Record<string, string | null> }): Promise<{ dir: string; baseSha: string; headSha: string }>` building a real git repo with a base commit and a head commit.
+  - `escapeGlobPath(path: string): string`, which escapes glob metacharacters and a leading `!` or `#` so a literal path matches only itself
+  - `isolatedEnv(): NodeJS.ProcessEnv`, an allowlist env for git children (`PATH`, `TMPDIR`, `SYSTEMROOT`, `LANG` plus isolation settings), with no parent secrets and no repo-redirecting `GIT_*` variables
+  - `makeFixtureRepo(files: Record<string, string | Buffer>, opts?: { symlinks?: Record<string, string>; second?: Record<string, string | Buffer | null>; gitlinks?: Record<string, string> }): Promise<{ dir: string; baseSha: string; headSha: string }>` building a real git repo with a base commit and a head commit. `gitlinks` maps a path to a commit sha and is kept in both commits.
 
 - [ ] **Step 1: Write failing tests.** `paging.test.ts`: pages joined equal the list; `next_offset` is `null` on the last page; offset past the end is an empty page with the total; oversize `limit` is clamped and the reply's `limit` shows the cap. `paths.test.ts`: `./a.ts` becomes `a.ts`; each of `/etc/x`, `a\\b`, `a\0b`, `../x`, `.GIT/config`, `a/.git/x` is `bad_path`; a glob `!x` is `bad_args`.
 - [ ] **Step 2:** Run `pnpm vitest run src/reviewer-tools` and see the failures.
@@ -72,12 +74,15 @@
 ### Task 2: `read_file`
 
 **Files:**
-- Create: `src/reviewer-tools/read-file.ts`, `src/reviewer-tools/git-show-reader.ts` (test-only `BlobReader` over `git cat-file`, replaced by bead 1whq's reader in the job)
-- Test: `src/reviewer-tools/read-file.test.ts`
+- Create: `src/reviewer-tools/read-file.ts`, `src/reviewer-tools/git-show-reader.ts` (`BlobReader` over `git cat-file`, used by the `read_file` tests now and by the replay CLI in PR 6; the job uses bead 1whq's reader)
+- Test: `src/reviewer-tools/read-file.test.ts`, `src/reviewer-tools/git-show-reader.test.ts`
 
 **Interfaces:**
 - Consumes: `BlobReader`, `Workspace`, `paginate`, `normalizeRepoPath`
-- Produces: `readFile(env: { blobs: BlobReader; ws: Workspace }, input: { path: string; ref: Ref; offset?: number; limit?: number; around_line?: number; window?: number }): Promise<(Page<{ n: number; text: string }> & { bytes: number }) | ToolError>`
+- Produces:
+  - `interface ReadFileInput { path: string; ref: Ref; offset?: number; limit?: number; around_line?: number; window?: number }` and `type ReadFileResult = (Page<{ n: number; text: string }> & { bytes: number }) | ToolError`
+  - `readFile(env: { blobs: BlobReader; ws: Pick<Workspace, "excluded" | "renamedFrom">; signal?: AbortSignal }, input: ReadFileInput): Promise<ReadFileResult>`
+  - `gitShowReader(dir: string, shas: { baseSha: string; headSha: string }): BlobReader`, which rejects a sha that is not 40 to 64 lowercase hex characters
 
 - [ ] **Step 1: Write failing tests** against `makeFixtureRepo`: first page of 120 lines with `n` starting at 1; `offset` and `limit` paging; `around_line` centers with `window`; both modes is `bad_args`; CRLF lines lose `\r`; invalid UTF-8 is replaced; a renamed file on `ref: base` with the new path reads the old path; a PR that renamed A to B and added a new A reads base's own A; each of directory, submodule, binary, LFS pointer, oversize (the next read still works), excluded (blob reader never called), and each bad path returns its error code.
 - [ ] **Step 2:** Run and see FAIL.
