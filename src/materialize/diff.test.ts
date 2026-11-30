@@ -13,12 +13,15 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type CacheContext, ensureCache, fetchPr } from "./cache.js";
 import { computeDiff, parseNameStatus } from "./diff.js";
 import { buildEnv } from "./env.js";
+import { GitError, runGit } from "./git.js";
 import { layoutFor } from "./paths.js";
 import { makeOrigin, type Origin } from "./test-fixture.js";
+
+vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
 
 const execFileAsync = promisify(execFile);
 
@@ -422,5 +425,192 @@ describe("computeDiff", () => {
 
 		expect((await stat(jobDir)).mode & 0o777).toBe(0o700);
 		expect((await stat(join(jobDir, "pr.patch"))).mode & 0o777).toBe(0o600);
+	});
+
+	it("a rename followed by a modify and an add keeps every entry aligned", async () => {
+		const content = "line of content\n".repeat(20);
+		const { mergeBase, headSha } = await prepare(
+			{ "old.txt": content, "m.txt": "1\n" },
+			{ "new.txt": content, "m.txt": "2\n", "z.txt": "added\n" },
+			["old.txt"],
+		);
+
+		const { files } = await computeDiff(ctx, {
+			mergeBase,
+			headSha,
+			excludePaths: [],
+			jobDir,
+		});
+
+		expect(files).toEqual([
+			{ status: "M", path: "m.txt", oldPath: null },
+			{ status: "R", path: "new.txt", oldPath: "old.txt" },
+			{ status: "A", path: "z.txt", oldPath: null },
+		]);
+	});
+
+	it("an edited rename keeps status R with its old path", async () => {
+		const lines = Array.from({ length: 30 }, (_, i) => `line ${i}\n`);
+		const edited = [...lines.slice(0, 29), "changed\n"].join("");
+		const { mergeBase, headSha } = await prepare(
+			{ "old.txt": lines.join("") },
+			{ "new.txt": edited },
+			["old.txt"],
+		);
+
+		const { files, patchPath } = await computeDiff(ctx, {
+			mergeBase,
+			headSha,
+			excludePaths: [],
+			jobDir,
+		});
+
+		expect(files).toEqual([
+			{ status: "R", path: "new.txt", oldPath: "old.txt" },
+		]);
+		expect(await readFile(patchPath as string, "utf8")).toMatch(
+			/similarity index \d+%/,
+		);
+	});
+
+	it("a rename whose source is excluded shows as an added file", async () => {
+		const content = "line of content\n".repeat(20);
+		const { mergeBase, headSha } = await prepare(
+			{ "old.txt": content },
+			{ "new.txt": content },
+			["old.txt"],
+		);
+
+		const { files } = await computeDiff(ctx, {
+			mergeBase,
+			headSha,
+			excludePaths: ["old.txt"],
+			jobDir,
+		});
+
+		expect(files).toEqual([{ status: "A", path: "new.txt", oldPath: null }]);
+	});
+
+	it("a directory exclusion removes everything under it", async () => {
+		const { mergeBase, headSha } = await prepare(
+			{ "dir/x.txt": "1\n", "dir/sub/y.txt": "1\n", "keep.txt": "1\n" },
+			{ "dir/x.txt": "2\n", "dir/sub/y.txt": "2\n", "keep.txt": "2\n" },
+		);
+
+		const { files, patchPath } = await computeDiff(ctx, {
+			mergeBase,
+			headSha,
+			excludePaths: ["dir"],
+			jobDir,
+		});
+
+		expect(files.map((f) => f.path)).toEqual(["keep.txt"]);
+		expect(await readFile(patchPath as string, "utf8")).not.toContain("dir/");
+	});
+
+	it("never runs an external diff driver or textconv", async () => {
+		const { mergeBase, headSha } = await prepare(
+			{ "a.txt": "1\n" },
+			{ "a.txt": "2\n" },
+		);
+		const gitDir = ctx.layout.cacheDir(ctx.repoId);
+		const extMarker = join(home, "external-ran");
+		const convMarker = join(home, "textconv-ran");
+		const ext = join(home, "ext.sh");
+		const conv = join(home, "conv.sh");
+		await writeFile(ext, `#!/bin/sh\necho x >> "${extMarker}"\nexit 0\n`);
+		await writeFile(conv, `#!/bin/sh\necho x >> "${convMarker}"\ncat "$1"\n`);
+		await chmod(ext, 0o755);
+		await chmod(conv, 0o755);
+		await mkdir(join(gitDir, "info"), { recursive: true });
+		await writeFile(join(gitDir, "info", "attributes"), "*.txt diff=probe\n");
+		const env = {
+			...ctx.env,
+			GIT_CONFIG_COUNT: "2",
+			GIT_CONFIG_KEY_0: "diff.external",
+			GIT_CONFIG_VALUE_0: ext,
+			GIT_CONFIG_KEY_1: "diff.probe.textconv",
+			GIT_CONFIG_VALUE_1: conv,
+		};
+		await runGit(["diff", "--ext-diff", "--textconv", mergeBase, headSha], {
+			gitDir,
+			env,
+		});
+		await runGit(["diff", "--no-ext-diff", "--textconv", mergeBase, headSha], {
+			gitDir,
+			env,
+		});
+		await stat(extMarker);
+		await stat(convMarker);
+		await rm(extMarker);
+		await rm(convMarker);
+
+		await computeDiff(
+			{ ...ctx, env },
+			{ mergeBase, headSha, excludePaths: [], jobDir },
+		);
+
+		await expect(stat(extMarker)).rejects.toThrow();
+		await expect(stat(convMarker)).rejects.toThrow();
+	});
+
+	it("a diff with no changes yields no files and an empty patch", async () => {
+		const { mergeBase } = await prepare({ "a.txt": "1\n" }, {});
+
+		const { files, patchPath } = await computeDiff(ctx, {
+			mergeBase,
+			headSha: mergeBase,
+			excludePaths: [],
+			jobDir,
+		});
+
+		expect(files).toEqual([]);
+		expect(await readFile(patchPath as string, "utf8")).toBe("");
+	});
+
+	it("excluding every changed file yields an empty list", async () => {
+		const { mergeBase, headSha } = await prepare(
+			{ "a.txt": "1\n", "b.txt": "1\n" },
+			{ "a.txt": "2\n", "b.txt": "2\n" },
+		);
+
+		const { files, patchPath } = await computeDiff(ctx, {
+			mergeBase,
+			headSha,
+			excludePaths: ["a.txt", "b.txt"],
+			jobDir,
+		});
+
+		expect(files).toEqual([]);
+		expect(await readFile(patchPath as string, "utf8")).toBe("");
+	});
+
+	it("reports a mode-only change as M", async () => {
+		const { mergeBase } = await prepare({ "run.sh": "echo hi\n" }, {});
+		await chmod(join(origin.dir, "run.sh"), 0o755);
+		const head = await origin.commit({}, "chmod");
+		await fetchPr(ctx, { number: 3, headSha: head, baseSha: mergeBase });
+
+		const { files } = await computeDiff(ctx, {
+			mergeBase,
+			headSha: head,
+			excludePaths: [],
+			jobDir,
+		});
+
+		expect(files).toEqual([{ status: "M", path: "run.sh", oldPath: null }]);
+	});
+
+	it("rejects with GitError for a well-formed sha that does not exist", async () => {
+		const { mergeBase } = await prepare({ "a.txt": "1\n" }, {});
+
+		await expect(
+			computeDiff(ctx, {
+				mergeBase,
+				headSha: "c".repeat(40),
+				excludePaths: [],
+				jobDir,
+			}),
+		).rejects.toBeInstanceOf(GitError);
 	});
 });
