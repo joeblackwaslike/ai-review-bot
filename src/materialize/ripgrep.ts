@@ -1,0 +1,241 @@
+import { spawn } from "node:child_process";
+import { mkdir, rm } from "node:fs/promises";
+import { join, relative, resolve, sep } from "node:path";
+import { assertSha, type CacheContext } from "./cache.js";
+import { GitError, runGit } from "./git.js";
+
+const DEFAULT_MAX_MATCHES = 200;
+const DEFAULT_MAX_BYTES = 1024 * 1024;
+const DEFAULT_TIMEOUT_MS = 30_000;
+const MAX_PATTERN_LENGTH = 4096;
+const MAX_LINE_TEXT = 500;
+const STDERR_TAIL = 2048;
+
+const RG_FLAGS = [
+	"--no-ignore",
+	"--hidden",
+	"--no-follow",
+	"--glob",
+	"!.git",
+	"--glob",
+	"!**/node_modules/**",
+	"--glob",
+	"!.serena/**",
+	"--json",
+];
+
+/** One ripgrep match: a worktree-relative path, 1-based line and trimmed line text. */
+export interface TextMatch {
+	path: string;
+	line: number;
+	text: string;
+}
+
+interface RgText {
+	text?: string;
+	bytes?: string;
+}
+
+function assertPattern(pattern: string): void {
+	if (pattern.length === 0 || pattern.length > MAX_PATTERN_LENGTH) {
+		throw new Error(
+			`invalid pattern: expected 1 to ${MAX_PATTERN_LENGTH} characters`,
+		);
+	}
+	if (pattern.includes("\0")) {
+		throw new Error("invalid pattern: must not contain NUL");
+	}
+}
+
+function decodeText(value: RgText | undefined): string | null {
+	if (value?.text !== undefined) return value.text;
+	if (value?.bytes !== undefined) {
+		return Buffer.from(value.bytes, "base64").toString("utf8");
+	}
+	return null;
+}
+
+function decodePath(value: RgText | undefined): string | null {
+	if (value?.text !== undefined) return value.text;
+	if (value?.bytes === undefined) return null;
+	const raw = Buffer.from(value.bytes, "base64");
+	const decoded = raw.toString("utf8");
+	return Buffer.from(decoded, "utf8").equals(raw) ? decoded : null;
+}
+
+function parseMatch(line: string): TextMatch | null {
+	let event: {
+		type?: string;
+		data?: {
+			path?: RgText;
+			lines?: RgText;
+			line_number?: number;
+		};
+	};
+	try {
+		event = JSON.parse(line);
+	} catch {
+		return null;
+	}
+	if (event.type !== "match" || !event.data) return null;
+	const path = decodePath(event.data.path);
+	const text = decodeText(event.data.lines);
+	const lineNumber = event.data.line_number;
+	if (path === null || text === null || typeof lineNumber !== "number") {
+		return null;
+	}
+	return {
+		path,
+		line: lineNumber,
+		text: text.replace(/\r?\n$/, "").slice(0, MAX_LINE_TEXT),
+	};
+}
+
+/**
+ * Searches a worktree with ripgrep (spec section 8): `cwd` is the worktree, ignore
+ * files are bypassed, symlinks are not followed and `.git`, `node_modules` and
+ * `.serena` are skipped. The pattern is a regex unless `fixedStrings` is set.
+ * Stops rg and reports `truncated` once `maxMatches` (default 200) or `maxBytes`
+ * of output (default 1 MB) is reached. Exit 1 is no matches; any other failure,
+ * including a `timeoutMs` (default 30 s) kill, throws.
+ */
+export async function searchText(
+	cwd: string,
+	pattern: string,
+	opts: {
+		env: Record<string, string>;
+		maxMatches?: number;
+		maxBytes?: number;
+		timeoutMs?: number;
+		fixedStrings?: boolean;
+	},
+): Promise<{ matches: TextMatch[]; truncated: boolean }> {
+	assertPattern(pattern);
+	const maxMatches = opts.maxMatches ?? DEFAULT_MAX_MATCHES;
+	const maxBytes = opts.maxBytes ?? DEFAULT_MAX_BYTES;
+	const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+	const args = [
+		...RG_FLAGS,
+		...(opts.fixedStrings ? ["-F"] : []),
+		"--",
+		pattern,
+	];
+	return new Promise((resolvePromise, reject) => {
+		const child = spawn("rg", args, {
+			cwd,
+			env: opts.env,
+			detached: true,
+			stdio: ["ignore", "pipe", "pipe"],
+		});
+		const matches: TextMatch[] = [];
+		const stderr: Buffer[] = [];
+		let pending = "";
+		let bytes = 0;
+		let truncated = false;
+		let timedOut = false;
+		let spawnError: Error | null = null;
+
+		const killGroup = () => {
+			if (child.pid === undefined) return;
+			try {
+				process.kill(-child.pid, "SIGKILL");
+			} catch {}
+		};
+		const truncate = () => {
+			truncated = true;
+			killGroup();
+		};
+		const take = (line: string) => {
+			if (truncated || line === "") return;
+			const match = parseMatch(line);
+			if (!match) return;
+			if (matches.length >= maxMatches) return truncate();
+			matches.push(match);
+		};
+
+		child.stdout.setEncoding("utf8");
+		child.stdout.on("data", (chunk: string) => {
+			if (truncated) return;
+			bytes += Buffer.byteLength(chunk);
+			if (bytes > maxBytes) return truncate();
+			pending += chunk;
+			const lines = pending.split("\n");
+			pending = lines.pop() ?? "";
+			for (const line of lines) take(line);
+		});
+		child.stderr.on("data", (chunk: Buffer) => {
+			stderr.push(chunk);
+			if (stderr.length > 64) stderr.shift();
+		});
+		child.on("error", (e) => {
+			spawnError = e;
+		});
+		const timer = setTimeout(() => {
+			timedOut = true;
+			killGroup();
+		}, timeoutMs);
+		child.once("close", (code) => {
+			clearTimeout(timer);
+			killGroup();
+			if (spawnError) {
+				return reject(new Error(`rg failed to start: ${spawnError.message}`));
+			}
+			if (timedOut)
+				return reject(new Error(`rg timed out after ${timeoutMs}ms`));
+			if (!truncated) take(pending);
+			if (truncated || code === 0 || code === 1) {
+				return resolvePromise({ matches, truncated });
+			}
+			const tail = Buffer.concat(stderr).toString("utf8").trim();
+			reject(
+				new Error(`rg failed (exit ${code}): ${tail.slice(-STDERR_TAIL)}`),
+			);
+		});
+	});
+}
+
+function assertUnderJobs(ctx: CacheContext, jobDir: string): void {
+	const jobsRoot = resolve(ctx.layout.root, "jobs");
+	const rel = relative(jobsRoot, resolve(jobDir));
+	if (rel === "" || rel.startsWith("..") || rel.startsWith(sep)) {
+		throw new Error(
+			"invalid jobDir: must be a directory under the layout's jobs",
+		);
+	}
+}
+
+/**
+ * Checks out the merge base into `<jobDir>/base` (spec section 8, base-side
+ * search), runs `fn` with that path and always removes the worktree afterwards,
+ * including when `fn` throws.
+ */
+export async function withBaseWorktree<T>(
+	ctx: CacheContext,
+	a: { mergeBase: string; jobDir: string },
+	fn: (path: string) => Promise<T>,
+): Promise<T> {
+	assertSha("mergeBase", a.mergeBase);
+	assertUnderJobs(ctx, a.jobDir);
+	const gitDir = ctx.layout.cacheDir(ctx.repoId);
+	const { env } = ctx;
+	const path = join(a.jobDir, "base");
+	const remove = async () => {
+		try {
+			await runGit(["worktree", "remove", "--force", path], { gitDir, env });
+		} catch (err) {
+			if (!(err instanceof GitError)) throw err;
+		}
+		await rm(path, { recursive: true, force: true });
+		await runGit(["worktree", "prune"], { gitDir, env });
+	};
+	await mkdir(a.jobDir, { recursive: true });
+	try {
+		await runGit(["worktree", "add", "--detach", path, a.mergeBase], {
+			gitDir,
+			env,
+		});
+		return await fn(path);
+	} finally {
+		await remove();
+	}
+}
