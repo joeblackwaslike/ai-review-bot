@@ -1239,3 +1239,82 @@ describe("runAuditPass diff model section", () => {
 		).not.toHaveProperty("diffModelSection");
 	});
 });
+
+describe("runAuditPass agent runs", () => {
+	it("returns the agent_run event of every agent that ran the tool loop", async () => {
+		const event = {
+			skillPath: "skills/code-reviewer.md",
+			steps: 2,
+			modelMs: [1],
+			toolMs: [1],
+			calls: {},
+			findings: 0,
+			cited: 0,
+			unverified: 0,
+		};
+		(runAgent as ReturnType<typeof vi.fn>).mockResolvedValue({
+			status: "ok",
+			review: buildModelReview({
+				event: "COMMENT",
+				general_findings: [],
+				inline_comments: [],
+			}),
+			usage: { promptTokens: 1, completionTokens: 1 },
+			durationMs: 1,
+			agentRun: event,
+		});
+		const { agentRuns } = await runAuditPass({
+			files: [{ path: "a.ts", content: "x" }],
+			selection,
+			extraInstructions: "",
+			meta: { owner: "o", repo: "r", ref: "local" },
+		});
+		expect(agentRuns).toHaveLength(TIER1_SKILLS.length);
+		expect(agentRuns[0]).toEqual(event);
+	});
+});
+
+describe("runAuditPass tool deadline", () => {
+	it("hands every agent in every wave the same review-wide deadline", async () => {
+		const log = vi.spyOn(console, "log").mockImplementation(() => {});
+		const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+		vi.stubEnv("AGENT_CONCURRENCY", "1");
+		const mock = runAgent as ReturnType<typeof vi.fn>;
+		mock.mockReset();
+		const seen: (number | undefined)[] = [];
+		mock.mockImplementation(
+			async (
+				_s: string,
+				_m: string,
+				_sel: unknown,
+				_e: string,
+				options: { deadline?: { atMs: number } },
+			) => {
+				seen.push(options.deadline?.atMs);
+				await new Promise((r) => setTimeout(r, 5));
+				return {
+					status: "ok",
+					review: buildModelReview({
+						event: "COMMENT",
+						general_findings: [],
+						inline_comments: [],
+					}),
+					usage: { promptTokens: 1, completionTokens: 1 },
+				};
+			},
+		);
+		await runAuditPass({
+			files: [{ path: "a.ts", content: "x" }],
+			selection,
+			extraInstructions: "",
+			meta: { owner: "o", repo: "r", ref: "local" },
+			tools: {} as never,
+		});
+		expect(seen.length).toBeGreaterThan(1);
+		expect(seen[0]).toBeTypeOf("number");
+		expect(new Set(seen).size).toBe(1);
+		vi.unstubAllEnvs();
+		log.mockRestore();
+		errSpy.mockRestore();
+	});
+});

@@ -149,14 +149,52 @@ export function classifyAgentError(err: unknown): AgentFailure {
 	return result("unknown", false, name);
 }
 
-/** Tokens the SDK attached to a failed generation, mapped to the app's names. */
-export function usageFromError(err: unknown):
-	| {
-			promptTokens: number;
-			completionTokens: number;
-			cachedPromptTokens?: number;
-	  }
-	| undefined {
+const FINISHED_USAGE = Symbol("finishedUsage");
+
+/** Remember the tokens of the model steps that finished before `err` was thrown, so the failure outcome can still count them. */
+export function attachFinishedUsage(
+	err: unknown,
+	usage: {
+		inputTokens?: number;
+		outputTokens?: number;
+		cacheReadTokens?: number;
+	},
+): void {
+	if (typeof err === "object" && err !== null) {
+		(err as Record<symbol, unknown>)[FINISHED_USAGE] = usage;
+	}
+}
+
+interface ErrorUsage {
+	promptTokens: number;
+	completionTokens: number;
+	cachedPromptTokens?: number;
+}
+
+function finishedUsageOf(err: unknown): ErrorUsage | undefined {
+	if (typeof err !== "object" || err === null) return undefined;
+	const held = (err as Record<symbol, unknown>)[FINISHED_USAGE] as
+		| { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number }
+		| undefined;
+	if (held === undefined) return undefined;
+	if (held.inputTokens === undefined && held.outputTokens === undefined) {
+		return undefined;
+	}
+	return {
+		promptTokens: held.inputTokens ?? 0,
+		completionTokens: held.outputTokens ?? 0,
+		...(held.cacheReadTokens !== undefined && {
+			cachedPromptTokens: held.cacheReadTokens,
+		}),
+	};
+}
+
+/** Tokens the SDK attached to a failed generation or, when a tool loop attached its finished steps (which already include the failing step), those alone, mapped to the app's names. */
+export function usageFromError(err: unknown): ErrorUsage | undefined {
+	return finishedUsageOf(err) ?? sdkUsageFromError(err);
+}
+
+function sdkUsageFromError(err: unknown): ErrorUsage | undefined {
 	let probe: unknown = RetryError.isInstance(err)
 		? (err as RetryError).lastError
 		: err;

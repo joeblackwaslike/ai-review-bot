@@ -433,6 +433,73 @@ describe("buildReviewComments", () => {
 		expect(out.body).not.toContain("ai-review:fp=deadbeef");
 	});
 
+	describe("evidence line", () => {
+		const render = (evidence: string, checked = true) =>
+			buildReviewComments(
+				[buildPullFile("src/file.ts", SIMPLE_PATCH)],
+				[
+					{
+						...buildInlineComment({ line: 2, start_line: null }),
+						evidence,
+						...(checked && { evidenceChecked: true as const }),
+					},
+				],
+			)[0].body;
+
+		it("renders a checked tool citation as one italic line under the finding", () => {
+			const body = render('read_file("a.ts", head): a.ts:1-2');
+			expect(body).toContain('\n\n*read_file("a.ts", head): a.ts:1-2*');
+		});
+
+		it("renders an unverified note as an italic line", () => {
+			expect(render("unverified: citation not found in call")).toContain(
+				"\n\n*unverified: citation not found in call*",
+			);
+		});
+
+		it("does not render parseable evidence from a run that never passed the evidence check, even with the tool loop on", () => {
+			REVIEWER_TUNING.toolLoop = true;
+			try {
+				const body = render('read_file("a.ts", head): a.ts:1', false);
+				expect(body).not.toContain("read_file");
+				expect(render("unverified: x", false)).not.toContain("unverified");
+			} finally {
+				REVIEWER_TUNING.toolLoop = false;
+			}
+		});
+
+		it("trims a multi-line citation to one line and neutralizes mentions", () => {
+			const body = render("unverified: did not read\n@team *x*");
+			expect(body).toContain("*unverified: did not read @\u200bteam \\*x\\**");
+		});
+
+		it("escapes a trailing backslash and backticks so the closing marker survives", () => {
+			expect(render("unverified: path a\\")).toContain(
+				"*unverified: path a\\\\*",
+			);
+			expect(render("unverified: `x` and `y")).toContain(
+				"*unverified: \\`x\\` and \\`y*",
+			);
+		});
+
+		it("caps an over-long line at 200 code points with an ellipsis, without cutting a surrogate pair", () => {
+			const long = `unverified: ${"😀".repeat(300)}`;
+			const body = render(long);
+			const line = body.split("\n\n").find((p) => p.startsWith("*unverified"));
+			const inner = Array.from(line ?? "").slice(1, -1);
+			expect(inner.at(-1)).toBe("…");
+			expect(inner).toHaveLength(201);
+			expect(inner.slice(0, -1).join("")).toBe(
+				Array.from(long).slice(0, 200).join(""),
+			);
+		});
+
+		it("leaves free-text evidence out of the comment, as before", () => {
+			expect(render("See diff.")).toBe(render("something else, no tool call"));
+			expect(render("See diff.")).not.toContain("See diff.");
+		});
+	});
+
 	const files = [buildPullFile("src/file.ts", SIMPLE_PATCH)];
 
 	describe("suggestion repair", () => {

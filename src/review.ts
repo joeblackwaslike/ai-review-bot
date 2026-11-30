@@ -1,5 +1,10 @@
 import { APICallError } from "@ai-sdk/provider";
-import { generateObject } from "ai";
+import {
+	generateObject,
+	type LanguageModelUsage,
+	type ModelMessage,
+	type ProviderMetadata,
+} from "ai";
 import { z } from "zod";
 import {
 	applyLimits,
@@ -44,6 +49,7 @@ import {
 	logDiscards,
 	type OffDiffCode,
 } from "./discards.js";
+import { neutralizeEvidenceMarkup } from "./evidence-sanitize.js";
 import type { KvClient } from "./feedback/kv.js";
 import {
 	anchorFingerprint,
@@ -98,6 +104,16 @@ import {
 	type ReviewerId,
 	reviewerFromLegacy,
 } from "./reviewer-id.js";
+import { parseEvidence } from "./reviewer-tools/evidence.js";
+import {
+	AGENT_DEADLINE_MS,
+	type AgentRunEvent,
+	runToolAgent,
+} from "./reviewer-tools/loop.js";
+import {
+	createReviewerTools,
+	type ToolEnv,
+} from "./reviewer-tools/tool-set.js";
 import { REVIEWER_TUNING, type ReviewerTuning } from "./reviewer-tuning.js";
 import { type ReviewerRoleName, resolveReviewerRole } from "./roles.js";
 import {
@@ -343,6 +359,7 @@ export type AgentOutcome =
 			usage: TokenUsage;
 			durationMs: number;
 			rateLimit?: RateLimitInfo;
+			agentRun?: AgentRunEvent;
 	  }
 	| { status: "rate_limited"; rateLimit: RateLimitInfo }
 	| { status: "quota_exhausted"; provider: ModelSelection["provider"] }
@@ -532,6 +549,7 @@ export type ModelFinding = Omit<
 	relation?: ParsedReview["general_findings"][number]["relation"];
 	advisory?: true;
 	causedBy?: string;
+	evidenceChecked?: true;
 };
 export type ModelInlineComment = Omit<
 	ParsedReview["inline_comments"][number],
@@ -540,6 +558,8 @@ export type ModelInlineComment = Omit<
 	relation?: ParsedReview["inline_comments"][number]["relation"];
 	advisory?: true;
 	causedBy?: string;
+	/** Set by the tool loop after the finding's evidence passed through `checkEvidence`. */
+	evidenceChecked?: true;
 };
 export type ModelReview = Omit<
 	ParsedReview,
@@ -618,6 +638,8 @@ function sleep(ms: number): Promise<void> {
 	return new Promise((r) => setTimeout(r, ms));
 }
 
+const ALL_READY = { files: true, search_head: true, symbols_head: true };
+
 export interface RunAgentOptions {
 	auth?: ResolvedAuth;
 	prompt?: AgentPromptOptions;
@@ -625,6 +647,13 @@ export interface RunAgentOptions {
 	 * reported as skipped, since the platform would otherwise kill the whole
 	 * function with nothing posted. */
 	abortSignal?: AbortSignal;
+	/** Reviewer tools for the tool loop; used only with `REVIEWER_TUNING.toolLoop`. */
+	tools?: ToolEnv;
+	/** The review-wide agent deadline the tool loop budgets against. */
+	deadline?: { atMs: number };
+	/** The job's termination warning: abort this agent and report it skipped, so the
+	 * caller keeps the outcomes of agents that already finished. */
+	flush?: AbortSignal;
 }
 
 /** The `at` lines of an error's stack, at most 1500 characters. The header line
@@ -645,38 +674,97 @@ export async function runAgent(
 	customPrompt: string,
 	options: RunAgentOptions = {},
 ): Promise<AgentOutcome> {
-	const { auth, prompt: promptOptions = {}, abortSignal } = options;
-	const skillBlock = buildAgentSystemPrompt(
-		skillPath,
-		customPrompt,
-		promptOptions,
+	const { auth, prompt: promptOptions = {}, tools, deadline, flush } = options;
+	const abortSignal =
+		flush && options.abortSignal
+			? AbortSignal.any([options.abortSignal, flush])
+			: (flush ?? options.abortSignal);
+	const useTools = REVIEWER_TUNING.toolLoop && tools !== undefined;
+	const toolSignals = [tools?.signal, abortSignal].filter(
+		(s): s is AbortSignal => s !== undefined,
 	);
+	const reviewerTools =
+		useTools && tools
+			? createReviewerTools({
+					...tools,
+					signal: toolSignals.length ? AbortSignal.any(toolSignals) : undefined,
+				})
+			: undefined;
+	const ready = tools?.ready ?? (() => ALL_READY);
+	const skillBlock = buildAgentSystemPrompt(skillPath, customPrompt, {
+		...promptOptions,
+		...(reviewerTools
+			? {
+					tools: reviewerTools.activeTools(ready()),
+					eventualTools: reviewerTools.activeTools(ALL_READY),
+				}
+			: {}),
+	});
 
 	const startedAt = Date.now();
 	try {
-		const { object, usage, providerMetadata, response } = await generateObject({
-			model: createAIModel(selection, auth),
-			schema: ModelReviewSchema,
-			maxOutputTokens: outputBudget(selection, 4096),
-			maxRetries: 4,
-			abortSignal,
-			providerOptions: reasoningProviderOptions(selection),
-			messages: [
-				{
-					role: "user",
-					content: [
-						{
-							type: "text",
-							text: sharedContext,
-							providerOptions: {
-								anthropic: { cacheControl: { type: "ephemeral" } },
-							},
+		const model = createAIModel(selection, auth);
+		const messages: ModelMessage[] = [
+			{
+				role: "user",
+				content: [
+					{
+						type: "text",
+						text: sharedContext,
+						providerOptions: {
+							anthropic: { cacheControl: { type: "ephemeral" } },
 						},
-						{ type: "text", text: skillBlock },
-					],
-				},
-			],
-		});
+					},
+					{
+						type: "text",
+						text: skillBlock,
+					},
+				],
+			},
+		];
+		let object: ModelReview;
+		let usage: LanguageModelUsage;
+		let providerMetadata: ProviderMetadata | undefined;
+		let headers: Record<string, string> | undefined;
+		let agentRun: AgentRunEvent | undefined;
+		if (reviewerTools) {
+			if (typeof model === "string" || model.specificationVersion !== "v3") {
+				throw new Error("the tool loop needs a v3 language model");
+			}
+			const ran = await runToolAgent({
+				model,
+				messages,
+				skillPath,
+				tools: reviewerTools,
+				ready,
+				deadlineAtMs: deadline?.atMs ?? startedAt + AGENT_DEADLINE_MS,
+				schema: ModelReviewSchema,
+				signal: abortSignal,
+				maxOutputTokens: outputBudget(selection, 4096),
+				providerOptions: reasoningProviderOptions(selection),
+			});
+			object = ran.review;
+			usage = ran.usage;
+			providerMetadata = ran.providerMetadata;
+			headers = ran.headers;
+			agentRun = { skillPath, ...ran.run };
+		} else {
+			const generated = await generateObject({
+				model,
+				schema: ModelReviewSchema,
+				maxOutputTokens: outputBudget(selection, 4096),
+				maxRetries: 4,
+				abortSignal,
+				providerOptions: reasoningProviderOptions(selection),
+				messages,
+			});
+			object = generated.object;
+			usage = generated.usage;
+			providerMetadata = generated.providerMetadata;
+			headers = generated.response?.headers as
+				| Record<string, string>
+				| undefined;
+		}
 
 		const anthro = (providerMetadata?.anthropic ?? {}) as {
 			cacheReadInputTokens?: number;
@@ -704,9 +792,8 @@ export async function runAgent(
 				...(reasoning !== undefined && { reasoningTokens: reasoning }),
 			},
 			durationMs: Date.now() - startedAt,
-			rateLimit: readRateLimitHeaders(
-				response?.headers as Record<string, string> | undefined,
-			),
+			rateLimit: readRateLimitHeaders(headers),
+			...(agentRun && { agentRun }),
 		};
 	} catch (err) {
 		if (abortSignal?.aborted) {
@@ -1501,13 +1588,36 @@ function withFingerprints<T extends ModelInlineComment>(
 	}));
 }
 
+const UNVERIFIED_LEAD = /^\s*unverified:/i;
+const MAX_EVIDENCE_CODE_POINTS = 200;
+
+function evidenceLine(comment: ModelInlineComment): string {
+	const { evidence } = comment;
+	if (
+		comment.evidenceChecked !== true ||
+		(parseEvidence(evidence) === undefined && !UNVERIFIED_LEAD.test(evidence))
+	) {
+		return "";
+	}
+	const flat = neutralizeEvidenceMarkup(
+		stripForgedFpMarkers(evidence).replace(/\s+/g, " ").trim(),
+	);
+	const points = Array.from(flat);
+	const capped =
+		points.length > MAX_EVIDENCE_CODE_POINTS
+			? `${points.slice(0, MAX_EVIDENCE_CODE_POINTS).join("").trimEnd()}…`
+			: flat;
+	const escaped = capped.replace(/[\\*`[\]]/g, "\\$&").replace(/@/g, "@\u200b");
+	return escaped ? `\n\n*${escaped}*` : "";
+}
+
 function buildCommentBody(comment: ModelInlineComment, patch?: string): string {
 	const badge = `${severityBadge(comment.severity)}${comment.advisory ? " · advisory" : ""}`;
 	const title = stripForgedFpMarkers(comment.title);
 	const linked = comment.causedBy
 		? `\n\n${stripForgedFpMarkers(comment.causedBy)}`
 		: "";
-	const base = `${badge}\n\n**${title}**\n\n${stripForgedFpMarkers(comment.body)}${linked}`;
+	const base = `${badge}\n\n**${title}**\n\n${stripForgedFpMarkers(comment.body)}${linked}${evidenceLine(comment)}`;
 	const withFix =
 		comment.suggestion !== null
 			? `${base}\n\n*Suggested fix:*\n\n\`\`\`suggestion\n${comment.suggestion}\n\`\`\``

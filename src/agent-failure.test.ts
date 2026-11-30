@@ -1,7 +1,11 @@
 import { APICallError } from "@ai-sdk/provider";
 import { NoObjectGeneratedError, RetryError } from "ai";
 import { describe, expect, it } from "vitest";
-import { classifyAgentError, usageFromError } from "./agent-failure.js";
+import {
+	attachFinishedUsage,
+	classifyAgentError,
+	usageFromError,
+} from "./agent-failure.js";
 
 const usage = {} as never;
 const response = {} as never;
@@ -238,5 +242,35 @@ describe("usageFromError", () => {
 		);
 		expect(result).toMatchObject({ promptTokens: 100, completionTokens: 5 });
 		expect(result?.cachedPromptTokens).toBeUndefined();
+	});
+});
+
+describe("usageFromError with finished tool-loop steps", () => {
+	it("returns the tokens of steps that finished before a plain failure", () => {
+		const err = new Error("boom");
+		attachFinishedUsage(err, {
+			inputTokens: 30,
+			outputTokens: 4,
+			cacheReadTokens: 20,
+		});
+		expect(usageFromError(err)).toEqual({
+			promptTokens: 30,
+			completionTokens: 4,
+			cachedPromptTokens: 20,
+		});
+	});
+
+	it("uses the finished steps alone because they already cover the step the SDK reports", () => {
+		const err = new NoObjectGeneratedError({
+			message: "x",
+			response,
+			usage: { inputTokens: 100, outputTokens: 5 } as never,
+			finishReason: "length" as never,
+		});
+		attachFinishedUsage(err, { inputTokens: 30, outputTokens: 4 });
+		expect(usageFromError(err)).toEqual({
+			promptTokens: 30,
+			completionTokens: 4,
+		});
 	});
 });

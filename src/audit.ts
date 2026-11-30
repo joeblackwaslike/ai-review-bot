@@ -36,6 +36,11 @@ import {
 	TIER1_SKILLS,
 } from "./review.js";
 import { type LegacyProvider, reviewerFromLegacy } from "./reviewer-id.js";
+import {
+	AGENT_DEADLINE_MS,
+	type AgentRunEvent,
+} from "./reviewer-tools/loop.js";
+import type { ToolEnv } from "./reviewer-tools/tool-set.js";
 import { type ModelSelection, routeModel } from "./router.js";
 import {
 	type AuditFile,
@@ -105,6 +110,8 @@ export async function runAuditPass(opts: {
 	auth?: ResolvedAuth;
 	/** Computed notes placed after the repo context of every audit message. */
 	diffModelSection?: string;
+	/** Reviewer tools for the tool loop, handed to every agent; inert unless `REVIEWER_TUNING.toolLoop` is on. */
+	tools?: ToolEnv;
 }): Promise<{
 	review: ModelReview;
 	usage: PassUsage;
@@ -121,9 +128,19 @@ export async function runAuditPass(opts: {
 	agentReviews: { skill: string; review: ModelReview }[];
 	/** Tokens per skill (same names as `agentReviews`); values sum to `usage`. */
 	usageBySkill: Record<string, PassUsage>;
+	/** One event per agent that ran the tool loop. */
+	agentRuns: AgentRunEvent[];
 }> {
-	const { files, selection, extraInstructions, meta, auth, diffModelSection } =
-		opts;
+	const {
+		files,
+		selection,
+		extraInstructions,
+		meta,
+		auth,
+		diffModelSection,
+		tools,
+	} = opts;
+	const agentRuns: AgentRunEvent[] = [];
 	const reviews: ModelReview[] = [];
 	const agentReviews: { skill: string; review: ModelReview }[] = [];
 	const usage: PassUsage = { promptTokens: 0, completionTokens: 0 };
@@ -141,6 +158,7 @@ export async function runAuditPass(opts: {
 	let agentsAttempted = 0;
 
 	const batches = batchFiles(files);
+	const deadline = tools ? { atMs: Date.now() + AGENT_DEADLINE_MS } : undefined;
 
 	for (let batchIdx = 0; batchIdx < batches.length; batchIdx++) {
 		const batch = batches[batchIdx];
@@ -165,6 +183,8 @@ export async function runAuditPass(opts: {
 					skill,
 					await runAgent(skill, userMessage, selection, extraInstructions, {
 						auth,
+						...(tools ? { tools } : {}),
+						...(deadline ? { deadline } : {}),
 					}),
 				),
 		);
@@ -207,6 +227,7 @@ export async function runAuditPass(opts: {
 					review: o.review,
 				});
 				addUsage(skillName, o.usage);
+				if (o.agentRun) agentRuns.push(o.agentRun);
 				batchSucceeded += 1;
 			}
 		}
@@ -233,6 +254,7 @@ export async function runAuditPass(opts: {
 		agentsAttempted,
 		agentReviews,
 		usageBySkill,
+		agentRuns,
 	};
 }
 
