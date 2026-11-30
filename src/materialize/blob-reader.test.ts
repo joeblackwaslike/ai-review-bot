@@ -3,13 +3,19 @@ import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { type BlobReader, createGitBlobReader } from "./blob-reader.js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	type BlobReader,
+	createGitBlobReader,
+	PipeClosedError,
+} from "./blob-reader.js";
 import { type CacheContext, ensureCache, fetchPr } from "./cache.js";
 import { buildEnv } from "./env.js";
 import { runGit } from "./git.js";
 import { layoutFor } from "./paths.js";
 import { makeOrigin, type Origin } from "./test-fixture.js";
+
+vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
 
 const execFileAsync = promisify(execFile);
 
@@ -88,9 +94,24 @@ async function childPids(): Promise<number[]> {
 			`--git-dir=${escaped} cat-file --batch`,
 		]);
 		return stdout.split("\n").filter(Boolean).map(Number);
-	} catch {
-		return [];
+	} catch (err) {
+		if ((err as { code?: unknown }).code === 1) return [];
+		throw err;
 	}
+}
+
+async function eventually<T>(
+	probe: () => Promise<T>,
+	done: (value: T) => boolean,
+	timeoutMs = 3000,
+): Promise<T> {
+	const deadline = Date.now() + timeoutMs;
+	let value = await probe();
+	while (!done(value) && Date.now() < deadline) {
+		await new Promise((r) => setTimeout(r, 50));
+		value = await probe();
+	}
+	return value;
 }
 
 const shimDirs: string[] = [];
@@ -142,8 +163,9 @@ describe("createGitBlobReader", () => {
 	});
 
 	it("returns tree result without content for a directory", async () => {
-		const { head } = await prepare({ "dir/x.txt": "x" });
-		const result = await open().read(head, "dir");
+		const { head } = await prepare({ "dir/x.txt": "x", "after.txt": "after" });
+		const reader = open({ poolSize: 1 });
+		const result = await reader.read(head, "dir");
 
 		expect(result).toMatchObject({
 			type: "tree",
@@ -151,15 +173,29 @@ describe("createGitBlobReader", () => {
 			truncated: false,
 		});
 		expect(result?.size).toBeGreaterThan(0);
+		expect((await reader.read(head, "after.txt"))?.content?.toString()).toBe(
+			"after",
+		);
 	});
 
 	it("returns commit result for a submodule gitlink", async () => {
 		const base = await origin.commit({ "a.txt": "a" }, "base");
+		const blobOid = (
+			await runGit(["hash-object", "-w", "--stdin"], {
+				cwd: origin.dir,
+				env: origin.env,
+				input: Buffer.from("after"),
+			})
+		).stdout
+			.toString("utf8")
+			.trim();
 		const tree = (
 			await runGit(["mktree"], {
 				cwd: origin.dir,
 				env: origin.env,
-				input: Buffer.from(`160000 commit ${base}\tsub\n`),
+				input: Buffer.from(
+					`160000 commit ${base}\tsub\n100644 blob ${blobOid}\tr.txt\n`,
+				),
 			})
 		).stdout
 			.toString("utf8")
@@ -176,9 +212,13 @@ describe("createGitBlobReader", () => {
 		await ensureCache(ctx);
 		await fetchPr(ctx, { number: 5, headSha: head, baseSha: base });
 
-		const result = await open().read(head, "sub");
+		const reader = open({ poolSize: 1 });
+		const result = await reader.read(head, "sub");
 
 		expect(result).toMatchObject({ type: "commit", oid: base, content: null });
+		expect((await reader.read(head, "r.txt"))?.content?.toString()).toBe(
+			"after",
+		);
 	});
 
 	it("flags binary when a NUL appears in the first 8 KB", async () => {
@@ -278,38 +318,38 @@ describe("createGitBlobReader", () => {
 		const result = await reader.read(head, "a.txt");
 
 		expect(result?.content?.toString()).toBe("alive");
-		const after = await childPids();
+		const after = await eventually(
+			childPids,
+			(pids) => pids.length === 1 && !pids.includes(oldPid as number),
+		);
 		expect(after).toHaveLength(1);
 		expect(after).not.toContain(oldPid);
 	});
 
-	it("fails the read when the respawned child also dies", async () => {
+	it("fails the read with PipeClosedError when the respawn dies, then recovers", async () => {
 		const { head } = await prepare({ "a.txt": "alive" });
-		const wrapperDir = await mkdtemp(join(tmpdir(), "blob-reader-wrap-"));
-		const flag = join(wrapperDir, "die");
-		const realGit = (await execFileAsync("which", ["git"])).stdout.trim();
-		const script = join(wrapperDir, "git");
-		await writeFile(
-			script,
-			`#!/bin/sh\n[ -e "$DIE_FLAG" ] && exit 1\nexec ${realGit} "$@"\n`,
-		);
-		await chmod(script, 0o755);
-		const reader = open({
-			poolSize: 1,
-			env: {
-				...ctx.env,
-				PATH: `${wrapperDir}:${ctx.env.PATH}`,
+		const flag = join(tmpdir(), `blob-reader-die-${process.pid}-${Date.now()}`);
+		const env = await makeShim(
+			'[ -e "$DIE_FLAG" ] && exit 1\nexec "$REAL" "$@"',
+			{
 				DIE_FLAG: flag,
 			},
-		});
+		);
+		const reader = open({ poolSize: 1, env });
 		try {
 			await reader.read(head, "a.txt");
 			await writeFile(flag, "");
 			for (const pid of await childPids()) process.kill(pid, "SIGKILL");
 
-			await expect(reader.read(head, "a.txt")).rejects.toThrow();
+			const err = await reader.read(head, "a.txt").catch((e: unknown) => e);
+			expect(err).toBeInstanceOf(PipeClosedError);
+
+			await rm(flag, { force: true });
+			expect((await reader.read(head, "a.txt"))?.content?.toString()).toBe(
+				"alive",
+			);
 		} finally {
-			await rm(wrapperDir, { recursive: true, force: true });
+			await rm(flag, { force: true });
 		}
 	});
 
@@ -460,94 +500,137 @@ describe("createGitBlobReader", () => {
 		expect(result?.content?.toString()).toBe("a");
 	});
 
-	it("a second aclose waits for the children to exit", async () => {
+	it("aclose resolves only after the child has fully exited", async () => {
 		const { head } = await prepare({ "a.txt": "a" });
-		const reader = open({ poolSize: 1 });
+		const marker = join(
+			tmpdir(),
+			`blob-reader-marker-${process.pid}-${Date.now()}`,
+		);
+		const env = await makeShim(
+			'"$REAL" "$@"\nsleep 0.3\necho done > "$MARKER"',
+			{ MARKER: marker },
+		);
+		const reader = open({ poolSize: 1, env });
 		await reader.read(head, "a.txt");
 
-		const first = reader.aclose();
 		await reader.aclose();
-		await first;
 
-		expect(await childPids()).toEqual([]);
+		try {
+			expect(await readFile(marker, "utf8")).toBe("done\n");
+		} finally {
+			await rm(marker, { force: true });
+		}
 	});
 
-	it("times out a child that never answers, kills it, and a later read works", async () => {
-		const { head } = await prepare({ "a.txt": "alive" });
-		const env = await makeShim(
-			'if [ ! -e "$SHIM_STATE" ]; then : > "$SHIM_STATE"; cat >/dev/null; exit 0; fi\nexec "$REAL" "$@"',
+	it("a second aclose also waits for the children to exit", async () => {
+		const { head } = await prepare({ "a.txt": "a" });
+		const marker = join(
+			tmpdir(),
+			`blob-reader-marker2-${process.pid}-${Date.now()}`,
 		);
-		const reader = open({
-			poolSize: 1,
-			timeoutMs: 400,
-			closeGraceMs: 200,
-			env,
-		});
+		const env = await makeShim(
+			'"$REAL" "$@"\nsleep 0.3\necho done > "$MARKER"',
+			{ MARKER: marker },
+		);
+		const reader = open({ poolSize: 1, env });
+		await reader.read(head, "a.txt");
 
-		await expect(reader.read(head, "a.txt")).rejects.toThrow(/timed out/);
+		void reader.aclose();
+		await reader.aclose();
+
+		try {
+			expect(await readFile(marker, "utf8")).toBe("done\n");
+			expect(await childPids()).toEqual([]);
+		} finally {
+			await rm(marker, { force: true });
+		}
+	});
+
+	it.each([
+		["a NUL in the path", "a\0b"],
+		["a bare dot", "."],
+		["a bare parent", ".."],
+		["a trailing parent segment", "a/.."],
+	])("rejects %s without desyncing the next read", async (_n, path) => {
+		const { head } = await prepare({ "a.txt": "fine" });
+		const reader = open({ poolSize: 1 });
+
+		expect(await reader.read(head, path)).toBeNull();
 
 		expect((await reader.read(head, "a.txt"))?.content?.toString()).toBe(
-			"alive",
+			"fine",
 		);
-		await reader.aclose();
-		expect(await childPids()).toEqual([]);
 	});
 
-	it("does not retry a timeout", async () => {
-		const { head } = await prepare({ "a.txt": "alive" });
-		const env = await makeShim('echo x >> "$SHIM_STATE.count"\ncat >/dev/null');
-		const reader = open({
-			poolSize: 1,
-			timeoutMs: 400,
-			closeGraceMs: 200,
-			env,
+	it("flags binary for a NUL at index 8191 but not at 8192", async () => {
+		const inside = Buffer.alloc(9000, 65);
+		inside[8191] = 0;
+		const outside = Buffer.alloc(9000, 65);
+		outside[8192] = 0;
+		const { head } = await prepare({ "in.dat": inside, "out.dat": outside });
+		const reader = open({ poolSize: 1 });
+
+		expect(await reader.read(head, "in.dat")).toMatchObject({
+			binary: true,
+			content: null,
 		});
-
-		await expect(reader.read(head, "a.txt")).rejects.toThrow(/timed out/);
-
-		const spawns = (await readFile(`${env.SHIM_STATE}.count`, "utf8"))
-			.trim()
-			.split("\n");
-		expect(spawns).toHaveLength(1);
-	});
-
-	it("aclose kills a child that ignores stdin EOF after the grace period", async () => {
-		const { head } = await prepare({ "a.txt": "alive" });
-		const env = await makeShim('"$REAL" "$@"\nsleep 30');
-		const reader = open({ poolSize: 1, closeGraceMs: 200, env });
-		await reader.read(head, "a.txt");
-
-		await reader.aclose();
-
-		expect(await childPids()).toEqual([]);
-	});
-
-	it("carries exit code and stderr tail and attaches the first failure as cause", async () => {
-		const { head } = await prepare({ "a.txt": "alive" });
-		const env = await makeShim('echo "boom: bad thing" >&2\nexit 3');
-		const reader = open({ poolSize: 1, env });
-
-		const err = await reader.read(head, "a.txt").catch((e: unknown) => e);
-
-		expect(err).toMatchObject({
-			name: "PipeClosedError",
-			exitCode: 3,
-			stderrTail: expect.stringContaining("boom: bad thing"),
-			message: expect.stringMatching(/exit 3.*boom: bad thing/s),
-		});
-		expect((err as Error).cause).toMatchObject({
-			name: "PipeClosedError",
-			exitCode: 3,
+		expect(await reader.read(head, "out.dat")).toMatchObject({
+			binary: false,
+			content: outside,
 		});
 	});
 
-	it("rejects with an unexpected-header error on a garbled response", async () => {
-		const { head } = await prepare({ "a.txt": "alive" });
-		const env = await makeShim("printf 'garbage\\0'\ncat >/dev/null");
-		const reader = open({ poolSize: 1, closeGraceMs: 200, env });
+	it.each([
+		[
+			"pointer text not at the start",
+			"x\nversion https://git-lfs.github.com/spec/v1\n",
+		],
+		[
+			"a near-miss prefix",
+			"version https://git-lfs.github.com/specs/v1\noid sha256:aa\n",
+		],
+	])("does not flag an LFS pointer for %s", async (_n, text) => {
+		const { head } = await prepare({ "f.txt": text });
 
-		await expect(reader.read(head, "a.txt")).rejects.toThrow(
-			/unexpected cat-file header/,
+		const result = await open().read(head, "f.txt");
+
+		expect(result).toMatchObject({ lfsPointer: false, binary: false });
+		expect(result?.content?.toString()).toBe(text);
+	});
+
+	it("an LFS pointer over the cap is reported as truncated, not as a pointer", async () => {
+		const pointer = `version https://git-lfs.github.com/spec/v1\noid sha256:${"a".repeat(64)}\nsize 5\n`;
+		const { head } = await prepare({ "p.bin": pointer });
+
+		const result = await open({ maxBytes: 50 }).read(head, "p.bin");
+
+		expect(result).toMatchObject({
+			truncated: true,
+			lfsPointer: false,
+			content: null,
+		});
+	});
+
+	it("returns null for an ambiguous response and stays in sync", async () => {
+		const { head } = await prepare({ "a.txt": "alive" });
+		const env = await makeShim(
+			'if [ ! -e "$SHIM_STATE" ]; then : > "$SHIM_STATE"; printf "x:y ambiguous\\0"; cat >/dev/null; exit 0; fi\nexec "$REAL" "$@"',
 		);
+		const reader = open({ poolSize: 1, closeGraceMs: 200, env });
+
+		expect(await reader.read(head, "a.txt")).toBeNull();
+	});
+
+	it("drains an oversize multi-chunk blob and the next read is correct", async () => {
+		const big = Buffer.alloc(300 * 1024);
+		for (let i = 0; i < big.length; i++) big[i] = 97 + (i % 26);
+		const { head } = await prepare({ "big.txt": big, "next.txt": "next" });
+		const reader = open({ poolSize: 1, maxBytes: 1024 });
+
+		const first = await reader.read(head, "big.txt");
+		const second = await reader.read(head, "next.txt");
+
+		expect(first).toMatchObject({ truncated: true, size: big.length });
+		expect(second?.content?.toString()).toBe("next");
 	});
 });

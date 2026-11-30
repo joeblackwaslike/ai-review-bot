@@ -47,7 +47,8 @@ interface ExitInfo {
 	spawnError: string | null;
 }
 
-class PipeClosedError extends Error {
+/** Thrown when a `git cat-file` child exits or closes its pipe mid-request, even after one respawn. */
+export class PipeClosedError extends Error {
 	readonly exitCode: number | null;
 	readonly signal: NodeJS.Signals | null;
 	readonly stderrTail: string;
