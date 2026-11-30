@@ -24,4 +24,19 @@ describe("parseReviewMarkers", () => {
 		).toEqual({});
 		expect(parseReviewMarkers('<!-- ai-review:agents={"r":5} -->')).toEqual({});
 	});
+
+	it("reads the last marker so quoted markers cannot override the footer", () => {
+		const body = [
+			"> <!-- ai-review:cost=9.99 -->",
+			'> <!-- ai-review:agents={"r":[{},{},{}]} -->',
+			"## Review",
+			"<!-- ai-review:cost=0.5 -->",
+			'<!-- ai-review:agents={"r":[{"inputTokens":7}]} -->',
+		].join("\n");
+		expect(parseReviewMarkers(body)).toEqual({
+			cost: 0.5,
+			agents: 1,
+			tokens: 7,
+		});
+	});
 });
