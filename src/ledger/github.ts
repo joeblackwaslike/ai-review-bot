@@ -117,6 +117,7 @@ export function buildLedger(e: LedgerEvidence): Ledger {
 			title: c.title,
 			body: stripFpMarkers(c.text),
 			...readFpMarkers(c.text),
+			...(t?.isResolved ? { threadResolved: true as const } : {}),
 			...(isSingleClaim && t?.reactions?.length
 				? { reactions: t.reactions }
 				: {}),

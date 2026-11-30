@@ -6694,6 +6694,120 @@ describe("buildReview ledger suppression", () => {
 			expect(decision?.body ?? "").not.toContain("open held");
 		});
 
+		describe("holding an open entry no carried finding stands behind", () => {
+			const patchOf = (middle: string) =>
+				[
+					"@@ -1,2 +1,4 @@",
+					" const first = loadTokens();",
+					`+${middle}`,
+					" const third = store.set(key, value);",
+					" const fourth = store.flush(key);",
+				].join("\n");
+			const ORIGINAL = patchOf("const second = tokenCache.get(key);");
+			const fpOf = (patch: string) =>
+				anchorFingerprint({
+					category: repeat.category,
+					path: "src/review.ts",
+					line: 2,
+					patch,
+				}) ?? "";
+			const withFp = (fp: string) => ({
+				...ownComment,
+				body: `${ownComment.body}\n\n<!-- ai-review:fp=${fp} -->`,
+			});
+			const run = (comment: typeof ownComment, patch: string) =>
+				buildReview({
+					octokit: ledgerOctokit({
+						reviews: [round0, round1],
+						comments: [comment],
+						threadNodes: [threadOn(comment)],
+						patch,
+					}),
+					...baseContext,
+				});
+			const repeatRound = () =>
+				routeAgents(
+					{ "code-reviewer.md": onlyRepeat("REQUEST_CHANGES") },
+					onlyRepeat(),
+				);
+
+			it("holds it at an unchanged anchor, and keeps it in the body and carry marker", async () => {
+				repeatRound();
+
+				const decision = await run(withFp(fpOf(ORIGINAL)), ORIGINAL);
+
+				expect(decision?.comments).toEqual([]);
+				expect(decision?.event).toBe("REQUEST_CHANGES");
+				expect(decision?.body).toContain(CARRIED);
+				expect(decision?.body).toContain("<!-- ai-review:carry=r0:c11:0 -->");
+			});
+
+			it("does not approve a following clean round over the held finding", async () => {
+				repeatRound();
+				const heldDecision = await run(withFp(fpOf(ORIGINAL)), ORIGINAL);
+				if (!heldDecision) throw new Error("expected a posted review");
+				const held = posted(heldDecision, 102);
+				routeAgents({}, nothing);
+
+				const next = await buildReview({
+					octokit: ledgerOctokit({
+						reviews: [round0, round1, held.review],
+						comments: [withFp(fpOf(ORIGINAL)), ...held.comments],
+						threadNodes: [threadOn(withFp(fpOf(ORIGINAL)))],
+						patch: ORIGINAL,
+					}),
+					...baseContext,
+					headSha: NEXT_SHA,
+				});
+
+				expect(next?.event).not.toBe("APPROVE");
+				expect(next?.body).toContain(CARRIED);
+			});
+
+			it("posts it when the anchor changed", async () => {
+				repeatRound();
+				const changed = patchOf("const second = somethingElseEntirely(key);");
+
+				const decision = await run(withFp(fpOf(ORIGINAL)), changed);
+
+				expect(decision?.comments).toEqual([
+					expect.objectContaining({ path: "src/review.ts", line: 2 }),
+				]);
+			});
+
+			it("posts it when the entry has no fingerprint", async () => {
+				repeatRound();
+
+				const decision = await run(ownComment, ORIGINAL);
+
+				expect(decision?.comments).toEqual([
+					expect.objectContaining({ path: "src/review.ts", line: 2 }),
+				]);
+			});
+
+			it("posts it when the bot resolved the entry", async () => {
+				repeatRound();
+
+				const decision = await buildReview({
+					octokit: ledgerOctokit({
+						reviews: [round0, round1],
+						comments: [withFp(fpOf(ORIGINAL))],
+						threadNodes: [
+							threadOn(withFp(fpOf(ORIGINAL)), {
+								resolvedBy: "ai-review-bot",
+							}),
+						],
+						patch: ORIGINAL,
+					}),
+					...baseContext,
+				});
+
+				expect(decision?.comments).toEqual([
+					expect.objectContaining({ path: "src/review.ts", line: 2 }),
+				]);
+			});
+		});
+
 		it("posts a restatement of a finding the bot resolved in an earlier round", async () => {
 			routeAgents({}, onlyRepeat());
 

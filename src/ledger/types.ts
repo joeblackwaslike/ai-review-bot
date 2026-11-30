@@ -29,6 +29,8 @@ export interface LedgerEntry {
 	evidence: string[];
 	/** Fixed only by a bare reply with no commit reference; a P0/P1 restatement still posts. */
 	bare?: boolean;
+	/** The comment's thread is resolved on GitHub, by the bot or anyone else; an open entry in a resolved thread is not held. */
+	threadResolved?: true;
 }
 
 export type Ledger = LedgerEntry[];
