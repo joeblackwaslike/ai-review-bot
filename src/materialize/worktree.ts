@@ -1,4 +1,6 @@
+import type { Dirent } from "node:fs";
 import {
+	lstat,
 	mkdir,
 	readdir,
 	readFile,
@@ -8,14 +10,14 @@ import {
 	writeFile,
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { assertSha, type CacheContext } from "./cache.js";
+import { assertPositiveInt, assertSha, type CacheContext } from "./cache.js";
 import { GitError, runGit } from "./git.js";
-import { tryLock, withLock } from "./lock.js";
+import { isErrno, type LockHandle, tryLock, withLock } from "./lock.js";
 
 const WT_NAME_RE = /^wt-(\d+)$/;
-const PYRIGHT_TABLES = ["tool.pyright", "tool.basedpyright"];
-const SKIPPED_DIRS = new Set([".git", "node_modules", ".serena"]);
-const TABLE_HEADER_RE = /^\[\[?([^\]]+)\]\]?\s*(?:#.*)?$/;
+const SANITIZE_SKIPPED_DIRS = new Set([".git", ".serena"]);
+const PYRIGHT_TEXT_RE = /pyright|\\u/i;
+const MAX_PYPROJECT_BYTES = 1024 * 1024;
 
 interface WorktreeMeta {
 	lastPr: number | null;
@@ -30,16 +32,6 @@ interface WorktreeRef {
 
 const poolLockName = (ctx: CacheContext) => `${ctx.repoId}.pool`;
 const wtLockName = (ctx: CacheContext, n: number) => `${ctx.repoId}.wt-${n}`;
-
-function assertPositiveInt(label: string, value: number): void {
-	if (!Number.isSafeInteger(value) || value <= 0) {
-		throw new Error(`invalid ${label}: expected a positive integer`);
-	}
-}
-
-function isErrno(err: unknown, code: string): boolean {
-	return err instanceof Error && "code" in err && err.code === code;
-}
 
 async function exists(path: string): Promise<boolean> {
 	try {
@@ -78,17 +70,25 @@ async function readMeta(
 		if (isErrno(err, "ENOENT")) return null;
 		throw err;
 	}
+	let parsed: unknown;
 	try {
-		const parsed: Partial<WorktreeMeta> = JSON.parse(raw);
-		return {
-			lastPr: typeof parsed.lastPr === "number" ? parsed.lastPr : null,
-			lastMergeBase:
-				typeof parsed.lastMergeBase === "string" ? parsed.lastMergeBase : null,
-			lastUsedAt: typeof parsed.lastUsedAt === "number" ? parsed.lastUsedAt : 0,
-		};
+		parsed = JSON.parse(raw);
 	} catch {
 		return null;
 	}
+	if (typeof parsed !== "object" || parsed === null) return null;
+	const { lastPr, lastMergeBase, lastUsedAt } = parsed as Record<
+		string,
+		unknown
+	>;
+	return {
+		lastPr: Number.isSafeInteger(lastPr) ? (lastPr as number) : null,
+		lastMergeBase: typeof lastMergeBase === "string" ? lastMergeBase : null,
+		lastUsedAt:
+			typeof lastUsedAt === "number" && Number.isFinite(lastUsedAt)
+				? lastUsedAt
+				: 0,
+	};
 }
 
 async function writeMeta(
@@ -99,8 +99,13 @@ async function writeMeta(
 	const path = ctx.layout.wtMeta(ctx.repoId, n);
 	await mkdir(dirname(path), { recursive: true });
 	const tmp = `${path}.tmp`;
-	await writeFile(tmp, JSON.stringify(meta));
-	await rename(tmp, path);
+	try {
+		await writeFile(tmp, JSON.stringify(meta));
+		await rename(tmp, path);
+	} catch (err) {
+		await rm(tmp, { force: true }).catch(() => {});
+		throw err;
+	}
 }
 
 async function discardWorktree(ctx: CacheContext, n: number): Promise<void> {
@@ -115,6 +120,7 @@ async function discardWorktree(ctx: CacheContext, n: number): Promise<void> {
 	await rm(path, { recursive: true, force: true });
 	await rm(layout.wtReady(repoId, n), { force: true });
 	await rm(layout.wtMeta(repoId, n), { force: true });
+	await rm(`${layout.wtMeta(repoId, n)}.tmp`, { force: true });
 	await runGit(["worktree", "prune"], { gitDir, env });
 }
 
@@ -153,16 +159,31 @@ async function nextIndex(ctx: CacheContext): Promise<number> {
 
 /**
  * Adds a worktree to the pool (spec section 7) at the next free index, under
- * the repo's pool lock. Checks out `defaultBranchSha` with `/.serena/` sparse-
+ * the repo's pool lock. Checks out `sha` (the default branch tip) with `/.serena/` sparse-
  * excluded and writes the `.ready` marker last.
  */
 export async function createWorktree(
 	ctx: CacheContext,
-	defaultBranchSha: string,
+	sha: string,
 ): Promise<{ n: number; path: string }> {
 	return withLock(ctx.layout.lockDir, poolLockName(ctx), async () =>
-		buildWorktree(ctx, await nextIndex(ctx), defaultBranchSha),
+		buildWorktree(ctx, await nextIndex(ctx), sha),
 	);
+}
+
+async function releaseAfter<T>(
+	handle: LockHandle,
+	fn: () => Promise<T>,
+): Promise<T> {
+	let result: T;
+	try {
+		result = await fn();
+	} catch (err) {
+		await handle.release().catch(() => {});
+		throw err;
+	}
+	await handle.release();
+	return result;
 }
 
 async function defaultBranchSha(ctx: CacheContext): Promise<string> {
@@ -216,11 +237,7 @@ export async function leaseWorktree(
 				pooled++;
 				continue;
 			}
-			try {
-				await discardWorktree(ctx, n);
-			} finally {
-				await guard.release();
-			}
+			await releaseAfter(guard, () => discardWorktree(ctx, n));
 		}
 		candidates.sort(
 			(a, b) =>
@@ -229,13 +246,16 @@ export async function leaseWorktree(
 		);
 		for (const { n } of candidates) {
 			const handle = await tryLock(layout.lockDir, wtLockName(ctx, n));
-			if (handle !== null) {
+			if (handle === null) continue;
+			if (await exists(layout.wtReady(repoId, n))) {
 				return {
 					n,
 					path: layout.wtDir(repoId, n),
 					release: () => handle.release(),
 				};
 			}
+			pooled--;
+			await releaseAfter(handle, () => discardWorktree(ctx, n));
 		}
 		if (pooled >= max) return null;
 		const n = await nextIndex(ctx);
@@ -251,74 +271,32 @@ export async function leaseWorktree(
 	});
 }
 
-function normalizeKey(raw: string): string {
-	return raw.replace(/["'\s]/g, "");
-}
-
-function isPyrightName(name: string): boolean {
-	return PYRIGHT_TABLES.some((t) => name === t || name.startsWith(`${t}.`));
-}
-
-function bracketDelta(line: string): number {
-	const bare = line
-		.replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, "")
-		.replace(/#.*$/, "");
-	let delta = 0;
-	for (const ch of bare) {
-		if (ch === "[" || ch === "{") delta++;
-		else if (ch === "]" || ch === "}") delta--;
+async function shouldDeletePyproject(
+	full: string,
+	entry: Dirent,
+): Promise<boolean> {
+	if (!entry.isFile()) return true;
+	try {
+		if ((await lstat(full)).size > MAX_PYPROJECT_BYTES) return true;
+		return PYRIGHT_TEXT_RE.test(await readFile(full, "utf8"));
+	} catch {
+		return true;
 	}
-	return delta;
-}
-
-/**
- * Removes the `[tool.pyright]` and `[tool.basedpyright]` tables (including
- * sub-tables, dotted keys and multi-line values) from pyproject.toml text.
- * Line-based, not a TOML parser: multi-line strings are not tracked, so a
- * line inside one that looks like a table header is misread.
- */
-export function stripPyrightTables(toml: string): string {
-	const out: string[] = [];
-	let table = "";
-	let dropTable = false;
-	let depth = 0;
-	let dropStatement = false;
-	for (const raw of toml.split(/(?<=\n)/)) {
-		const line = raw.trim();
-		if (depth > 0) {
-			depth += bracketDelta(line);
-			if (!dropStatement) out.push(raw);
-			continue;
-		}
-		const header = TABLE_HEADER_RE.exec(line);
-		if (header) {
-			table = normalizeKey(header[1] ?? "");
-			dropTable = isPyrightName(table);
-			if (!dropTable) out.push(raw);
-			continue;
-		}
-		const eq = line.indexOf("=");
-		const key = eq > 0 ? normalizeKey(line.slice(0, eq)) : "";
-		dropStatement =
-			dropTable ||
-			(key !== "" && isPyrightName(table === "" ? key : `${table}.${key}`));
-		depth = Math.max(0, bracketDelta(eq > 0 ? line.slice(eq + 1) : line));
-		if (!dropStatement) out.push(raw);
-	}
-	return out.join("");
 }
 
 async function sanitizeUntrusted(dir: string): Promise<void> {
 	for (const entry of await readdir(dir, { withFileTypes: true })) {
 		const full = join(dir, entry.name);
 		if (entry.isDirectory()) {
-			if (!SKIPPED_DIRS.has(entry.name)) await sanitizeUntrusted(full);
-		} else if (entry.isFile() && entry.name === "pyrightconfig.json") {
+			if (!SANITIZE_SKIPPED_DIRS.has(entry.name)) await sanitizeUntrusted(full);
+			continue;
+		}
+		const lower = entry.name.toLowerCase();
+		if (
+			lower === "pyrightconfig.json" ||
+			(lower === "pyproject.toml" && (await shouldDeletePyproject(full, entry)))
+		) {
 			await rm(full, { force: true });
-		} else if (entry.isFile() && entry.name === "pyproject.toml") {
-			const before = await readFile(full, "utf8");
-			const after = stripPyrightTables(before);
-			if (after !== before) await writeFile(full, after);
 		}
 	}
 }
@@ -327,8 +305,11 @@ async function sanitizeUntrusted(dir: string): Promise<void> {
  * Per-PR update (spec section 7): force-checks out the head and cleans
  * untracked files, keeping `node_modules` and `.serena`. Call while holding the
  * worktree lease. On failure removes `.ready` and returns `worktree_broken`.
- * Untrusted runs also lose pyright config that could make a language server
- * run repo-controlled programs. Records the PR and merge-base for lease affinity.
+ * Untrusted runs delete every `pyrightconfig.json` and every `pyproject.toml`
+ * that mentions pyright, uses a unicode escape, is a link, is unreadable or
+ * exceeds 1 MB (fail closed: a language server could otherwise run
+ * repo-controlled programs). `.ready` is removed first and rewritten only after
+ * every step succeeded. Records the PR and merge-base for lease affinity.
  */
 export async function updateWorktree(
 	wt: { n: number; path: string },
@@ -339,7 +320,7 @@ export async function updateWorktree(
 		prNumber: number;
 		untrusted: boolean;
 	},
-): Promise<"ok" | "worktree_broken"> {
+): Promise<{ status: "ok" } | { status: "worktree_broken"; error: GitError }> {
 	assertSha("headSha", a.headSha);
 	assertSha("mergeBase", a.mergeBase);
 	assertPositiveInt("PR number", a.prNumber);
@@ -347,6 +328,7 @@ export async function updateWorktree(
 	if (wt.path !== layout.wtDir(repoId, wt.n)) {
 		throw new Error("worktree path does not match the layout path");
 	}
+	await rm(layout.wtReady(repoId, wt.n), { force: true });
 	try {
 		await runGit(["checkout", "--detach", "--force", a.headSha], {
 			cwd: wt.path,
@@ -358,8 +340,8 @@ export async function updateWorktree(
 		});
 		if (a.untrusted) await sanitizeUntrusted(wt.path);
 	} catch (err) {
-		await rm(layout.wtReady(repoId, wt.n), { force: true });
-		if (err instanceof GitError) return "worktree_broken";
+		if (err instanceof GitError)
+			return { status: "worktree_broken", error: err };
 		throw err;
 	}
 	await writeMeta(ctx, wt.n, {
@@ -367,5 +349,6 @@ export async function updateWorktree(
 		lastMergeBase: a.mergeBase,
 		lastUsedAt: Date.now(),
 	});
-	return "ok";
+	await writeFile(layout.wtReady(repoId, wt.n), "");
+	return { status: "ok" };
 }

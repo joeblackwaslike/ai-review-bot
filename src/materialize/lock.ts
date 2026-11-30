@@ -36,7 +36,8 @@ export class LockTimeoutError extends Error {
 	}
 }
 
-function isErrno(err: unknown, code: string): boolean {
+/** True when `err` is a Node error with the given errno `code`. */
+export function isErrno(err: unknown, code: string): boolean {
 	return err instanceof Error && "code" in err && err.code === code;
 }
 

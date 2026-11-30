@@ -16,7 +16,8 @@ export interface CacheContext {
 const lockName = (ctx: CacheContext) => `${ctx.repoId}.git`;
 const BRANCH_RE = /^[A-Za-z0-9._/-]+$/;
 
-function assertPositiveInt(label: string, value: number): void {
+/** Throws unless `value` is a positive safe integer. */
+export function assertPositiveInt(label: string, value: number): void {
 	if (!Number.isSafeInteger(value) || value <= 0) {
 		throw new Error(`invalid ${label}: expected a positive integer`);
 	}

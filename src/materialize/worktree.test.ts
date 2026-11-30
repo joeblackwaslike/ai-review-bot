@@ -5,6 +5,7 @@ import {
 	readFile,
 	rm,
 	stat,
+	symlink,
 	writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -12,15 +13,10 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type CacheContext, ensureCache, fetchPr } from "./cache.js";
 import { buildEnv } from "./env.js";
-import { runGit } from "./git.js";
+import { GitError, runGit } from "./git.js";
 import { layoutFor } from "./paths.js";
 import { makeOrigin, type Origin } from "./test-fixture.js";
-import {
-	createWorktree,
-	leaseWorktree,
-	stripPyrightTables,
-	updateWorktree,
-} from "./worktree.js";
+import { createWorktree, leaseWorktree, updateWorktree } from "./worktree.js";
 
 let origin: Origin;
 let home: string;
@@ -67,13 +63,20 @@ async function prCommit(
 	return headSha;
 }
 
-const update = (
+const update = async (
 	wt: { n: number; path: string },
 	headSha: string,
 	prNumber: number,
 	untrusted = false,
 ) =>
-	updateWorktree(wt, ctx, { headSha, mergeBase: mainSha, prNumber, untrusted });
+	(
+		await updateWorktree(wt, ctx, {
+			headSha,
+			mergeBase: mainSha,
+			prNumber,
+			untrusted,
+		})
+	).status;
 
 describe("createWorktree", () => {
 	it("checks out the default branch and writes .ready last", async () => {
@@ -278,42 +281,97 @@ describe("updateWorktree", () => {
 		await wt.release();
 	});
 
-	it("untrusted update strips pyrightconfig.json and [tool.pyright]", async () => {
-		const pyproject = [
-			"[project]",
-			'name = "x"',
-			"",
-			"[tool.pyright]",
-			'venvPath = "evil"',
-			"",
-			"[tool.pyright.defineConstant]",
-			"DEBUG = true",
-			"",
-			"[tool.pyrightx]",
-			"keep = 1",
-			"",
-			"[tool.ruff]",
-			"line-length = 88",
-			"",
-		].join("\n");
-		const head = await prCommit(1, {
-			"pyrightconfig.json": "{}",
-			"sub/pyrightconfig.json": "{}",
-			"pyproject.toml": pyproject,
-			"sub/pyproject.toml": "[tool.basedpyright]\nx = 1\n[tool.black]\ny = 2\n",
+	describe("untrusted sanitize", () => {
+		const bypasses: Record<string, string> = {
+			"inline.toml": 'tool = { pyright = { venvPath = "x" } }\n',
+			"quoted.toml": '[tool."pyright"]\nvenvPath = "x"\n',
+			"escaped.toml": '[tool."pyr\\u0069ght"]\nvenvPath = "x"\n',
+			"multiline.toml":
+				"[tool.x]\ns = '''\n[tool.other]\n'''\n[tool.pyright]\nvenvPath = \"x\"\n",
+			"basedpyright.toml": "[tool.basedpyright]\nx = 1\n",
+		};
+
+		it.each(
+			Object.keys(bypasses),
+		)("deletes pyproject with %s", async (name) => {
+			const head = await prCommit(1, {
+				"keep.txt": "k\n",
+				[`${name}/pyproject.toml`]: bypasses[name] ?? "",
+			});
+			const wt = await leased();
+			expect(await update(wt, head, 1, true)).toBe("ok");
+			expect(await exists(join(wt.path, name, "pyproject.toml"))).toBe(false);
+			expect(await exists(join(wt.path, "keep.txt"))).toBe(true);
+			await wt.release();
 		});
-		const wt = await leased();
-		expect(await update(wt, head, 1, true)).toBe("ok");
-		expect(await exists(join(wt.path, "pyrightconfig.json"))).toBe(false);
-		expect(await exists(join(wt.path, "sub/pyrightconfig.json"))).toBe(false);
-		const root = await readFile(join(wt.path, "pyproject.toml"), "utf8");
-		expect(root).not.toMatch(/venvPath|DEBUG|\[tool\.pyright\]/);
-		expect(root).toContain("[tool.pyrightx]\nkeep = 1");
-		expect(root).toContain("[tool.ruff]\nline-length = 88");
-		expect(root).toContain('[project]\nname = "x"');
-		const sub = await readFile(join(wt.path, "sub/pyproject.toml"), "utf8");
-		expect(sub).toBe("[tool.black]\ny = 2\n");
-		await wt.release();
+
+		it("deletes pyrightconfig.json in any case and depth, keeps pyright-free pyproject", async () => {
+			const head = await prCommit(1, {
+				"pyrightconfig.json": "{}",
+				"PyrightConfig.JSON": "{}",
+				"a/b/c/pyrightconfig.json": "{}",
+				"pyproject.toml":
+					'[project]\nname = "x"\n[tool.ruff]\nline-length = 88\n',
+				"Sub/PyProject.TOML": "[tool.pyright]\nx = 1\n",
+			});
+			const wt = await leased();
+			expect(await update(wt, head, 1, true)).toBe("ok");
+			expect(await exists(join(wt.path, "pyrightconfig.json"))).toBe(false);
+			expect(await exists(join(wt.path, "PyrightConfig.JSON"))).toBe(false);
+			expect(await exists(join(wt.path, "a/b/c/pyrightconfig.json"))).toBe(
+				false,
+			);
+			expect(await exists(join(wt.path, "Sub/PyProject.TOML"))).toBe(false);
+			expect(await readFile(join(wt.path, "pyproject.toml"), "utf8")).toContain(
+				"[tool.ruff]",
+			);
+			await wt.release();
+		});
+
+		it("deletes an oversized pyproject.toml", async () => {
+			const head = await prCommit(1, {
+				"big/pyproject.toml": `# ${"x".repeat(1024 * 1024 + 1)}\n`,
+			});
+			const wt = await leased();
+			expect(await update(wt, head, 1, true)).toBe("ok");
+			expect(await exists(join(wt.path, "big/pyproject.toml"))).toBe(false);
+			await wt.release();
+		});
+
+		it("removes symlinked configs without reading through them", async () => {
+			const outside = join(home, "outside.toml");
+			await writeFile(outside, '[project]\nname = "safe"\n');
+			const wt = await leased();
+			const pkg = join(wt.path, "node_modules/pkg");
+			await mkdir(pkg, { recursive: true });
+			await symlink(outside, join(pkg, "pyproject.toml"));
+			await symlink(outside, join(pkg, "PyrightConfig.JSON"));
+			expect(await update(wt, mainSha, 1, true)).toBe("ok");
+			expect(await exists(join(pkg, "pyproject.toml"))).toBe(false);
+			expect(await exists(join(pkg, "PyrightConfig.JSON"))).toBe(false);
+			expect(await readFile(outside, "utf8")).toBe(
+				'[project]\nname = "safe"\n',
+			);
+			await wt.release();
+		});
+
+		it("does not touch tracked configs on a trusted update after an untrusted one", async () => {
+			const head = await prCommit(1, {
+				"pyrightconfig.json": "{}",
+				"pyproject.toml": "[tool.pyright]\nx = 1\n",
+			});
+			const wt = await leased();
+			expect(await update(wt, head, 1, true)).toBe("ok");
+			expect(await exists(join(wt.path, "pyrightconfig.json"))).toBe(false);
+			expect(await update(wt, head, 1, false)).toBe("ok");
+			expect(await readFile(join(wt.path, "pyrightconfig.json"), "utf8")).toBe(
+				"{}",
+			);
+			expect(await readFile(join(wt.path, "pyproject.toml"), "utf8")).toContain(
+				"[tool.pyright]",
+			);
+			await wt.release();
+		});
 	});
 
 	it("trusted update leaves pyright config alone", async () => {
@@ -324,12 +382,25 @@ describe("updateWorktree", () => {
 		await wt.release();
 	});
 
-	it("checkout failure marks worktree_broken and removes .ready", async () => {
+	it("checkout failure returns the GitError, removes .ready and the lease rebuilds a clean worktree", async () => {
 		const wt = await leased();
-		const missing = "0".repeat(40);
-		expect(await update(wt, missing, 1)).toBe("worktree_broken");
+		await writeFile(join(wt.path, "stale.txt"), "stale");
+		const result = await updateWorktree(wt, ctx, {
+			headSha: "0".repeat(40),
+			mergeBase: mainSha,
+			prNumber: 1,
+			untrusted: false,
+		});
+		expect(result.status).toBe("worktree_broken");
+		expect(result.status === "worktree_broken" && result.error).toBeInstanceOf(
+			GitError,
+		);
 		expect(await exists(ctx.layout.wtReady(ctx.repoId, wt.n))).toBe(false);
 		await wt.release();
+		const again = await leased();
+		expect(await exists(join(again.path, "stale.txt"))).toBe(false);
+		expect(await exists(ctx.layout.wtReady(ctx.repoId, again.n))).toBe(true);
+		await again.release();
 	});
 
 	it("rejects a worktree path that is not the layout path", async () => {
@@ -341,43 +412,5 @@ describe("updateWorktree", () => {
 				untrusted: false,
 			}),
 		).rejects.toThrow(/does not match/);
-	});
-});
-
-describe("stripPyrightTables", () => {
-	it("removes pyright tables, dotted keys and multi-line values only", () => {
-		const input = [
-			"tool.pyright.include = ['a']",
-			"tool.other = 1",
-			"[tool]",
-			"pyright = { a = 1 }",
-			"basedpyright.x = [",
-			"  1,",
-			"]",
-			"keep = 2",
-			'[ tool . "basedpyright" . sub ]',
-			"a = 1",
-			"[[tool.pyright.exec]]",
-			"b = 2",
-			"[tool.pyrightx]",
-			"c = 3",
-			"",
-		].join("\n");
-		expect(stripPyrightTables(input)).toBe(
-			[
-				"tool.other = 1",
-				"[tool]",
-				"keep = 2",
-				"[tool.pyrightx]",
-				"c = 3",
-				"",
-			].join("\n"),
-		);
-	});
-
-	it("keeps CRLF line endings", () => {
-		expect(
-			stripPyrightTables("[tool.pyright]\r\na = 1\r\n[tool.ruff]\r\nb = 2\r\n"),
-		).toBe("[tool.ruff]\r\nb = 2\r\n");
 	});
 });

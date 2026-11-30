@@ -399,6 +399,8 @@ git -C "$WT" clean -ffdx -e node_modules -e .serena
 - Untrusted runs only (ephemeral sandbox): after checkout, sanitize tool config that can make a language server execute repo-controlled programs (§9): delete `pyrightconfig.json` files and remove the `[tool.pyright]` and `[tool.basedpyright]` tables from `pyproject.toml` files (edit with a TOML library). The sandbox is throwaway, so editing the checkout is fine.
 - Afterwards, record the PR number and `MERGE_BASE` in `meta/<repo_id>/wt-<n>.json` (and in Redis on Vercel) for lease affinity.
 
+**TypeScript port deviations.** Untrusted runs delete rather than edit tool config: every `pyrightconfig.json`, and every `pyproject.toml` that mentions pyright, contains a `\u` escape, is a symlink or other non-file, is unreadable or is over 1 MB (names matched case-insensitively, at any depth, `node_modules` included). The deletion fails closed because the line-based table edit was bypassable (inline tables, quoted keys, multi-line strings) and no TOML library is a dependency. The forced checkout of the next update restores the files.
+
 ## 8. Agent file access
 
 **Diff** (computed in the job against `CACHE`, written to `$JOBDIR`):
