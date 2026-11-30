@@ -42,7 +42,7 @@ Not known: whether 17-round threads still occur after the code changes since Aug
 
 ## Design
 
-Phase 0, baseline. Add a script under `scripts/` that, for a list of PRs, prints rounds per bot (the bot's submitted reviews from the reviews API), comments per round by severity, and repeat share (title and body similarity against earlier comments of the same bot). Agent count is not recoverable from GitHub, so it is not reported. Run it on the last 30 merged PRs. Re-run it after each phase. The script is a read-only `gh` reader.
+Phase 0, baseline. Add a script under `scripts/` that, for a list of PRs, prints rounds per bot (the bot's submitted reviews from the reviews API), comments per round by severity, and repeat share (title and body similarity against earlier comments of the same bot). The script counts posted inline comments per severity, so a P3 "dropped" is the before and after count of posted P3 comments. Token cost and agent count come from the cost and agents markers in each bot review body. Findings that appear only in a review body are not counted (known limitation). Run it on the last 30 merged PRs. Re-run it after each phase. The script is a read-only `gh` reader.
 
 Phase 1, config and skill list.
 
@@ -74,7 +74,7 @@ Tests are written first and watched failing.
 
 ## Risks
 
-- `minSeverity: P2` hides P3 findings that a reader values. One-line revert. The Phase 0 script shows how many were dropped.
+- `minSeverity: P2` hides P3 findings that a reader values. One-line revert. The Phase 0 script shows how many were dropped, as the before and after count of posted P3 comments.
 - Holding open findings could hide a real regression at the same location. The anchor-fingerprint check, the P0 and P1 exception and the durability test cover the common cases. A fix made outside the anchor window leaves an old open entry held, which is why resolved entries are never re-admitted.
 - The August evidence may not describe today. Phase 0 checks before any code change ships.
 

@@ -98,6 +98,12 @@ describe("the repository's own .ai-review.yaml", () => {
 	it("disables only known skills and floors findings at P2", () => {
 		const { config } = loadConfig({ env: {} });
 		expect(config.review.minSeverity).toBe("P2");
+		expect([...config.review.disabledSkills].sort()).toEqual([
+			"architect-review",
+			"comment-analyzer",
+			"type-design-analyzer",
+		]);
+		expect(config.review.disabledSkills).not.toContain("security-auditor");
 		for (const name of config.review.disabledSkills)
 			expect(SKILL_NAMES.has(name)).toBe(true);
 	});

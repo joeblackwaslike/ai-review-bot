@@ -67,7 +67,7 @@
 **Interfaces:**
 - Produces: `BARE_FIXED: RegExp` (a short reply of fixed, done, addressed or resolved, not negated); `ReplyDisposition` gains `bare?: boolean`, set when only a bare match produced `fixed`. The newest decider reply decides: a later reply matching a reopen pattern ("not fixed", "still broken", "still an issue") yields no `fixed`.
 
-- [ ] Step 1: tests: "fixed", "Done." match as bare; "addressed in abc123" matches as a commit-ref fix, not bare; "not fixed" and "fixed? no" do not match; "fixed" then "actually, this is not fixed" is not `fixed`; suppression: a bare-fixed entry suppresses a P2 restatement and lets a P1 one post.
+- [ ] Step 1: tests: "fixed", "Done." match as bare; "addressed in abc123d" matches as a commit-ref fix, not bare; "not fixed" and "fixed? no" do not match; "fixed" then "actually, this is not fixed" is not `fixed`; suppression: a bare-fixed entry suppresses a P2 restatement and lets a P1 one post.
 - [ ] Step 2: see them fail.
 - [ ] Step 3: implement, and carry `bare` through to the ledger entry so `suppress.ts` can apply the P0/P1 exception.
 - [ ] Step 4: gate, commit `feat(ledger): treat a bare fixed reply as fixed below P1`.
