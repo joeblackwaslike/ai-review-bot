@@ -209,7 +209,7 @@ async function expectNoStagingLeaks(): Promise<void> {
 		gitDir: ctx.layout.cacheDir(ctx.repoId),
 		env: ctx.env,
 	});
-	expect(stdout.toString("utf8")).not.toMatch(/\/tmp\/pyenv-/);
+	expect(stdout.toString("utf8")).not.toContain(ctx.layout.tmpDir);
 }
 
 const syncCalls = (calls: string[]) =>
