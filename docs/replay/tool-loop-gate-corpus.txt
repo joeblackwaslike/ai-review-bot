@@ -1,4 +1,4 @@
-# Frozen corpus for the tool loop gate, 2026-11-30. Generated: cd src/replay/fixtures; for each *.labels.json keep files with >=1 fixed or rejected label, strip .labels.json, sort. 46 ids.
+# Frozen corpus for the tool loop gate, 2026-11-30. Generated: cd src/replay/fixtures; for each *.labels.json keep files with >=1 fixed or rejected label, list each labels file name as is (the .labels.json suffix stays), sort. 46 entries.
 joeblackwaslike__agent-skills__10__anthropic.labels.json
 joeblackwaslike__agent-skills__10__openai.labels.json
 joeblackwaslike__agent-skills__11__anthropic.labels.json

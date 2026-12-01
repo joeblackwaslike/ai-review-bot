@@ -127,7 +127,7 @@ Implementation, written before the first live run and independent of any model: 
 
 ### Running the gate
 
-1. Put the 46 corpus fixtures and their `.labels.json` files in one directory (symlinks in a temp directory work), so `--fixtures` selects exactly the frozen corpus. The corpus file lists labels file names; strip `.labels.json` to get the fixture ids.
+1. Put the 46 corpus fixtures and their `.labels.json` files in one directory (symlinks in a temp directory work), so `--fixtures` selects exactly the frozen corpus. The corpus file lists labels file names with the `.labels.json` suffix kept; strip it to get the fixture ids.
 2. Baseline arm: `bun src/cli.ts replay --live --strategy a --max-cost <usd> --fixtures <dir> --save-run baseline.json`.
 3. Tool arm: `bun src/cli.ts replay --live --strategy tool-loop --allow-checkout --max-cost <usd> --fixtures <dir> --save-run tool-loop.json`. `--allow-checkout` is required because this strategy clones the PR repository from GitHub (see the cost estimate for what that costs). It also prints the `agent_run` table. The table sums retries per strategy and shows each tool's call count with its error count in parentheses when it had errors.
 4. Verdict: `bun src/cli.ts replay --gate baseline.json,tool-loop.json --fixtures <dir>`. Exit code 0 is a pass, 1 a fail and 2 means the inputs cannot be scored (see below). `--gate` takes only `--fixtures`. Any other flag, including `--seeds`, `--max-cost`, `--allow-checkout`, `--save-run`, `--rounds` and `--experiment`, is rejected with exit 2.
@@ -159,6 +159,6 @@ An incomplete run never replaces a complete file. If the `--save-run` path alrea
 
 A fixture whose head commit cannot be fetched is skipped by the tool arm and reported as `checkout unavailable`. The saved tool arm is then incomplete, and its `stopped` field lists the skipped rounds, so `--gate` exits 2. The baseline arm does not need a checkout and still covers the fixture, so the arms would also be unpaired.
 
-To recover, first retry the tool arm: a failed fetch is sometimes transient. If the same rounds are unavailable again, remove those fixtures (and their `.labels.json` files) from the `--fixtures` directory and re-run both arms over the smaller set, since `--gate` requires the same fixtures in both arms. The baseline is the cheaper arm to repeat. Dropping fixtures changes the frozen 46-fixture corpus, so record the change here as a new gate version with its date and reason before the re-run.
+To recover, first retry the tool arm: a failed fetch is sometimes transient. If the same rounds are unavailable again, remove those fixtures (and their `.labels.json` files) from the `--fixtures` directory and re-run both arms over the same smaller set, since `--gate` requires the same fixtures in both arms. The exclusion list is decided only from the checkout availability recorded for each fixture (the fetch of the PR head failing), never from either arm's results, and it is written down before any scoring. The baseline is the cheaper arm to repeat. Dropping fixtures changes the frozen 46-fixture corpus, so record the change here as a new gate version with its date and reason before the re-run.
 
 Nobody runs steps 2 and 3 until the spend in [tool-loop-cost-estimate.md](tool-loop-cost-estimate.md) is approved.
