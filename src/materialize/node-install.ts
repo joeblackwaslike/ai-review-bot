@@ -1,6 +1,13 @@
-import { createHash } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { createHash, randomUUID } from "node:crypto";
+import {
+	lstat,
+	mkdir,
+	readFile,
+	rename,
+	rm,
+	writeFile,
+} from "node:fs/promises";
+import { dirname, isAbsolute, join } from "node:path";
 import { isErrno } from "./lock.js";
 import type { NodeRoot } from "./manifests.js";
 import type { Layout } from "./paths.js";
@@ -12,7 +19,9 @@ const LOCKFILE_BY_KIND = {
 	npm: "package-lock.json",
 	yarn1: "yarn.lock",
 } as const;
-const MARKER = ".bot-nodekey";
+const DEFAULT_TIMEOUT_MS = 10 * 60 * 1000;
+const MAX_REASON_TAIL = 200;
+const OVERFLOW_CODE = "ERR_CHILD_PROCESS_STDIO_MAXBUFFER";
 
 /**
  * Orchestrator phase emitted once dependency installs finish. A frozen
@@ -23,14 +32,21 @@ const MARKER = ".bot-nodekey";
  */
 export const DEPS_DONE_PHASE = "deps_done";
 
+/** Outcome of `installNodeRoot`: a `nodekey` on success, a `reason` otherwise. */
+export type NodeInstallResult =
+	| { status: "installed" | "cached"; nodekey: string }
+	| { status: "skipped" | "failed"; reason: string };
+
+type Phase = "import" | "install";
+
 /**
  * The hardened `pnpm install` argv (spec section 10b). `--no-runtime` stops
  * pnpm provisioning a Node.js runtime from `devEngines.runtime`. With
  * `import: true` the argv omits `--frozen-lockfile`, for the install that
- * follows a `pnpm import`. With `registry` the registry is pinned on the
- * command line: a project `.npmrc` `registry=` otherwise overrides the user's
- * config and redirects fetches (verified on pnpm 12.25.1, hardening test), so
- * production callers must pass it.
+ * follows a `pnpm import`. With `registry` the default registry is pinned on
+ * the command line: a project `.npmrc` `registry=` otherwise overrides the
+ * user's config and redirects fetches (verified on pnpm 12.25.1, hardening
+ * test), so production callers must pass it.
  */
 export function pnpmInstallArgs(a: {
 	root: string;
@@ -80,12 +96,19 @@ function pnpmImportArgs(a: {
 	];
 }
 
-function nodekeyOf(kind: NodeRoot["kind"], lockfile: Buffer): string {
+function nodekeyOf(
+	kind: NodeRoot["kind"],
+	lockfile: Buffer,
+	registry: string | undefined,
+): string {
+	const imports = kind !== "pnpm";
+	const argv = { root: "", storeDir: "", registry };
 	const hash = createHash("sha256");
 	for (const part of [
 		lockfile,
 		TOOL_VERSIONS.pnpm,
-		pnpmInstallArgs({ root: "", storeDir: "" }).join(" "),
+		pnpmInstallArgs({ ...argv, import: imports }).join(" "),
+		imports ? pnpmImportArgs(argv).join(" ") : "",
 		kind,
 	]) {
 		const bytes = Buffer.from(part);
@@ -94,6 +117,16 @@ function nodekeyOf(kind: NodeRoot["kind"], lockfile: Buffer): string {
 	}
 	return hash.digest("hex").slice(0, 16);
 }
+
+const markerPathOf = (layout: Layout, worktree: string, rootDir: string) =>
+	join(
+		layout.root,
+		"node-keys",
+		createHash("sha256")
+			.update(`${worktree}\0${rootDir}`)
+			.digest("hex")
+			.slice(0, 32),
+	);
 
 async function readOptional(path: string): Promise<Buffer | null> {
 	try {
@@ -104,26 +137,53 @@ async function readOptional(path: string): Promise<Buffer | null> {
 	}
 }
 
-function failureReason(err: ToolError): string {
+async function isRealDirectory(path: string): Promise<boolean> {
+	try {
+		return (await lstat(path)).isDirectory();
+	} catch (err) {
+		if (isErrno(err, "ENOENT")) return false;
+		throw err;
+	}
+}
+
+function printable(text: string): string {
+	return [...text]
+		.filter((ch) => {
+			const code = ch.codePointAt(0) ?? 0;
+			return code >= 0x20 && !(code >= 0x7f && code <= 0x9f) && ch !== "`";
+		})
+		.join("");
+}
+
+function failureReason(err: ToolError, phase: Phase): string {
 	if (err.code === "ENOENT") return "pnpm-not-found";
-	if (err.details.timedOutMs !== undefined) return "pnpm-timeout";
-	if (err.signal !== null) return "pnpm-killed";
+	if (err.code === OVERFLOW_CODE) return `pnpm-${phase}-output-overflow`;
+	if (err.details.timedOutMs !== undefined) return `pnpm-${phase}-timeout`;
+	if (err.signal !== null) return `pnpm-${phase}-killed`;
+	if (err.code !== null) {
+		return `pnpm-${phase}-spawn-failed: ${printable(String(err.code))}`;
+	}
 	const last = err.stderr
 		.split("\n")
 		.map((l) => l.trim())
 		.filter((l) => l !== "")
 		.at(-1);
-	return `pnpm-failed: ${(last ?? `exit ${err.exitCode}`).slice(0, 200)}`;
+	const tail = printable(last ?? `exit ${err.exitCode}`);
+	return `pnpm-${phase}-failed: ${tail.slice(0, MAX_REASON_TAIL)}`;
 }
 
 /**
  * Installs one Node root with the hardened pnpm command. `package-lock.json`
- * and yarn v1 roots run `pnpm import` first. The install is keyed by
- * `nodekey` (lockfile bytes, pnpm version, flags, kind) stored in
- * `<root>/node_modules/.bot-nodekey`, written only after exit 0 and deleted on
- * any failure. pnpm runs from `<ROOT>/tmp`, never from inside the worktree, so
- * a repo `packageManager` pin cannot redirect it. Skipped roots (yarn Berry,
- * bun) and failures are reported, never thrown.
+ * and yarn v1 roots run `pnpm import` first; import and install share one
+ * `timeoutMs` budget. The install is keyed by `nodekey` (lockfile bytes, pnpm
+ * version, install and import argv including the registry, kind). The marker
+ * lives under `<layout.root>/node-keys/`, outside the attacker-controlled
+ * worktree, is written only after exit 0 and deleted before an install and on
+ * any failure; `cached` also requires `<root>/node_modules` to be a real
+ * directory. pnpm runs from `<ROOT>/tmp`, never from inside the worktree, so a
+ * repo `packageManager` pin cannot redirect it. Skipped roots (yarn Berry,
+ * bun) and every filesystem or spawn failure are returned, never thrown; only
+ * a non-absolute `worktree` throws. `maxBuffer` bounds each pnpm run's output.
  */
 export async function installNodeRoot(
 	root: NodeRoot,
@@ -134,59 +194,94 @@ export async function installNodeRoot(
 		pnpmBin: string;
 		registry?: string;
 		timeoutMs?: number;
+		maxBuffer?: number;
 	},
-): Promise<{
-	status: "installed" | "cached" | "skipped" | "failed";
-	nodekey?: string;
-	reason?: string;
-}> {
-	if (root.skipped !== null) return { status: "skipped", reason: root.skipped };
-	const dir = join(a.worktree, root.dir);
-	const lockfile = await readOptional(join(dir, LOCKFILE_BY_KIND[root.kind]));
-	if (lockfile === null)
-		return { status: "failed", reason: "lockfile-missing" };
-
-	const nodekey = nodekeyOf(root.kind, lockfile);
-	const marker = join(dir, "node_modules", MARKER);
-	const current = await readOptional(marker);
-	if (current?.toString("utf8") === nodekey) {
-		return { status: "cached", nodekey };
+): Promise<NodeInstallResult> {
+	if (!isAbsolute(a.worktree)) {
+		throw new Error(
+			`invalid worktree ${JSON.stringify(a.worktree)}: expected an absolute path`,
+		);
 	}
-	await rm(marker, { force: true });
-
-	const storeDir = join(a.layout.root, "pnpm-store");
-	const spawnOpts = {
-		cwd: a.layout.tmpDir,
-		env: a.env,
-		timeoutMs: a.timeoutMs,
-	};
-	await mkdir(a.layout.tmpDir, { recursive: true });
+	if (root.skipped !== null) return { status: "skipped", reason: root.skipped };
+	const marker = markerPathOf(a.layout, a.worktree, root.dir);
+	const tmpMarker = `${marker}.${randomUUID()}.tmp`;
 	try {
+		return await install(root, a, marker, tmpMarker);
+	} catch (err) {
+		const message = err instanceof Error ? err.message : String(err);
+		return {
+			status: "failed",
+			reason: `install-error: ${printable(message).slice(0, MAX_REASON_TAIL)}`,
+		};
+	} finally {
+		await rm(tmpMarker, { force: true }).catch(() => undefined);
+	}
+}
+
+async function install(
+	root: NodeRoot,
+	a: Parameters<typeof installNodeRoot>[1],
+	marker: string,
+	tmpMarker: string,
+): Promise<NodeInstallResult> {
+	const dir = join(a.worktree, root.dir);
+	try {
+		const lockfile = await readOptional(join(dir, LOCKFILE_BY_KIND[root.kind]));
+		if (lockfile === null)
+			return { status: "failed", reason: "lockfile-missing" };
+
+		const nodekey = nodekeyOf(root.kind, lockfile, a.registry);
+		const current = await readOptional(marker);
+		if (
+			current?.toString("utf8") === nodekey &&
+			(await isRealDirectory(join(dir, "node_modules")))
+		) {
+			return { status: "cached", nodekey };
+		}
+		await rm(marker, { force: true });
+		await mkdir(a.layout.tmpDir, { recursive: true });
+		await mkdir(dirname(marker), { recursive: true });
+
+		const storeDir = join(a.layout.root, "pnpm-store");
+		const started = Date.now();
+		const budgetMs = a.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+		const spawnOpts = () => ({
+			cwd: a.layout.tmpDir,
+			env: a.env,
+			maxBuffer: a.maxBuffer,
+			timeoutMs: Math.max(1, budgetMs - (Date.now() - started)),
+		});
 		const needsImport = root.kind !== "pnpm";
-		if (needsImport) {
+		let phase: Phase = "import";
+		try {
+			if (needsImport) {
+				await runTool(
+					a.pnpmBin,
+					pnpmImportArgs({ root: dir, storeDir, registry: a.registry }),
+					spawnOpts(),
+				);
+			}
+			phase = "install";
 			await runTool(
 				a.pnpmBin,
-				pnpmImportArgs({ root: dir, storeDir, registry: a.registry }),
-				spawnOpts,
+				pnpmInstallArgs({
+					root: dir,
+					storeDir,
+					import: needsImport,
+					registry: a.registry,
+				}),
+				spawnOpts(),
 			);
+		} catch (err) {
+			if (!(err instanceof ToolError)) throw err;
+			return { status: "failed", reason: failureReason(err, phase) };
 		}
-		await runTool(
-			a.pnpmBin,
-			pnpmInstallArgs({
-				root: dir,
-				storeDir,
-				import: needsImport,
-				registry: a.registry,
-			}),
-			spawnOpts,
-		);
-	} catch (err) {
-		if (!(err instanceof ToolError)) throw err;
-		return { status: "failed", reason: failureReason(err) };
-	}
 
-	await mkdir(join(dir, "node_modules"), { recursive: true });
-	await writeFile(`${marker}.tmp`, nodekey);
-	await rename(`${marker}.tmp`, marker);
-	return { status: "installed", nodekey };
+		await writeFile(tmpMarker, nodekey);
+		await rename(tmpMarker, marker);
+		return { status: "installed", nodekey };
+	} catch (err) {
+		await rm(marker, { force: true }).catch(() => undefined);
+		throw err;
+	}
 }

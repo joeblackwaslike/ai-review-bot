@@ -179,7 +179,7 @@ async function scenario(opts: {
 			},
 		);
 		exit = result.status === "installed" ? "ok" : "failed";
-		stderr = result.reason ?? "";
+		stderr = "reason" in result ? result.reason : "";
 	}
 	const elapsedMs = Date.now() - started;
 	return {
