@@ -25,6 +25,7 @@ import {
 } from "vitest";
 import { type CacheContext, ensureCache, fetchPr } from "./cache.js";
 import { buildEnv } from "./env.js";
+import { runGit } from "./git.js";
 import { layoutFor } from "./paths.js";
 import {
 	classifyRequirements,
@@ -200,6 +201,15 @@ async function countingShim(): Promise<{
 	};
 }
 
+async function expectNoStagingLeaks(): Promise<void> {
+	expect(await readdir(ctx.layout.tmpDir).catch(() => [])).toEqual([]);
+	const { stdout } = await runGit(["worktree", "list", "--porcelain"], {
+		gitDir: ctx.layout.cacheDir(ctx.repoId),
+		env: ctx.env,
+	});
+	expect(stdout.toString("utf8")).not.toMatch(/\/tmp\/pyenv-/);
+}
+
 const syncCalls = (calls: string[]) =>
 	calls.filter((c) => c.startsWith("sync "));
 
@@ -267,9 +277,18 @@ describe("ensurePythonEnv uv path", () => {
 		expect(await exists(join(envDir, ".ready"))).toBe(true);
 		expect(await exists(join(envDir, "bin"))).toBe(true);
 		expect(syncCalls(await shim.calls())).toHaveLength(1);
-		expect(syncCalls(await shim.calls())[0]).toContain("--frozen");
-		expect(syncCalls(await shim.calls())[0]).toContain("--no-install-local");
-		expect(syncCalls(await shim.calls())[0]).toContain("--no-build");
+		expect(syncCalls(await shim.calls())[0]).toBe(
+			[
+				"sync",
+				"--project",
+				join(ctx.layout.tmpDir, "pyenv-run1"),
+				"--frozen",
+				"--no-install-local",
+				"--no-build",
+				"--all-groups",
+				"--all-extras",
+			].join(" "),
+		);
 
 		await utimes(join(envDir, ".last-used"), 1, 1);
 		const second = await run(sha, { uvBin: shim.bin, runId: "run2" });
@@ -285,7 +304,7 @@ describe("ensurePythonEnv uv path", () => {
 			await lockProject({ "pyproject.toml": project("app") }),
 		);
 		await run(sha);
-		expect(await readdir(ctx.layout.tmpDir).catch(() => [])).toEqual([]);
+		await expectNoStagingLeaks();
 	});
 
 	it("uv sync --frozen works on a uv workspace from a sparse checkout of only the lockfile, every pyproject.toml and .python-version (spec Verify 1: yes, no extra patterns needed)", async () => {
@@ -319,7 +338,7 @@ members = ["m1", "m2"]
 		expect(result).toMatchObject({ status: "ready", pyroot: "pkg" });
 	});
 
-	it("frozen sync still succeeds when the repo's pyproject sets tool.uv index-url to an unreachable host and a path source, with UV_NO_CONFIG=1 (spec Verify 2: yes)", async () => {
+	it("frozen sync does not need the index or the sources: a pyproject with tool.uv index-url on an unreachable host and a path source still syncs (spec Verify 2: yes; UV_NO_CONFIG does not make uv ignore the repo's [tool.uv])", async () => {
 		const files = await lockProject({
 			"pyproject.toml": `[project]
 name = "app"
@@ -360,15 +379,17 @@ dep = { path = "./dep" }
 		expect(sameAgain.hit).toBe(true);
 	});
 
-	it("a failing uv sync leaves no .ready, reports a skip, and the next call rebuilds from scratch", async () => {
+	it("a failing uv sync leaves no .ready or leaked staging, and the next call rebuilds over a stale env dir", async () => {
 		const sha = await publish(
 			await lockProject({ "pyproject.toml": project("app") }),
 		);
 		const flag = join(home, "fail");
+		const dirLog = join(home, "env-dir.txt");
 		await writeFile(flag, "");
 		const shim = await writeShim(
 			"uv-crash",
 			`if [ "$1" = sync ] && [ -e '${flag}' ]; then
+echo "$UV_PROJECT_ENVIRONMENT" > '${dirLog}'
 mkdir -p "$UV_PROJECT_ENVIRONMENT/bin"
 touch "$UV_PROJECT_ENVIRONMENT/bin/python"
 echo partial > "$UV_PROJECT_ENVIRONMENT/partial.txt"
@@ -378,28 +399,23 @@ fi
 exec '${realUv}' "$@"`,
 		);
 		const failed = await run(sha, { uvBin: shim });
-		expect(failed.status).toBe("skipped");
-		expect(failed.envDir).toBeNull();
+		expect(failed).toMatchObject({ status: "skipped", envDir: null });
 		expect(failed.reason).toMatch(/^uv-sync-failed/);
-		const envRoot = ctx.layout.pyEnvsRoot(7);
-		const [key] = await readdir(envRoot).catch(() => [] as string[]);
-		expect(
-			key === undefined || !(await exists(join(envRoot, key, ".ready"))),
-		).toBe(true);
+		const envDir = (await readFile(dirLog, "utf8")).trim();
+		expect(envDir.startsWith(ctx.layout.pyEnvsRoot(7))).toBe(true);
+		expect(await exists(join(envDir, ".ready"))).toBe(false);
+		expect(await exists(envDir)).toBe(false);
+		await expectNoStagingLeaks();
 
 		await rm(flag);
-		const killedDir = join(envRoot, key ?? "0000000000000000");
-		await mkdir(killedDir, { recursive: true });
-		await writeFile(join(killedDir, "stale.txt"), "left by a killed process");
+		await mkdir(envDir, { recursive: true });
+		await writeFile(join(envDir, "stale.txt"), "left by a killed process");
 		const rebuilt = await run(sha, { uvBin: shim, runId: "run2" });
-		expect(rebuilt).toMatchObject({ status: "ready", hit: false });
-		expect(await exists(join(rebuilt.envDir as string, ".ready"))).toBe(true);
-		expect(await exists(join(rebuilt.envDir as string, "stale.txt"))).toBe(
-			false,
-		);
-		expect(await exists(join(rebuilt.envDir as string, "partial.txt"))).toBe(
-			false,
-		);
+		expect(rebuilt).toMatchObject({ status: "ready", hit: false, envDir });
+		expect(await exists(join(envDir, ".ready"))).toBe(true);
+		expect(await exists(join(envDir, "stale.txt"))).toBe(false);
+		expect(await exists(join(envDir, "partial.txt"))).toBe(false);
+		await expectNoStagingLeaks();
 	});
 
 	it("two concurrent calls for one envkey build once and both end with a ready env", async () => {
@@ -1159,5 +1175,179 @@ dependencies = ["tinywheel==1.0.0"]
 		expect(await shim.calls()).toContain(
 			"pip compile --no-build --no-sources pyproject.toml -o requirements.txt",
 		);
+	});
+});
+
+describe("ensurePythonEnv retry bounds and cleanup", () => {
+	const lockSha = async () =>
+		publish(await lockProject({ "pyproject.toml": project("app") }));
+
+	const loggedShim = async (name: string, body: string) => {
+		const log = join(home, `${name}.log`);
+		await writeFile(log, "");
+		const bin = await writeShim(
+			name,
+			`echo "$*" >> '${log}'\nif [ "$1" = sync ]; then\n${body}\nfi\nexec '${realUv}' "$@"`,
+		);
+		return {
+			bin,
+			syncs: async () =>
+				(await readFile(log, "utf8"))
+					.split("\n")
+					.filter((l) => l.startsWith("sync ")),
+		};
+	};
+
+	it("a shim that always prints the conflict message ends after two syncs with a bounded reason", async () => {
+		const sha = await lockSha();
+		const shim = await loggedShim(
+			"uv-always-conflict",
+			`echo '${CONFLICT_MESSAGE}' >&2; exit 2`,
+		);
+		const result = await run(sha, { uvBin: shim.bin });
+		expect(result.status).toBe("skipped");
+		expect(result.reason).toMatch(/^uv-sync-failed: error: Extras/);
+		expect(await shim.syncs()).toHaveLength(2);
+		await expectNoStagingLeaks();
+	});
+
+	it("the same missing wheel reported again after skipping it ends after two syncs as no-wheel", async () => {
+		const sha = await lockSha();
+		const template = join(home, "same-wheel.txt");
+		await writeFile(template, `${NO_WHEEL_MESSAGE("p1")}\n`);
+		const shim = await loggedShim(
+			"uv-same-wheel",
+			`cat '${template}' >&2; exit 2`,
+		);
+		expect(await run(sha, { uvBin: shim.bin })).toMatchObject({
+			status: "skipped",
+			reason: "no-wheel",
+		});
+		expect(await shim.syncs()).toHaveLength(2);
+		await expectNoStagingLeaks();
+	});
+
+	it("a corrupt uv.lock gives a bounded uv-sync-failed reason", async () => {
+		const sha = await publish({
+			"pyproject.toml": project("app"),
+			"uv.lock": "this is [[ not toml",
+		});
+		const result = await run(sha);
+		expect(result.status).toBe("skipped");
+		expect(result.reason).toMatch(/^uv-sync-failed: /);
+		expect((result.reason as string).length).toBeLessThanOrEqual(230);
+		await expectNoStagingLeaks();
+	});
+
+	it("checks out .python-version beside a nested uv.lock", async () => {
+		const sub = await lockProject({ "pyproject.toml": project("sub") });
+		const sha = await publish({
+			"svc/pyproject.toml": sub["pyproject.toml"] as string,
+			"svc/uv.lock": sub["uv.lock"] as string,
+			"svc/.python-version": "3.9-nested-marker\n",
+		});
+		const seen = join(home, "python-version-seen.txt");
+		const shim = await writeShim(
+			"uv-peek",
+			`if [ "$1" = sync ]; then cat "$3/.python-version" > '${seen}'; mkdir -p "$UV_PROJECT_ENVIRONMENT/bin"; touch "$UV_PROJECT_ENVIRONMENT/bin/python"; exit 0; fi\nexec '${realUv}' "$@"`,
+		);
+		const result = await run(sha, {
+			uvBin: shim,
+			changedPaths: ["svc/a.py"],
+		});
+		expect(result).toMatchObject({ status: "ready", pyroot: "svc" });
+		expect((await readFile(seen, "utf8")).trim()).toBe("3.9-nested-marker");
+	});
+
+	it("keeps uv and requirements keys stable across dates, with TZ set to a far offset", async () => {
+		const previous = process.env.TZ;
+		process.env.TZ = "Pacific/Kiritimati";
+		try {
+			const links = await scratch("wheels");
+			await buildDist("wheel", "tinywheel", links);
+			useLocalIndex(links);
+			const sha = await publish({ "requirements.txt": "tinywheel==1.0.0\n" });
+			const a = await run(sha, {
+				now: () => new Date("2026-12-01T23:59:59Z"),
+			});
+			const b = await run(sha, {
+				now: () => new Date("2026-12-02T00:00:00Z"),
+				runId: "run2",
+			});
+			expect(a.status).toBe("ready");
+			expect(b).toMatchObject({ envDir: a.envDir, hit: true });
+		} finally {
+			if (previous === undefined) delete process.env.TZ;
+			else process.env.TZ = previous;
+		}
+	});
+
+	it("keeps the compile date boundary in UTC regardless of TZ", async () => {
+		const previous = process.env.TZ;
+		process.env.TZ = "Pacific/Kiritimati";
+		try {
+			const links = await scratch("wheels");
+			await buildDist("wheel", "tinywheel", links);
+			useLocalIndex(links);
+			const sha = await publish({
+				"pyproject.toml": `[project]
+name = "app"
+version = "0.1.0"
+requires-python = ">=3.9"
+dependencies = ["tinywheel==1.0.0"]
+`,
+			});
+			const a = await run(sha, {
+				now: () => new Date("2026-12-01T23:59:59Z"),
+			});
+			const sameUtcDay = await run(sha, {
+				now: () => new Date("2026-12-01T00:00:00Z"),
+				runId: "run2",
+			});
+			const next = await run(sha, {
+				now: () => new Date("2026-12-02T00:00:00Z"),
+				runId: "run3",
+			});
+			expect(sameUtcDay.envDir).toBe(a.envDir);
+			expect(next.envDir).not.toBe(a.envDir);
+		} finally {
+			if (previous === undefined) delete process.env.TZ;
+			else process.env.TZ = previous;
+		}
+	});
+});
+
+describe("ensurePythonEnv --no-build on the pip paths", () => {
+	let links: string;
+
+	beforeEach(async () => {
+		links = await scratch("sdists");
+		await buildDist("sdist", "sdistonly", links);
+		useLocalIndex(links);
+	});
+
+	it("refuses an sdist-only requirement on the requirements path", async () => {
+		const sha = await publish({ "requirements.txt": "sdistonly==1.0.0\n" });
+		const result = await run(sha);
+		expect(result).toMatchObject({ status: "skipped", envDir: null });
+		expect(result.reason).toMatch(/^requirements-install-failed: /);
+		await expectNoStagingLeaks();
+	});
+
+	it("refuses an sdist-only dependency on the compile path without building it", async () => {
+		const sha = await publish({
+			"pyproject.toml": `[project]
+name = "app"
+version = "0.1.0"
+requires-python = ">=3.9"
+dependencies = ["sdistonly==1.0.0"]
+`,
+		});
+		const result = await run(sha);
+		expect(result.status).toBe("skipped");
+		expect(result.reason).toMatch(
+			/^(compile-failed|requirements-install-failed): /,
+		);
+		await expectNoStagingLeaks();
 	});
 });
