@@ -1,5 +1,6 @@
+import { randomBytes } from "node:crypto";
 import type { Dirent } from "node:fs";
-import { mkdir, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { buildEnv } from "./env.js";
@@ -7,7 +8,16 @@ import { runGit } from "./git.js";
 import { clearLockDir, isErrno, tryLock } from "./lock.js";
 import { type Layout, layoutFor } from "./paths.js";
 
-const BOT_GITCONFIG = "[core]\n\thooksPath = /dev/null\n";
+const BOT_GITCONFIG = [
+	"[core]",
+	"\thooksPath = /dev/null",
+	"\tfsmonitor = false",
+	"[credential]",
+	"\thelper =",
+	'[protocol "ext"]',
+	"\tallow = never",
+	"",
+].join("\n");
 
 /** How a PR is materialized for review in local watch mode. */
 export type LocalReviewMode = "worktree" | "vercel" | "blob-only";
@@ -16,10 +26,12 @@ export type LocalReviewMode = "worktree" | "vercel" | "blob-only";
  * macOS settings worth applying to the materialization root. `tmutil` changes
  * are a user action, so the backend only lists them.
  */
-export const RECOMMENDED_MACOS_SETTINGS: readonly string[] = [
-	"tmutil addexclusion <root>",
-	"keep <root> out of iCloud Drive and other synced folders",
-];
+export function recommendedMacosSettings(root: string): string[] {
+	return [
+		`tmutil addexclusion ${root}`,
+		`keep ${root} out of iCloud Drive and other synced folders`,
+	];
+}
 
 /** Trusted PRs get a worktree; untrusted ones go to Vercel when configured, else blob reads only. */
 export function localReviewMode(
@@ -174,6 +186,18 @@ function assertSafeRoot(root: string, home: string): void {
 	}
 }
 
+async function writeBotGitconfig(path: string): Promise<void> {
+	await mkdir(dirname(path), { recursive: true });
+	const tmp = `${path}.${randomBytes(6).toString("hex")}.tmp`;
+	try {
+		await writeFile(tmp, BOT_GITCONFIG, { mode: 0o600 });
+		await rename(tmp, path);
+	} catch (err) {
+		await rm(tmp, { force: true });
+		throw err;
+	}
+}
+
 async function claimRoot(root: string): Promise<void> {
 	const entries = await listDir(root);
 	if (entries.length > 0 && !entries.includes(ROOT_MARKER)) {
@@ -199,6 +223,12 @@ function absolutePath(): string {
  * Starts the single-instance local watch backend: takes the `watch` lock
  * (throws "already running" for a second instance), cleans up after a crash,
  * writes the bot-owned gitconfig and marks the root as non-indexable.
+ *
+ * The gitconfig at `GIT_CONFIG_GLOBAL` is bot-owned and rewritten on every
+ * start; nothing from the user's own git config applies. The root must be
+ * local to one host and used by one watcher at a time: sharing it across hosts
+ * or pid namespaces is unsupported. Leftover `wt-N` directories without
+ * `.ready` are discarded by the next worktree lease.
  */
 export async function startLocalBackend(opts: {
 	root: string;
@@ -216,9 +246,9 @@ export async function startLocalBackend(opts: {
 	}
 	try {
 		await resumeCleanup(layout, env);
-		const gitconfig = env.GIT_CONFIG_GLOBAL as string;
-		await mkdir(dirname(gitconfig), { recursive: true });
-		await writeFile(gitconfig, BOT_GITCONFIG);
+		const gitconfig = env.GIT_CONFIG_GLOBAL;
+		if (!gitconfig) throw new Error("buildEnv did not set GIT_CONFIG_GLOBAL");
+		await writeBotGitconfig(gitconfig);
 		await writeFile(join(root, ".metadata_never_index"), "");
 	} catch (err) {
 		try {

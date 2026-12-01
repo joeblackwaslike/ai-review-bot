@@ -2,6 +2,7 @@ import {
 	mkdir,
 	mkdtemp,
 	readdir,
+	readFile,
 	rm,
 	stat,
 	symlink,
@@ -13,7 +14,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ensureCache, fetchPr } from "./cache.js";
 import { buildEnv } from "./env.js";
 import { runGit } from "./git.js";
-import { localReviewMode, startLocalBackend } from "./local-backend.js";
+import {
+	localReviewMode,
+	recommendedMacosSettings,
+	startLocalBackend,
+} from "./local-backend.js";
 import { tryLock } from "./lock.js";
 
 vi.mock("./lock.js", async (importOriginal) => {
@@ -69,6 +74,14 @@ describe("startLocalBackend", () => {
 		await expect(startLocalBackend({ root, home })).rejects.toThrow(
 			/already running/,
 		);
+		expect(await tryLock(layoutFor(root).lockDir, "watch")).toBeNull();
+	});
+
+	it("takes over a stale watch lock owned by a dead pid", async () => {
+		await markRoot();
+		await mkdir(join(root, "locks"), { recursive: true });
+		await writeFile(join(root, "locks", "watch.lock"), "2147483646:dead");
+		await expect(start()).resolves.toBeDefined();
 	});
 
 	it("stop releases the lock, is idempotent, and a later start succeeds", async () => {
@@ -91,6 +104,24 @@ describe("startLocalBackend", () => {
 		const { env } = await start();
 		expect(await exists(join(root, ".metadata_never_index"))).toBe(true);
 		expect(await exists(env.GIT_CONFIG_GLOBAL as string)).toBe(true);
+	});
+
+	it("rewrites the bot gitconfig with safe settings and mode 0600 on every start", async () => {
+		const first = await start();
+		const path = first.env.GIT_CONFIG_GLOBAL as string;
+		await writeFile(path, "[user]\n\tname = tampered\n");
+		await first.stop();
+		await start();
+		const content = await readFile(path, "utf8");
+		expect(content).toContain("hooksPath = /dev/null");
+		expect(content).toContain("fsmonitor = false");
+		expect(content).toMatch(/\[credential\]\n\thelper =\n/);
+		expect(content).toContain("allow = never");
+		expect(content).not.toContain("tampered");
+		expect((await stat(path)).mode & 0o777).toBe(0o600);
+		expect(
+			(await readdir(dirname(path))).filter((f) => f !== "gitconfig"),
+		).toEqual([]);
 	});
 
 	it("ignores the user's ~/.gitconfig", async () => {
@@ -318,6 +349,16 @@ describe("cleanup failures and lock release", () => {
 		await backend.stop();
 		expect(calls).toBe(2);
 		await expect(start()).resolves.toBeDefined();
+	});
+});
+
+describe("recommendedMacosSettings", () => {
+	it("names the root and does not mention Spotlight", () => {
+		const lines = recommendedMacosSettings("/data/root");
+		expect(
+			lines.some((l) => l.includes("tmutil addexclusion /data/root")),
+		).toBe(true);
+		expect(lines.join("\n")).not.toMatch(/spotlight/i);
 	});
 });
 
