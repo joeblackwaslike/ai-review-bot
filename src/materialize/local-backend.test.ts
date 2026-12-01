@@ -7,8 +7,8 @@ import {
 	symlink,
 	writeFile,
 } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ensureCache, fetchPr } from "./cache.js";
 import { buildEnv } from "./env.js";
@@ -49,6 +49,13 @@ afterEach(async () => {
 	for (const s of started.splice(0)) await s.stop();
 	await rm(base, { recursive: true, force: true });
 });
+
+const MARKER = ".ai-review-bot-root";
+
+async function markRoot() {
+	await mkdir(root, { recursive: true });
+	await writeFile(join(root, MARKER), "");
+}
 
 async function start() {
 	const backend = await startLocalBackend({ root, home });
@@ -114,6 +121,7 @@ describe("startLocalBackend", () => {
 		});
 
 		it("cleans stale state and keeps the new watch lock", async () => {
+			await markRoot();
 			const layout = layoutFor(root);
 			const env = buildEnv({
 				home,
@@ -162,6 +170,67 @@ describe("startLocalBackend", () => {
 	});
 });
 
+describe("root safety", () => {
+	it.each([
+		["the filesystem root", () => "/"],
+		["the home argument", () => home],
+		["the real home directory", () => homedir()],
+		["a parent of the real home directory", () => dirname(homedir())],
+	])("rejects %s as root", async (_label, pick) => {
+		await expect(startLocalBackend({ root: pick(), home })).rejects.toThrow(
+			/unsafe root/,
+		);
+	});
+
+	it("refuses a non-empty root without the marker and leaves it alone", async () => {
+		await mkdir(join(root, "jobs"), { recursive: true });
+		await writeFile(join(root, "jobs", "precious"), "x");
+		await expect(startLocalBackend({ root, home })).rejects.toThrow(
+			/\.ai-review-bot-root/,
+		);
+		expect(await exists(join(root, "jobs", "precious"))).toBe(true);
+	});
+
+	it("creates the marker on a new root and on an empty existing root", async () => {
+		const first = await start();
+		expect(await exists(join(root, MARKER))).toBe(true);
+		await first.stop();
+		await rm(root, { recursive: true });
+		await mkdir(root);
+		await start();
+		expect(await exists(join(root, MARKER))).toBe(true);
+	});
+
+	it("accepts a marked non-empty root and normalizes the path", async () => {
+		await markRoot();
+		await mkdir(join(root, "jobs", "run1"), { recursive: true });
+		const backend = await startLocalBackend({
+			root: join(root, "x", ".."),
+			home,
+		});
+		started.push(backend);
+		expect(backend.layout.root).toBe(root);
+		expect(await readdir(join(root, "jobs"))).toEqual([]);
+	});
+});
+
+describe("PATH", () => {
+	afterEach(() => {
+		vi.unstubAllEnvs();
+	});
+
+	it("keeps only absolute entries", async () => {
+		vi.stubEnv("PATH", `.::rel/bin:/usr/bin:/bin`);
+		const { env } = await start();
+		expect(env.PATH).toBe("/usr/bin:/bin");
+	});
+
+	it("throws when no absolute entry remains", async () => {
+		vi.stubEnv("PATH", ".::rel");
+		await expect(startLocalBackend({ root, home })).rejects.toThrow(/PATH/);
+	});
+});
+
 describe("cleanup failures and lock release", () => {
 	const env = () =>
 		buildEnv({
@@ -171,6 +240,7 @@ describe("cleanup failures and lock release", () => {
 		});
 
 	async function bareCache(name: string): Promise<string> {
+		await markRoot();
 		const cache = join(root, "git", name);
 		await mkdir(join(root, "git"), { recursive: true });
 		await runGit(["init", "-q", "--bare", cache], { env: env() });
@@ -198,6 +268,7 @@ describe("cleanup failures and lock release", () => {
 	});
 
 	it("cleans every cache, fails closed naming the bad one, and releases the lock", async () => {
+		await markRoot();
 		const good = await bareCache("1.git");
 		await mkdir(join(root, "git", "bad.git"), { recursive: true });
 		await writeFile(join(good, "index.lock"), "");
@@ -211,6 +282,7 @@ describe("cleanup failures and lock release", () => {
 	});
 
 	it("attaches a release failure to the startup error", async () => {
+		await markRoot();
 		await mkdir(join(root, "git", "bad.git"), { recursive: true });
 		const real = vi.mocked(tryLock).getMockImplementation();
 		vi.mocked(tryLock).mockImplementationOnce(async (dir, name) => {

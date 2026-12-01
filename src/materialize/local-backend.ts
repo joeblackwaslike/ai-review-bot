@@ -1,6 +1,7 @@
 import type { Dirent } from "node:fs";
 import { mkdir, readdir, rm, writeFile } from "node:fs/promises";
-import { dirname, isAbsolute, join } from "node:path";
+import { homedir } from "node:os";
+import { delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { buildEnv } from "./env.js";
 import { runGit } from "./git.js";
 import { clearLockDir, isErrno, tryLock } from "./lock.js";
@@ -149,6 +150,51 @@ async function resumeCleanup(
 	failures.throwIfAny();
 }
 
+const ROOT_MARKER = ".ai-review-bot-root";
+
+function resolveAbsolute(label: string, value: string): string {
+	if (!isAbsolute(value)) {
+		throw new Error(`${label} must be an absolute path: ${value}`);
+	}
+	return resolve(value);
+}
+
+function contains(parent: string, child: string): boolean {
+	const prefix = parent.endsWith(sep) ? parent : `${parent}${sep}`;
+	return child === parent || child.startsWith(prefix);
+}
+
+function assertSafeRoot(root: string, home: string): void {
+	const unsafe = (why: string) => new Error(`unsafe root ${root}: ${why}`);
+	if (root === sep) throw unsafe("it is the filesystem root");
+	if (root === home) throw unsafe("it equals the home argument");
+	if (contains(root, home)) throw unsafe("it contains the home argument");
+	if (contains(root, resolve(homedir()))) {
+		throw unsafe("it equals or contains the real home directory");
+	}
+}
+
+async function claimRoot(root: string): Promise<void> {
+	const entries = await listDir(root);
+	if (entries.length > 0 && !entries.includes(ROOT_MARKER)) {
+		throw new Error(
+			`refusing to use non-empty root ${root}: it has no ${ROOT_MARKER} marker, so it was not created by this backend`,
+		);
+	}
+	await mkdir(root, { recursive: true });
+	await writeFile(join(root, ROOT_MARKER), "");
+}
+
+function absolutePath(): string {
+	const entries = (process.env.PATH ?? "")
+		.split(delimiter)
+		.filter((entry) => entry !== "" && isAbsolute(entry));
+	if (entries.length === 0) {
+		throw new Error("PATH has no absolute entries, so git cannot be found");
+	}
+	return entries.join(delimiter);
+}
+
 /**
  * Starts the single-instance local watch backend: takes the `watch` lock
  * (throws "already running" for a second instance), cleans up after a crash,
@@ -158,30 +204,22 @@ export async function startLocalBackend(opts: {
 	root: string;
 	home: string;
 }): Promise<LocalBackend> {
-	for (const [label, value] of [
-		["root", opts.root],
-		["home", opts.home],
-	] as const) {
-		if (!isAbsolute(value)) {
-			throw new Error(`${label} must be an absolute path: ${value}`);
-		}
-	}
-	const layout = layoutFor(opts.root);
-	const env = buildEnv({
-		home: opts.home,
-		root: opts.root,
-		extra: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
-	});
+	const root = resolveAbsolute("root", opts.root);
+	const home = resolveAbsolute("home", opts.home);
+	assertSafeRoot(root, home);
+	const layout = layoutFor(root);
+	const env = buildEnv({ home, root, extra: { PATH: absolutePath() } });
+	await claimRoot(root);
 	const lock = await tryLock(layout.lockDir, "watch");
 	if (lock === null) {
-		throw new Error(`local backend already running for ${opts.root}`);
+		throw new Error(`local backend already running for ${root}`);
 	}
 	try {
 		await resumeCleanup(layout, env);
 		const gitconfig = env.GIT_CONFIG_GLOBAL as string;
 		await mkdir(dirname(gitconfig), { recursive: true });
 		await writeFile(gitconfig, BOT_GITCONFIG);
-		await writeFile(join(opts.root, ".metadata_never_index"), "");
+		await writeFile(join(root, ".metadata_never_index"), "");
 	} catch (err) {
 		try {
 			await lock.release();
