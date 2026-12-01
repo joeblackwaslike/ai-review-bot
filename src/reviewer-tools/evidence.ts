@@ -24,7 +24,7 @@ export interface CheckedEvidence {
 const MAX_LINE_LENGTH = 500;
 const UNVERIFIED = "unverified: citation not found in call";
 const TOOL_CALL = new RegExp(`(?<![.\\w])(${TOOL_NAMES.join("|")})\\s*\\(`);
-const REF_ARG = /,\s*(head|base)\s*\)/;
+const CITATION_TAIL = /\)\s*:\s*[^\s:]+:\d/;
 const PRIMARY_ARG: Record<string, string> = {
 	read_file: "path",
 	symbols_overview: "path",
@@ -187,7 +187,7 @@ export function checkEvidence(
 ): CheckedEvidence {
 	const parsed = parseEvidence(line);
 	if (parsed === undefined) {
-		return TOOL_CALL.test(line) && REF_ARG.test(line)
+		return TOOL_CALL.test(line) && CITATION_TAIL.test(line)
 			? { evidence: UNVERIFIED, verified: false }
 			: { evidence: line, verified: "free_text" };
 	}

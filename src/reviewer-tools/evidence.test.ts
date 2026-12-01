@@ -213,6 +213,8 @@ describe("checkEvidence", () => {
 	});
 
 	it.each([
+		"find_references(x, main): a.ts:1",
+		"read_file(a.ts): a.ts:1",
 		"find_references(x, head): a.ts:0",
 		"find_references(x, head): a.ts:01",
 		"find_references(x, head): a.ts:41,",
