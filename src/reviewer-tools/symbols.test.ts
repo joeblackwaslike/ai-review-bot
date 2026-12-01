@@ -988,6 +988,26 @@ describe("unsupported extensions with a semantic language set", () => {
 		expect(page.precision).toBe("lexical");
 	});
 
+	it("goes lexical for find_references when the reference glob is unsupported but the path is supported", async () => {
+		const { env } = await setup(
+			files,
+			stub({ decls: [decl("a.ts", 1)] }),
+			{},
+			{},
+			{ semanticLanguages: new Set(["ts"]) },
+		);
+		const page = ok(
+			await findReferences(env, {
+				name: "target",
+				ref: "head",
+				path: "a.ts",
+				glob: "*.java",
+			}),
+		);
+		expect(page.precision).toBe("lexical");
+		expect(page.notes.join(" ")).toContain("no symbol server for java");
+	});
+
 	it("stays semantic with no glob or an extensionless glob", async () => {
 		const { env } = await setup(
 			files,

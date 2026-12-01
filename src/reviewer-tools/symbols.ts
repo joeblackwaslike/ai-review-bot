@@ -480,8 +480,12 @@ export async function findReferences(
 		declPath = norm.path;
 	}
 	const lang = languageOf(declPath ?? globPattern ?? "");
-	const reason = await attempt(env, BACKEND_FAILED, () =>
-		lexicalReason(env, input.ref, declPath ?? globPattern),
+	const reason = await attempt(
+		env,
+		BACKEND_FAILED,
+		() =>
+			lexicalReason(env, input.ref, declPath) ??
+			lexicalReason(env, input.ref, globPattern),
 	);
 	if (isToolError(reason)) return reason;
 
