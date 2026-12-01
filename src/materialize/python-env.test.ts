@@ -1457,3 +1457,43 @@ describe("ensurePythonEnv filesystem failures", () => {
 		]);
 	});
 });
+
+describe("ensurePythonEnv envkey covers every checked-out pyproject.toml", () => {
+	it("changes the env when a workspace member's pyproject.toml changes", async () => {
+		const files = await lockProject({
+			"pyproject.toml": `${project("root")}
+[tool.uv.workspace]
+members = ["m1"]
+`,
+			"m1/pyproject.toml": project("m1"),
+		});
+		const a = await run(await publish(files));
+		const same = await run(await publish({ "README.md": "unrelated" }), {
+			runId: "run2",
+		});
+		expect(same).toMatchObject({ envDir: a.envDir, hit: true });
+		const changed = await run(
+			await publish({ "m1/pyproject.toml": `${project("m1")}# edited\n` }),
+			{ runId: "run3" },
+		);
+		expect(changed.status).toBe("ready");
+		expect(changed.envDir).not.toBe(a.envDir);
+	});
+
+	it("includes ancestor pyproject.toml files of a nested root", async () => {
+		const sub = await lockProject({ "pyproject.toml": project("sub") });
+		const nested = {
+			"svc/pyproject.toml": sub["pyproject.toml"] as string,
+			"svc/uv.lock": sub["uv.lock"] as string,
+		};
+		const a = await run(
+			await publish({ ...nested, "pyproject.toml": project("top") }),
+			{ changedPaths: ["svc/x.py"] },
+		);
+		const b = await run(
+			await publish({ "pyproject.toml": `${project("top")}# edited\n` }),
+			{ changedPaths: ["svc/x.py"], runId: "run2" },
+		);
+		expect(b.envDir).not.toBe(a.envDir);
+	});
+});

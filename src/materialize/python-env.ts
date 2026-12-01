@@ -338,6 +338,15 @@ function isFsError(err: unknown): err is NodeJS.ErrnoException {
 	);
 }
 
+function isCheckedOutWith(pyroot: string, dir: string): boolean {
+	if (pyroot === "." || dir === ".") return true;
+	return (
+		dir === pyroot ||
+		dir.startsWith(`${pyroot}/`) ||
+		pyroot.startsWith(`${dir}/`)
+	);
+}
+
 function assertRunId(ctx: CacheContext, runId: string): void {
 	ctx.layout.jobDir(runId);
 }
@@ -418,13 +427,19 @@ async function ensureUnguarded(
 
 	const inRoot = (name: string) =>
 		selection.pyroot === "." ? name : `${selection.pyroot}/${name}`;
-	const manifestFiles =
-		selection.format === "uv" && tree.includes(inRoot("pyproject.toml"))
-			? [...selection.files, inRoot("pyproject.toml")]
-			: selection.files;
+	const checkedOutProjects =
+		selection.format === "uv"
+			? tree
+					.filter(
+						(path) =>
+							posix.basename(path) === "pyproject.toml" &&
+							isCheckedOutWith(selection.pyroot, posix.dirname(path)),
+					)
+					.sort()
+			: [];
 	const manifests: (string | Buffer)[] = [];
 	let pyproject = "";
-	for (const file of manifestFiles) {
+	for (const file of [...selection.files, ...checkedOutProjects]) {
 		const bytes = await gitShow(ctx, a.trustedSha, file);
 		manifests.push(file, bytes);
 		if (file === inRoot("pyproject.toml")) pyproject = bytes.toString("utf8");
