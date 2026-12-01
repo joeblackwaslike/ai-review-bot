@@ -9,9 +9,12 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runTool, ToolError } from "./run-tool.js";
 
+vi.setConfig({ testTimeout: 30_000 });
+
+const recordedPids: number[] = [];
 let dir: string;
 let env: Record<string, string>;
 
@@ -21,6 +24,11 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+	for (const pid of recordedPids.splice(0)) {
+		try {
+			process.kill(pid, "SIGKILL");
+		} catch {}
+	}
 	await rm(dir, { recursive: true, force: true });
 });
 
@@ -109,22 +117,77 @@ describe("runTool", () => {
 		const err = await failure(runTool(tool, [], { env }));
 		expect(err.stderr).toContain("line-2999");
 		expect(err.stderr).not.toContain("line-0-");
+		expect(err.stderr.length).toBeLessThanOrEqual(4096);
 	});
+
+	async function recordedPid(pidFile: string): Promise<number> {
+		const deadline = Date.now() + 10_000;
+		for (;;) {
+			try {
+				const pid = Number((await readFile(pidFile, "utf8")).trim());
+				if (Number.isInteger(pid) && pid > 0) {
+					recordedPids.push(pid);
+					return pid;
+				}
+			} catch {}
+			if (Date.now() > deadline) throw new Error("pid file never appeared");
+			await new Promise((r) => setTimeout(r, 25));
+		}
+	}
 
 	it("kills the whole process group on timeout, including children", async () => {
 		const pidFile = join(dir, "child.pid");
 		const tool = await script(`sleep 30 &\necho $! > '${pidFile}'\nsleep 30`);
-		const err = await failure(runTool(tool, [], { env, timeoutMs: 1000 }));
+		const pending = failure(runTool(tool, [], { env, timeoutMs: 1500 }));
+		const pid = await recordedPid(pidFile);
+		const err = await pending;
 		expect(err.message).toMatch(/timed out/);
+		expect(err.details.timedOutMs).toBe(1500);
 		expect(err.signal).toBe("SIGKILL");
-		const pid = Number((await readFile(pidFile, "utf8")).trim());
 		await expectGone(pid);
 	});
 
 	it("rejects and kills the child when output exceeds maxBuffer", async () => {
-		const tool = await script("yes | head -c 100000; sleep 30");
+		const pidFile = join(dir, "overflow.pid");
+		const tool = await script(
+			`sleep 30 &\necho $! > '${pidFile}'\nyes | head -c 100000; sleep 30`,
+		);
 		const err = await failure(runTool(tool, [], { env, maxBuffer: 1000 }));
 		expect(err.message).toMatch(/maxBuffer/);
+		expect(err.code).toBe("ERR_CHILD_PROCESS_STDIO_MAXBUFFER");
+		await expectGone(await recordedPid(pidFile));
+	});
+
+	it("counts stdout and stderr against one maxBuffer", async () => {
+		const tool = await script(
+			'head -c 600 /dev/zero | tr "\\0" a; head -c 600 /dev/zero | tr "\\0" b >&2',
+		);
+		const err = await failure(runTool(tool, [], { env, maxBuffer: 1000 }));
+		expect(err.code).toBe("ERR_CHILD_PROCESS_STDIO_MAXBUFFER");
+	});
+
+	it("names the signal in the message and leaves code null for a nonzero exit", async () => {
+		const killed = await failure(
+			runTool(await script("kill -9 $$"), [], { env }),
+		);
+		expect(killed.message).toMatch(/signal SIGKILL/);
+		expect(killed.exitCode).toBeNull();
+		expect(killed.signal).toBe("SIGKILL");
+		const exited = await failure(runTool(await script("exit 3"), [], { env }));
+		expect(exited.exitCode).toBe(3);
+		expect(exited.code).toBeNull();
+		expect(exited.message).toMatch(/exit 3/);
+	});
+
+	it("runs with exactly the given env and never inherits process.env", async () => {
+		process.env.RUN_TOOL_LEAK_SENTINEL = "leaked";
+		try {
+			const { stdout } = await runTool(await script("env"), [], { env });
+			expect(stdout).not.toContain("RUN_TOOL_LEAK_SENTINEL");
+			expect(stdout).toContain(`HOME=${dir}`);
+		} finally {
+			delete process.env.RUN_TOOL_LEAK_SENTINEL;
+		}
 	});
 
 	it("rejects with a ToolError when the binary does not exist", async () => {

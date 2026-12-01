@@ -34,7 +34,11 @@ export class ToolError extends Error {
 				? `${what} timed out after ${details.timedOutMs}ms: ${tail}`
 				: details.reason
 					? `${what} failed: ${details.reason}`
-					: `${what} failed (exit ${exitCode}): ${tail}`,
+					: `${what} failed (${
+							exitCode === null && details.signal
+								? `signal ${details.signal}`
+								: `exit ${exitCode}`
+						}): ${tail}`,
 		);
 		this.name = "ToolError";
 		this.args = redacted;
@@ -55,7 +59,9 @@ export class ToolError extends Error {
  * (never `process.env`). The child gets its own process group and the whole
  * group is killed after `timeoutMs` (default 10 minutes) or when output
  * exceeds `maxBuffer`. Rejects with a `ToolError` on nonzero exit, timeout,
- * overflow or spawn failure.
+ * overflow or spawn failure. `maxBuffer` bounds stdout and stderr combined.
+ * `ToolError.code` is set only for spawn errors and overflow (an errno or
+ * `ERR_CHILD_PROCESS_STDIO_MAXBUFFER`), never for an exit status.
  */
 export function runTool(
 	bin: string,
@@ -88,17 +94,15 @@ export function runTool(
 				process.kill(-child.pid, "SIGKILL");
 			} catch {}
 		};
-		const collect = (chunks: Buffer[]) => {
-			let size = 0;
-			return (chunk: Buffer) => {
-				size += chunk.length;
-				if (size > maxBuffer) {
-					overflow = true;
-					killGroup();
-					return;
-				}
-				chunks.push(chunk);
-			};
+		let size = 0;
+		const collect = (chunks: Buffer[]) => (chunk: Buffer) => {
+			size += chunk.length;
+			if (size > maxBuffer) {
+				overflow = true;
+				killGroup();
+				return;
+			}
+			chunks.push(chunk);
 		};
 		child.stdout.on("data", collect(out));
 		child.stderr.on("data", collect(err));
@@ -108,11 +112,12 @@ export function runTool(
 		const timer = setTimeout(() => {
 			timedOut = true;
 			killGroup();
+			child.stdout.destroy();
+			child.stderr.destroy();
 		}, timeoutMs);
 		child.once("exit", killGroup);
 		child.once("close", (code, signal) => {
 			clearTimeout(timer);
-			killGroup();
 			const stderr = Buffer.concat(err).toString("utf8");
 			if (spawnError) {
 				return reject(
@@ -140,7 +145,6 @@ export function runTool(
 			reject(
 				new ToolError(bin, args, code, stderr, {
 					signal,
-					code,
 					timedOutMs: timedOut ? timeoutMs : undefined,
 				}),
 			);
