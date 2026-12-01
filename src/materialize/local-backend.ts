@@ -1,8 +1,23 @@
 import { randomBytes } from "node:crypto";
 import type { Dirent } from "node:fs";
-import { mkdir, readdir, rename, rm, writeFile } from "node:fs/promises";
+import {
+	mkdir,
+	readdir,
+	realpath,
+	rename,
+	rm,
+	writeFile,
+} from "node:fs/promises";
 import { homedir } from "node:os";
-import { delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import {
+	basename,
+	delimiter,
+	dirname,
+	isAbsolute,
+	join,
+	resolve,
+	sep,
+} from "node:path";
 import { buildEnv } from "./env.js";
 import { runGit } from "./git.js";
 import { clearLockDir, isErrno, tryLock } from "./lock.js";
@@ -22,13 +37,17 @@ const BOT_GITCONFIG = [
 /** How a PR is materialized for review in local watch mode. */
 export type LocalReviewMode = "worktree" | "vercel" | "blob-only";
 
+function shellQuote(value: string): string {
+	return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
 /**
  * macOS settings worth applying to the materialization root. `tmutil` changes
  * are a user action, so the backend only lists them.
  */
 export function recommendedMacosSettings(root: string): string[] {
 	return [
-		`tmutil addexclusion ${root}`,
+		`tmutil addexclusion ${shellQuote(root)}`,
 		`keep ${root} out of iCloud Drive and other synced folders`,
 	];
 }
@@ -189,12 +208,28 @@ function contains(parent: string, child: string): boolean {
 	return child === parent || child.startsWith(prefix);
 }
 
-function assertSafeRoot(root: string, home: string): void {
+async function canonicalize(path: string): Promise<string> {
+	const rest: string[] = [];
+	let current = path;
+	for (;;) {
+		try {
+			return join(await realpath(current), ...rest.reverse());
+		} catch (err) {
+			if (!isErrno(err, "ENOENT") && !isErrno(err, "ENOTDIR")) throw err;
+			const parent = dirname(current);
+			if (parent === current) return path;
+			rest.push(basename(current));
+			current = parent;
+		}
+	}
+}
+
+function assertSafeRoot(root: string, home: string, realHome: string): void {
 	const unsafe = (why: string) => new Error(`unsafe root ${root}: ${why}`);
 	if (root === sep) throw unsafe("it is the filesystem root");
 	if (root === home) throw unsafe("it equals the home argument");
 	if (contains(root, home)) throw unsafe("it contains the home argument");
-	if (contains(root, resolve(homedir()))) {
+	if (contains(root, realHome)) {
 		throw unsafe("it equals or contains the real home directory");
 	}
 }
@@ -211,15 +246,27 @@ async function writeBotGitconfig(path: string): Promise<void> {
 	}
 }
 
+async function hasBotEvidence(
+	root: string,
+	entries: string[],
+): Promise<boolean> {
+	if (entries.includes(".metadata_never_index")) return true;
+	return (await listDir(join(root, "git"))).some((f) => f.endsWith(".git"));
+}
+
 async function claimRoot(root: string): Promise<void> {
 	const entries = await listDir(root);
-	const unknown = entries.filter(
-		(e) => e !== ROOT_MARKER && !KNOWN_ROOT_ENTRIES.has(e),
-	);
-	if (unknown.length > 0 && !entries.includes(ROOT_MARKER)) {
-		throw new Error(
-			`refusing to use root ${root}: it has no ${ROOT_MARKER} marker and contains unrecognized entries (${unknown.slice(0, 5).join(", ")}). If you really mean it, run: touch ${join(root, ROOT_MARKER)}`,
-		);
+	if (entries.length > 0 && !entries.includes(ROOT_MARKER)) {
+		const unknown = entries.filter((e) => !KNOWN_ROOT_ENTRIES.has(e));
+		if (unknown.length > 0 || !(await hasBotEvidence(root, entries))) {
+			const detail =
+				unknown.length > 0
+					? `contains unrecognized entries (${unknown.slice(0, 5).join(", ")})`
+					: "shows no sign of being a bot root";
+			throw new Error(
+				`refusing to use root ${root}: it has no ${ROOT_MARKER} marker and ${detail}. If you really mean it, run: touch ${join(root, ROOT_MARKER)}`,
+			);
+		}
 	}
 	await mkdir(root, { recursive: true });
 	await writeFile(join(root, ROOT_MARKER), "");
@@ -250,9 +297,9 @@ export async function startLocalBackend(opts: {
 	root: string;
 	home: string;
 }): Promise<LocalBackend> {
-	const root = resolveAbsolute("root", opts.root);
-	const home = resolveAbsolute("home", opts.home);
-	assertSafeRoot(root, home);
+	const root = await canonicalize(resolveAbsolute("root", opts.root));
+	const home = await canonicalize(resolveAbsolute("home", opts.home));
+	assertSafeRoot(root, home, await canonicalize(resolve(homedir())));
 	const layout = layoutFor(root);
 	const env = buildEnv({ home, root, extra: { PATH: absolutePath() } });
 	await claimRoot(root);

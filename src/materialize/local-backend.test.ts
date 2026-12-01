@@ -3,6 +3,7 @@ import {
 	mkdtemp,
 	readdir,
 	readFile,
+	realpath,
 	rm,
 	stat,
 	symlink,
@@ -44,7 +45,7 @@ const exists = (path: string) =>
 	);
 
 beforeEach(async () => {
-	base = await mkdtemp(join(tmpdir(), "local-backend-"));
+	base = await realpath(await mkdtemp(join(tmpdir(), "local-backend-")));
 	home = join(base, "home");
 	root = join(base, "root");
 	await mkdir(home, { recursive: true });
@@ -233,6 +234,71 @@ describe("root safety", () => {
 		expect(await exists(join(root, MARKER))).toBe(true);
 	});
 
+	it("adopts an unmarked root that holds a bot cache", async () => {
+		await mkdir(join(root, "git"), { recursive: true });
+		await runGit(["init", "-q", "--bare", join(root, "git", "7.git")], {
+			env: buildEnv({
+				home,
+				root,
+				extra: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
+			}),
+		});
+		await mkdir(join(root, "jobs"), { recursive: true });
+		await start();
+		expect(await exists(join(root, MARKER))).toBe(true);
+	});
+
+	it("refuses an unmarked root of known names without bot-specific evidence", async () => {
+		await mkdir(join(root, "jobs"), { recursive: true });
+		await mkdir(join(root, "tmp"), { recursive: true });
+		await writeFile(join(root, "jobs", "valuable"), "x");
+		await expect(startLocalBackend({ root, home })).rejects.toThrow(
+			/touch .*\.ai-review-bot-root/,
+		);
+		expect(await exists(join(root, "jobs", "valuable"))).toBe(true);
+		expect(await exists(join(root, MARKER))).toBe(false);
+	});
+
+	it("refuses a symlinked root that resolves to the home, before any write", async () => {
+		const fakeHome = join(base, "fakehome");
+		await mkdir(join(fakeHome, "jobs"), { recursive: true });
+		await writeFile(join(fakeHome, "jobs", "valuable"), "x");
+		const link = join(base, "link");
+		await symlink(fakeHome, link);
+		await expect(
+			startLocalBackend({ root: link, home: fakeHome }),
+		).rejects.toThrow(/unsafe root/);
+		expect(await readdir(fakeHome)).toEqual(["jobs"]);
+		expect(await exists(join(fakeHome, "jobs", "valuable"))).toBe(true);
+	});
+
+	it("refuses a symlinked root that resolves to an ancestor of the home", async () => {
+		await writeFile(join(base, "keep.txt"), "x");
+		const link = join(base, "ancestor-link");
+		await symlink(base, link);
+		await expect(startLocalBackend({ root: link, home })).rejects.toThrow(
+			/unsafe root/,
+		);
+		expect(await exists(join(base, "keep.txt"))).toBe(true);
+		expect(await exists(join(base, MARKER))).toBe(false);
+	});
+
+	it("creates a new root under a symlinked parent at its canonical location", async () => {
+		const real = join(base, "real-parent");
+		await mkdir(real);
+		const link = join(base, "parent-link");
+		await symlink(real, link);
+		const backend = await startLocalBackend({
+			root: join(link, "newroot"),
+			home,
+		});
+		started.push(backend);
+		expect(await realpath(backend.layout.root)).toBe(
+			join(await realpath(real), "newroot"),
+		);
+		expect(backend.layout.root).toBe(join(await realpath(real), "newroot"));
+	});
+
 	it("creates the marker on a new root and on an empty existing root", async () => {
 		const first = await start();
 		expect(await exists(join(root, MARKER))).toBe(true);
@@ -368,10 +434,15 @@ describe("cleanup failures and lock release", () => {
 });
 
 describe("recommendedMacosSettings", () => {
+	it("single-quotes the path in the tmutil line", () => {
+		const lines = recommendedMacosSettings("/data/my root/it's");
+		expect(lines[0]).toBe("tmutil addexclusion '/data/my root/it'\\''s'");
+	});
+
 	it("names the root and does not mention Spotlight", () => {
 		const lines = recommendedMacosSettings("/data/root");
 		expect(
-			lines.some((l) => l.includes("tmutil addexclusion /data/root")),
+			lines.some((l) => l.includes("tmutil addexclusion '/data/root'")),
 		).toBe(true);
 		expect(lines.join("\n")).not.toMatch(/spotlight/i);
 	});
