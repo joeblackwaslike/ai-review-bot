@@ -20,6 +20,7 @@ const LOCKFILE_BY_KIND = {
 	npm: "package-lock.json",
 	yarn1: "yarn.lock",
 } as const;
+const MANIFEST_FILES = ["package.json", "pnpm-workspace.yaml"] as const;
 const DEFAULT_TIMEOUT_MS = 10 * 60 * 1000;
 const MAX_REASON_TAIL = 200;
 const ERR_PNPM_RE = /ERR_PNPM_/;
@@ -131,6 +132,7 @@ export function pnpmImportArgs(a: {
 function nodekeyOf(
 	kind: NodeRoot["kind"],
 	lockfile: Buffer,
+	manifests: Buffer[],
 	registry: string | undefined,
 ): string {
 	const imports = kind !== "pnpm";
@@ -138,6 +140,7 @@ function nodekeyOf(
 	const hash = createHash("sha256");
 	for (const part of [
 		lockfile,
+		...manifests,
 		TOOL_VERSIONS.pnpm,
 		pnpmInstallArgs({ ...argv, import: imports }).join(" "),
 		imports ? pnpmImportArgs(argv).join(" ") : "",
@@ -203,7 +206,7 @@ function failureReason(err: ToolError, phase: Phase): string {
 /**
  * Installs one Node root with the hardened pnpm command. `package-lock.json`
  * and yarn v1 roots run `pnpm import` first; import and install share one
- * `timeoutMs` budget. The install is keyed by `nodekey` (lockfile bytes, pnpm
+ * `timeoutMs` budget. The install is keyed by `nodekey` (lockfile, package.json and pnpm-workspace.yaml bytes, pnpm
  * version, install and import argv including the registry, kind). The marker
  * lives under `<layout.root>/node-keys/`, outside the attacker-controlled
  * worktree, is written only after exit 0 and deleted before an install and on
@@ -255,10 +258,18 @@ async function install(
 	const dir = join(await realpath(a.worktree), root.dir);
 	try {
 		const lockfile = await readOptional(join(dir, LOCKFILE_BY_KIND[root.kind]));
-		if (lockfile === null)
+		if (lockfile === null) {
+			await rm(marker, { force: true });
 			return { status: "failed", reason: "lockfile-missing" };
+		}
 
-		const nodekey = nodekeyOf(root.kind, lockfile, a.registry);
+		const manifests = await Promise.all(
+			MANIFEST_FILES.map(
+				async (name) =>
+					(await readOptional(join(dir, name))) ?? Buffer.alloc(0),
+			),
+		);
+		const nodekey = nodekeyOf(root.kind, lockfile, manifests, a.registry);
 		const current = await readOptional(marker);
 		if (
 			current?.toString("utf8") === nodekey &&

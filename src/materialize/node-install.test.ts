@@ -322,6 +322,38 @@ describe("installNodeRoot with a shim", () => {
 		expect(await calls()).toHaveLength(2);
 	});
 
+	it("re-runs the install when package.json changes under an identical lockfile", async () => {
+		await writeProject(".", { "pnpm-lock.yaml": "lock", "package.json": "{}" });
+		const a = await run(PNPM_ROOT);
+		expect((await run(PNPM_ROOT)).status).toBe("cached");
+		await writeProject(".", { "package.json": '{"name":"x"}' });
+		const b = await run(PNPM_ROOT);
+		expect(b.status).toBe("installed");
+		expect(b).not.toEqual(a);
+		expect(await calls()).toHaveLength(2);
+	});
+
+	it("re-runs the install when pnpm-workspace.yaml appears or changes", async () => {
+		await writeProject(".", { "pnpm-lock.yaml": "lock", "package.json": "{}" });
+		await run(PNPM_ROOT);
+		await writeProject(".", { "pnpm-workspace.yaml": "packages: []\n" });
+		expect((await run(PNPM_ROOT)).status).toBe("installed");
+		await writeProject(".", { "pnpm-workspace.yaml": "packages: ['a']\n" });
+		expect((await run(PNPM_ROOT)).status).toBe("installed");
+	});
+
+	it("removes a stale marker and reports lockfile-missing when the lockfile is gone", async () => {
+		await writeProject(".", { "pnpm-lock.yaml": "lock" });
+		await run(PNPM_ROOT);
+		expect(await markerFiles()).toHaveLength(1);
+		await rm(join(fx.worktree, "pnpm-lock.yaml"));
+		expect(await run(PNPM_ROOT)).toEqual({
+			status: "failed",
+			reason: "lockfile-missing",
+		});
+		expect(await markerFiles()).toEqual([]);
+	});
+
 	it("changes the nodekey when the registry changes", async () => {
 		await writeProject(".", { "pnpm-lock.yaml": "lock" });
 		const a = await run(PNPM_ROOT, { registry: "https://one.example/" });
