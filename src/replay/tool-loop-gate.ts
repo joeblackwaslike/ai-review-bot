@@ -16,7 +16,7 @@ import type { PostedClaim } from "./types.js";
 
 export const MIN_PAIRED_ROUNDS = 10;
 
-const SAFE_NAME = /^[\w.-]+$/;
+const SAFE_NAME = /^(?!\.+$)[\w.-]+$/;
 
 const findingSchema = z.object({
 	title: z.string(),
@@ -372,6 +372,14 @@ async function loadContexts(
 		);
 		const claims = fixture.rounds.flatMap((r) => r.claims);
 		const labelOf = new Map(labels.labels.map((l) => [l.claimId, l.label]));
+		const present = new Set(fixture.rounds.map((r) => r.index));
+		for (const key of wanted) {
+			const [fid, index] = key.split("#") as [string, string];
+			if (fid === id && !present.has(Number(index)))
+				throw new GateInputError(
+					`fixture ${id} has no round ${index}, which a run file lists`,
+				);
+		}
 		for (const round of fixture.rounds) {
 			if (!wanted.has(`${id}#${round.index}`)) continue;
 			const tree = await deps.listHeadTree(

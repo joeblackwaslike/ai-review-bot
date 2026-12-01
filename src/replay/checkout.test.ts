@@ -222,6 +222,12 @@ describe("listHeadTree", () => {
 		await expect(listHeadTree("o", "../../x", sha, cache)).rejects.toThrow(
 			/owner or repo/,
 		);
+		await expect(listHeadTree("..", "r", sha, cache)).rejects.toThrow(
+			/owner or repo/,
+		);
+		await expect(listHeadTree("r", "..", sha, cache)).rejects.toThrow(
+			/owner or repo/,
+		);
 	});
 
 	it("says which repository and commit could not be listed", async () => {

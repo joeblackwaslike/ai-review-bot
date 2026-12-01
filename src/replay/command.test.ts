@@ -1560,6 +1560,68 @@ describe("runReplay live and record flags", () => {
 				expect(text).toContain("keeps the earlier complete run");
 			});
 
+			it("marks a run incomplete when a fixture was skipped for a missing labels file", async () => {
+				const dir = tmp();
+				const { secondId } = twoFixtures(dir);
+				rmSync(join(dir, `${secondId}.labels.json`));
+				strategyWith({ actualCostUsd: () => 1 });
+				const runFile = join(dir, "run.json");
+				const { code } = await go(["--save-run", runFile], dir);
+				expect(code).toBe(0);
+				const saved = readRun(runFile);
+				expect(saved.complete).toBe(false);
+				expect(saved.stopped).toBe(`${secondId} skipped: no labels file`);
+			});
+
+			it("marks a run incomplete when a clean fixture would post findings", async () => {
+				const dir = tmp();
+				seedLive(dir, true);
+				resetStrategiesForTest();
+				registerStrategy({
+					name: "tool-loop",
+					version: "1",
+					needsCheckout: false,
+					estimateCost: () => 0,
+					run: async () => ({
+						findings: [],
+						candidates: [],
+						posted: [
+							{
+								skill: "s.md",
+								title: "t",
+								path: "a.ts",
+								line: 1,
+								severity: "high",
+							},
+						],
+						usage: {},
+						toolCalls: [],
+						agentReviews: [],
+						wallMs: 0,
+					}),
+				});
+				const runFile = join(dir, "run.json");
+				const { code } = await go(["--save-run", runFile], dir);
+				expect(code).toBe(1);
+				const saved = readRun(runFile);
+				expect(saved.complete).toBe(false);
+				expect(saved.stopped).toContain("clean fixture would post findings");
+			});
+
+			it("prints the partial file message once at the end, not after every fixture", async () => {
+				const dir = tmp();
+				const { secondId } = twoFixtures(dir);
+				const runFile = join(dir, "run.json");
+				strategyWith({ actualCostUsd: () => 1 });
+				await go(["--max-cost", "50", "--save-run", runFile], dir);
+				rmSync(join(dir, `${secondId}.labels.json`));
+				const { text } = await go(
+					["--max-cost", "50", "--save-run", runFile],
+					dir,
+				);
+				expect(text.split("keeps the earlier complete run")).toHaveLength(2);
+			});
+
 			it("writes the saved run with mode 0600 and leaves no temp file", async () => {
 				const dir = tmp();
 				seedLive(dir, false);
@@ -1635,6 +1697,12 @@ describe("runReplay live and record flags", () => {
 			["--reviewer", "claude"],
 			["--save-trace"],
 			["--plan"],
+			["--live"],
+			["--record", "https://github.com/o/r/pull/1"],
+			["--adjudicate", "f"],
+			["--investigate-join", "f"],
+			["--gate-plan", "0123456789abcdef"],
+			["--as", "claude"],
 		])("--gate rejects %s instead of ignoring it", async (...extra) => {
 			const { lines, out } = collect();
 			expect(

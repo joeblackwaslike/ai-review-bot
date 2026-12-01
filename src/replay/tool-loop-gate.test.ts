@@ -777,6 +777,23 @@ describe("runGate", () => {
 			});
 		});
 
+		it("exits 2 when a paired round is missing from its fixture file", async () => {
+			await withDir(ROUNDS, async ({ save, gate }) => {
+				const ids = Array.from(
+					{ length: ROUNDS + 1 },
+					(_, i): [string, number] => ["f", i],
+				);
+				const { code, text } = await gate(
+					await save("a.json", {}, ids),
+					await save("t.json", {}, ids),
+				);
+				expect(code).toBe(2);
+				expect(text).toContain(
+					`gate INVALID: fixture f has no round ${ROUNDS}`,
+				);
+			});
+		});
+
 		it("exits 2 when the labels file is missing", async () => {
 			await withDir(ROUNDS, async ({ dir, save, gate }) => {
 				await rm(join(dir, "f.labels.json"));

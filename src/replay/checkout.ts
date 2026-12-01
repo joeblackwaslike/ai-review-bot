@@ -78,7 +78,7 @@ export function bareCloneDir(
 }
 
 const SHA = /^[0-9a-f]{40}$/;
-const NAME = /^[\w.-]+$/;
+const NAME = /^(?!\.+$)[\w.-]+$/;
 
 /**
  * Every file path of `headSha` in the cached bare clone of `owner/repo`, read with

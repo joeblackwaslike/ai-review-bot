@@ -659,18 +659,21 @@ async function liveAll(
 		for (const round of unavailable)
 			saved.checkoutUnavailable.push({ fixtureId: id, round });
 	};
+	let partialPath: string | undefined;
+	const problems: string[] = [];
 	const persist = async (complete: boolean, stopped?: string) => {
 		if (!p.saveRun) return;
 		saved.complete = complete;
 		saved.stopped = stopped;
 		saved.meta.model = [...models].sort();
 		const written = await saveGateRun(p.saveRun, saved);
-		if (written !== p.saveRun)
-			out(
-				`incomplete run written to ${written}; ${p.saveRun} keeps the earlier complete run`,
-			);
+		if (written !== p.saveRun) partialPath = written;
 	};
 	const finish = (code: number, spentUsd: number, estimated: boolean) => {
+		if (partialPath)
+			out(
+				`incomplete run written to ${partialPath}; ${p.saveRun} keeps the earlier complete run`,
+			);
 		if (agentRuns.length > 0)
 			out(formatAgentRunTable({ [strategy.name]: agentRuns }));
 		out(
@@ -690,6 +693,7 @@ async function liveAll(
 		const labelsPath = join(dir, `${id}.labels.json`);
 		if (!existsSync(labelsPath)) {
 			out(`${id}: missing ${id}.labels.json (run --record first)`);
+			problems.push(`${id} skipped: no labels file`);
 			if (f.expect?.clean) {
 				out(`FAIL ${id}: clean fixture has no labels file`);
 				failed = true;
@@ -743,6 +747,9 @@ async function liveAll(
 						`FAIL ${id} round ${r.index}: clean fixture would post ${r.posted} findings`,
 					);
 					failed = true;
+					problems.push(
+						`${id} round ${r.index}: clean fixture would post findings`,
+					);
 				}
 			const ran = new Set(report.rounds.map((r) => r.index));
 			const skipped = rounds.find((i) => !ran.has(i));
@@ -770,11 +777,13 @@ async function liveAll(
 	const unavailable = saved.checkoutUnavailable.map(
 		(u) => `${u.fixtureId}#${u.round}`,
 	);
+	if (unavailable.length > 0)
+		problems.push(
+			`checkout unavailable for ${unavailable.length} round(s): ${unavailable.join(", ")}`,
+		);
 	await persist(
-		unavailable.length === 0,
-		unavailable.length === 0
-			? undefined
-			: `checkout unavailable for ${unavailable.length} round(s): ${unavailable.join(", ")}`,
+		problems.length === 0,
+		problems.length === 0 ? undefined : problems.join("; "),
 	);
 	return finish(failed ? 1 : 0, cap - remaining, estimatedSpend);
 }
