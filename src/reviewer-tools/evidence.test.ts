@@ -254,3 +254,46 @@ describe("checkEvidence escapes", () => {
 		).toBe(true);
 	});
 });
+
+describe("checkEvidence primary argument", () => {
+	const both = () =>
+		ledgerWith("find_references", "head", undefined, {
+			name: "parseConfig",
+			path: "cli.ts",
+		});
+
+	it("verifies find_references that has both name and path by its name", () => {
+		expect(checkEvidence(LINE, "tc-1", both()).verified).toBe(true);
+	});
+
+	it("rejects find_references citing a wrong name when path is also present", () => {
+		const line = 'find_references("other", head): cli.ts:41';
+		expect(checkEvidence(line, "tc-1", both()).verified).toBe(false);
+		const byPath = 'find_references("cli.ts", head): cli.ts:41';
+		expect(checkEvidence(byPath, "tc-1", both()).verified).toBe(false);
+	});
+
+	it("rejects a call whose input lacks the tool's primary argument", () => {
+		const ledger = ledgerWith("find_references", "head", undefined, {});
+		expect(checkEvidence(LINE, "tc-1", ledger).verified).toBe(false);
+	});
+});
+
+describe("checkEvidence tool-like lines", () => {
+	it.each([
+		"see read_file(a.ts, head): a.ts:3",
+		"Read_file(a.ts, head): a.ts:3",
+		"as shown by SEARCH(x, head): a.ts:3",
+	])("treats %j as unverified, not free text", (text) => {
+		expect(checkEvidence(text, "tc-1", ledgerWith())).toEqual({
+			evidence: UNVERIFIED,
+			verified: false,
+		});
+	});
+
+	it("leaves a word that merely contains a tool name as free text", () => {
+		expect(
+			checkEvidence("my_search(x) is fine", "tc-1", ledgerWith()).verified,
+		).toBe("free_text");
+	});
+});

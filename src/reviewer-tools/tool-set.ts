@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { type ToolSet, tool } from "ai";
 import { z } from "zod";
 import {
@@ -19,6 +20,8 @@ import { wrapUntrusted } from "./wrap.js";
 
 const DEFAULT_MAX_CALLS = 12;
 const DEFAULT_TOOL_TIMEOUT_MS = 30_000;
+const MAX_WARMING_REFUNDS = 3;
+const MAX_SYMBOL_LEDGER_LINES = 2000;
 
 export interface ToolEnv {
 	blobs: BlobReader;
@@ -93,6 +96,8 @@ const SCHEMAS = {
 
 type ToolName = keyof typeof SCHEMAS;
 
+export const TOOL_NAMES = Object.keys(SCHEMAS) as ToolName[];
+
 export const SYMBOL_TOOL_NAMES: readonly string[] = [
 	"symbols_overview",
 	"find_symbol",
@@ -116,10 +121,15 @@ function tracingReader(blobs: BlobReader, ctx: CallContext): BlobReader {
 	};
 }
 
-const toolError = (error: ToolError["error"], message: string): ToolError => ({
-	error,
-	message,
-});
+const toolError = (
+	error: ToolError["error"],
+	message: string,
+	detail?: string,
+): ToolError =>
+	detail === undefined ? { error, message } : { error, message, detail };
+
+const errorText = (err: unknown): string =>
+	err instanceof Error ? err.message : String(err);
 
 function isToolError(result: unknown): result is ToolError {
 	return typeof result === "object" && result !== null && "error" in result;
@@ -145,7 +155,11 @@ function returnedLocations(
 			const line = typeof item.line === "number" ? item.line : undefined;
 			const end = typeof item.end === "number" ? item.end : undefined;
 			if (name === "find_symbol" && line !== undefined && end !== undefined) {
-				for (let n = line; n <= end; n++)
+				for (
+					let n = line;
+					n <= Math.min(end, line + MAX_SYMBOL_LEDGER_LINES - 1);
+					n++
+				)
 					out.push({ path: item.path, line: n });
 			} else {
 				out.push({ path: item.path, line });
@@ -175,7 +189,7 @@ function hasCheckout(ws: Workspace): boolean {
  * A timeout on a `ref: "base"` call is reported as `warming_up` and refunded, because the base
  * worktree build may be what ran long; the tradeoff is that a genuinely hung base-side tool also
  * reads as warming_up, so the model may retry it. Head-side timeouts return `timeout` and count.
- * Two parallel warming_up results both refund, so the cap can be under-used, never exceeded.
+ * Two parallel warming_up results both refund, so the cap can be under-used, never exceeded. At most three refunds are given per set; later warming_up results count.
  *
  * The per-call timer aborts the signal handed to search and the symbol tools, but BlobReader and
  * SymbolBackend calls cannot be cancelled: their work may continue after the timeout, though it
@@ -192,6 +206,8 @@ export function createReviewerTools(env: ToolEnv): {
 	const timeoutMs = env.toolTimeoutMs ?? DEFAULT_TOOL_TIMEOUT_MS;
 	let used = 0;
 	let counter = 0;
+	let refunds = 0;
+	const idPrefix = randomBytes(4).toString("hex");
 
 	const symbolEnv = (signal: AbortSignal) => ({
 		ws: env.ws,
@@ -223,9 +239,9 @@ export function createReviewerTools(env: ToolEnv): {
 	}
 
 	function available(name: ToolName): boolean {
-		if (!hasCheckout(env.ws)) return name === "read_file";
 		const ready = env.ready?.();
-		return ready === undefined || offered(name, ready);
+		if (ready !== undefined) return offered(name, ready);
+		return hasCheckout(env.ws) || name === "read_file";
 	}
 
 	async function guarded(
@@ -251,19 +267,23 @@ export function createReviewerTools(env: ToolEnv): {
 				);
 			}, timeoutMs);
 		});
-		const run = runners[name](input as never, combined, ctx).catch(
-			(err: unknown) =>
-				combined.aborted
-					? toolError("tool_failed", `${name} was aborted`)
-					: toolError(
-							"tool_failed",
-							err instanceof Error ? err.message : String(err),
-						),
-		);
+		const run = Promise.resolve()
+			.then(() => runners[name](input as never, combined, ctx))
+			.catch((err: unknown) => {
+				if (signal.aborted) throw err;
+				return toolError("tool_failed", `${name} failed`, errorText(err));
+			});
+		let onAbort: (() => void) | undefined;
+		const callerAborted = new Promise<never>((_, reject) => {
+			onAbort = () => reject(signal.reason);
+			if (signal.aborted) onAbort();
+			else signal.addEventListener("abort", onAbort, { once: true });
+		});
 		try {
-			return await Promise.race([run, timedOut]);
+			return await Promise.race([run, timedOut, callerAborted]);
 		} finally {
 			clearTimeout(timer);
+			if (onAbort) signal.removeEventListener("abort", onAbort);
 		}
 	}
 
@@ -273,7 +293,7 @@ export function createReviewerTools(env: ToolEnv): {
 		toolCallId: string | undefined,
 		abortSignal: AbortSignal | undefined,
 	): Promise<string> {
-		const id = toolCallId ?? `call-${++counter}`;
+		const id = toolCallId ?? `${idPrefix}-call-${++counter}`;
 		const signals = [env.signal, abortSignal].filter(
 			(s): s is AbortSignal => s !== undefined,
 		);
@@ -289,7 +309,14 @@ export function createReviewerTools(env: ToolEnv): {
 		} else {
 			used += 1;
 			result = await guarded(name, input, AbortSignal.any(signals), ctx);
-			if (isToolError(result) && result.error === "warming_up") used -= 1;
+			if (
+				isToolError(result) &&
+				result.error === "warming_up" &&
+				refunds < MAX_WARMING_REFUNDS
+			) {
+				refunds += 1;
+				used -= 1;
+			}
 		}
 		ledger.record(
 			id,
@@ -297,7 +324,10 @@ export function createReviewerTools(env: ToolEnv): {
 			input,
 			returnedLocations(name, input, result, ctx.readPath),
 		);
-		return wrapUntrusted(JSON.stringify(result), env.nonce?.());
+		const visible = isToolError(result)
+			? { error: result.error, message: result.message }
+			: result;
+		return wrapUntrusted(JSON.stringify(visible), env.nonce?.());
 	}
 
 	const define = <S extends z.ZodType>(name: ToolName, schema: S) =>

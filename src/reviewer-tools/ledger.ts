@@ -10,7 +10,7 @@ export interface LedgerEntry {
 	returned: LedgerLocation[];
 }
 
-/** Records every tool call with the path and line pairs it returned, keyed by call id. */
+/** Records every tool call with the path and line pairs it returned, keyed by call id. The first entry for an id wins. */
 export interface CallLedger {
 	record(
 		id: string,
@@ -27,7 +27,7 @@ export function createCallLedger(): CallLedger {
 	const entries = new Map<string, LedgerEntry>();
 	return {
 		record(id, tool, input, returned) {
-			entries.set(id, { id, tool, input, returned });
+			if (!entries.has(id)) entries.set(id, { id, tool, input, returned });
 		},
 		get: (id) => entries.get(id),
 		count: () => entries.size,

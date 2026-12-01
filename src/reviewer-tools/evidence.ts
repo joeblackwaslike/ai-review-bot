@@ -1,5 +1,6 @@
 import type { CallLedger } from "./ledger.js";
 import { normalizeRepoPath } from "./paths.js";
+import { TOOL_NAMES } from "./tool-set.js";
 import type { Ref } from "./types.js";
 
 export interface EvidenceCite {
@@ -22,8 +23,14 @@ export interface CheckedEvidence {
 
 const MAX_LINE_LENGTH = 500;
 const UNVERIFIED = "unverified: citation not found in call";
-const TOOL_LIKE =
-	/^\s*(read_file|search|symbols_overview|find_symbol|find_references)\(/;
+const TOOL_LIKE = new RegExp(`\\b(${TOOL_NAMES.join("|")})\\s*\\(`, "i");
+const PRIMARY_ARG: Record<string, string> = {
+	read_file: "path",
+	symbols_overview: "path",
+	search: "pattern",
+	find_symbol: "name",
+	find_references: "name",
+};
 const TOOL_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const POSITIVE_INT = /^[1-9][0-9]{0,8}$/;
 
@@ -156,15 +163,11 @@ function samePath(a: string, b: string): boolean {
 	return "ok" in left && "ok" in right ? left.path === right.path : a === b;
 }
 
-function argsMatch(args: string, input: unknown): boolean {
+function argsMatch(tool: string, args: string, input: unknown): boolean {
 	if (typeof input !== "object" || input === null) return false;
-	const record = input as Record<string, unknown>;
-	const present = ["name", "path", "pattern"].filter(
-		(key) => record[key] !== undefined,
-	);
-	const key = present[0];
-	if (present.length !== 1 || key === undefined) return true;
-	const actual = record[key];
+	const key = PRIMARY_ARG[tool];
+	if (key === undefined) return false;
+	const actual = (input as Record<string, unknown>)[key];
 	if (typeof actual !== "string") return false;
 	const cited = unquote(args);
 	return key === "path" ? samePath(actual, cited) : actual === cited;
@@ -197,7 +200,7 @@ export function checkEvidence(
 		entry !== undefined &&
 		entry.tool === parsed.tool &&
 		entryRef === parsed.ref &&
-		argsMatch(parsed.args, input) &&
+		argsMatch(parsed.tool, parsed.args, input) &&
 		parsed.cites.every((cite) => covers(cite, entry.returned));
 	return ok
 		? { evidence: line, verified: true }

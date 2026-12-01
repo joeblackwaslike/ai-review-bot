@@ -62,6 +62,21 @@ const call = async (
 	return JSON.parse(body) as Record<string, unknown>;
 };
 
+const rawExec = (
+	set: Awaited<ReturnType<typeof setup>>,
+	name: string,
+	input: unknown,
+	toolCallId: string | undefined = `id-${Math.random()}`,
+) => {
+	const t = set.tools[name] as unknown as {
+		execute: (i: unknown, o?: { toolCallId?: string }) => Promise<string>;
+	};
+	return t.execute(
+		input,
+		toolCallId === undefined ? undefined : { toolCallId },
+	);
+};
+
 const readA = { path: "a.ts", ref: "head" };
 
 describe("activeTools", () => {
@@ -159,14 +174,14 @@ describe("timeout and nonce", () => {
 
 	it("wraps every result with a nonce from the injected source", async () => {
 		let n = 0;
-		const set = await setup({}, { nonce: () => `fixed${++n}` });
+		const set = await setup({}, { nonce: () => `abcdef012345678${++n}` });
 		const t = set.tools.read_file as unknown as {
 			execute: (i: unknown, o: { toolCallId: string }) => Promise<string>;
 		};
 		const a = await t.execute(readA, { toolCallId: "x" });
 		const b = await t.execute(readA, { toolCallId: "y" });
-		expect(a.startsWith("<<untrusted-fixed1>>")).toBe(true);
-		expect(b.startsWith("<<untrusted-fixed2>>")).toBe(true);
+		expect(a.startsWith("<<untrusted-abcdef0123456781>>")).toBe(true);
+		expect(b.startsWith("<<untrusted-abcdef0123456782>>")).toBe(true);
 	});
 });
 
@@ -251,12 +266,24 @@ describe("timeouts", () => {
 		}
 	});
 
-	it("stops a tool when the env abort signal fires", async () => {
+	it("rethrows when the env abort signal fired before the call", async () => {
 		const controller = new AbortController();
 		controller.abort();
 		const set = await setup({}, { signal: controller.signal });
-		const out = await call(set, "search", { pattern: "one", ref: "head" });
-		expect(out.error).toBe("tool_failed");
+		await expect(
+			rawExec(set, "search", { pattern: "one", ref: "head" }),
+		).rejects.toBeDefined();
+	});
+
+	it("rethrows promptly when the env signal aborts while a call is in flight", async () => {
+		const controller = new AbortController();
+		const set = await setup(
+			{},
+			{ symbols: hangs, signal: controller.signal, toolTimeoutMs: 60_000 },
+		);
+		const pending = rawExec(set, "symbols_overview", readA);
+		setTimeout(() => controller.abort(), 10);
+		await expect(pending).rejects.toBeDefined();
 	});
 });
 
@@ -293,5 +320,139 @@ describe("ledger contents", () => {
 			{ path: "a.ts", line: 1 },
 			{ path: "a.ts", line: 2 },
 		]);
+	});
+});
+
+describe("model-visible errors", () => {
+	it("sends neither detail nor a secret path from a failing blob reader", async () => {
+		const set = await setup(
+			{},
+			{
+				blobs: {
+					read: async () => {
+						throw new Error("/srv/secret/key");
+					},
+				},
+			},
+		);
+		const wrapped = await rawExec(set, "read_file", readA);
+		expect(wrapped).toContain("tool_failed");
+		expect(wrapped).not.toContain("detail");
+		expect(wrapped).not.toContain("/srv/secret");
+	});
+
+	it("sends neither detail nor a secret path from a failing baseRoot", async () => {
+		const set = await setup({
+			baseRoot: async () => {
+				throw new Error("/srv/secret/base");
+			},
+		});
+		const wrapped = await rawExec(set, "search", baseSearch);
+		expect(wrapped).toContain("tool_failed");
+		expect(wrapped).not.toContain("detail");
+		expect(wrapped).not.toContain("/srv/secret");
+	});
+});
+
+describe("a runner that throws", () => {
+	const throwing = async () => {
+		const env = {
+			get blobs(): never {
+				throw new Error("/srv/secret");
+			},
+			ws: {
+				headRoot: "/x",
+				baseRoot: async () => "/x",
+				renamedFrom: () => undefined,
+				excluded: () => false,
+				skippedPaths: [],
+				trusted: true,
+			},
+			symbols: backend,
+		};
+		return createReviewerTools(env);
+	};
+
+	it("returns a fixed tool_failed message without the thrown text", async () => {
+		const set = await throwing();
+		const wrapped = await rawExec(set, "read_file", readA, "t1");
+		expect(JSON.parse(wrapped.split("\n").slice(1, -1).join("\n"))).toEqual({
+			error: "tool_failed",
+			message: "read_file failed",
+		});
+		expect(wrapped).not.toContain("/srv/secret");
+	});
+
+	it("records the call and leaves no timer behind", async () => {
+		vi.useFakeTimers();
+		try {
+			const set = await throwing();
+			await rawExec(set, "read_file", readA, "t2");
+			expect(set.ledger.get("t2")?.tool).toBe("read_file");
+			expect(vi.getTimerCount()).toBe(0);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+});
+
+describe("call ids", () => {
+	it("keeps the first entry when a refused call reuses its id", async () => {
+		const set = await setup({}, { maxCalls: 1 });
+		await call(set, "read_file", readA, "same");
+		await call(set, "read_file", readA, "same");
+		expect(set.ledger.get("same")?.returned).toHaveLength(3);
+	});
+
+	it("does not collide a generated fallback id with a model-supplied one", async () => {
+		const set = await setup();
+		await rawExec(set, "read_file", readA, undefined);
+		await rawExec(set, "read_file", readA, "call-1");
+		expect(set.ledger.count()).toBe(2);
+		expect(set.ledger.get("call-1")?.returned).toHaveLength(3);
+	});
+});
+
+describe("refund cap", () => {
+	it("refunds at most three warming_up results per set", async () => {
+		const set = await setup(slowBase, { maxCalls: 1, toolTimeoutMs: 10 });
+		for (let i = 0; i < 3; i++) {
+			expect((await call(set, "search", baseSearch)).error).toBe("warming_up");
+			expect(set.exhausted()).toBe(false);
+		}
+		expect((await call(set, "search", baseSearch)).error).toBe("warming_up");
+		expect(set.exhausted()).toBe(true);
+		expect((await call(set, "read_file", readA)).error).toBe("calls_exhausted");
+	});
+});
+
+describe("availability follows readiness", () => {
+	it("refuses read_file when env.ready says files are not ready", async () => {
+		const set = await setup(
+			{},
+			{
+				ready: () => ({ files: false, search_head: true, symbols_head: true }),
+			},
+		);
+		const out = await call(set, "read_file", readA);
+		expect(out.error).toBe("bad_args");
+	});
+});
+
+describe("find_symbol ledger range", () => {
+	it("clamps one declaration to 2000 lines", async () => {
+		const decl = {
+			name: "f",
+			path: "a.ts",
+			line: 1,
+			end: 1e9,
+			kind: "function",
+		};
+		const set = await setup(
+			{},
+			{ symbols: { ...backend, find: async () => [decl] } },
+		);
+		await call(set, "find_symbol", { name: "f", ref: "head" }, "big");
+		expect(set.ledger.get("big")?.returned).toHaveLength(2000);
 	});
 });
