@@ -540,7 +540,7 @@ uv pip install --python "$ENV" --no-build -r <staged files>
 
 Compile path: stage `pyproject.toml` the same way, run `uv pip compile --no-build <staged pyproject> -o <staged>/requirements.txt`, then continue as the requirements path. Add the current date to `envkey`, since unpinned resolution drifts.
 
-**After**: `touch "$ENV/.last-used"`. Serena and Pyright get `VIRTUAL_ENV="$ENV"` and `PATH="<image tool dirs>:$ENV/bin"` (the env goes last so a wheel script cannot shadow `git`, `rg` or `pyright`; the interpreter comes from `VIRTUAL_ENV`). If no env was built, they get the image Python first on `PATH` and no `VIRTUAL_ENV`. If `PYROOT` isn't the repo root, add `PYROOT` and `PYROOT/src` to Pyright's extra paths via Serena's language-server settings (**Verify** that Serena passes them through).
+**After**: `touch "$ENV/.last-used"`. Serena and Pyright get `VIRTUAL_ENV="$ENV"` and `PATH="<image tool dirs>:$ENV/bin"` (the env goes last so a wheel script cannot shadow `git`, `rg` or `pyright`; `VIRTUAL_ENV` alone does not select the executable, so Serena and Pyright must be pointed at `$ENV/bin/python` explicitly). If no env was built, they get the image Python first on `PATH` and no `VIRTUAL_ENV`. If `PYROOT` isn't the repo root, add `PYROOT` and `PYROOT/src` to Pyright's extra paths via Serena's language-server settings (**Verify** that Serena passes them through).
 
 ### 10b. Node (pnpm)
 
