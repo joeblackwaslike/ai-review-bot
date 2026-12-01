@@ -252,7 +252,7 @@ Rules:
 Vercel: a custom image built `linux/amd64` on top of `vercel/sandbox/ubuntu` and pushed to Vercel Container Registry. It must include `/bin/bash`. Local: the same tools via Nix or Homebrew, at the same pinned versions. Homebrew doesn't ship pnpm 12 yet: install it with Nix, or with `pnpm self-update <pinned 12.x version>`.
 
 - git >= 2.49 (no git-lfs installed: LFS files stay as pointer text), ripgrep, uv, pnpm, Node LTS, GNU coreutils `timeout`. Pin every version.
-- **pnpm 12.x** (pin an exact version). pnpm 12 is a Rust rewrite that keeps pnpm 11's commands, flags, settings and lockfile format, and installs much faster from a warm store. npm's `latest` tag still points at 11, so install from the `latest-12` tag or an exact version. Because it's a reimplementation, the §10b pnpm hardening test must pass against the pinned 12.x version before it ships, and again on every pnpm upgrade. If a security flag fails on 12, fall back to the newest pnpm 11.x for that image release; never weaken the flags.
+- **pnpm 12.x** (pin an exact version). pnpm 12 is a Rust rewrite that keeps pnpm 11's commands, flags, settings and lockfile format, and installs much faster from a warm store. npm's `latest` tag points at 12.25.1 as of 2026-12-01; pin the exact version anyway (`src/materialize/tool-versions.ts`). Because it's a reimplementation, the §10b pnpm hardening test must pass against the pinned 12.x version before it ships, and again on every pnpm upgrade. If a security flag fails on 12, fall back to the newest pnpm 11.x for that image release; never weaken the flags.
 - The CPython versions the target repos need, installed via uv into `/opt/ai-review-bot/python` (read-only at runtime).
 - Serena (pinned), plus a pre-provisioned Serena home template at `/opt/ai-review-bot/serena-home`. It contains the bot's `serena_config.yml` (§11) and every language server Serena would otherwise install on first use (it installs Pyright via `uvx` and TypeScript plus typescript-language-server via `npm` into `language_servers/`). Build the template by running Serena once against a sample Python+TS project at image build time, with the language-server versions pinned in `ls_specific_settings` (§11).
 
@@ -277,7 +277,7 @@ NODE_EXTRA_CA_CERTS=<system CA bundle>
 ```
 
 - `UV_PYTHON_DOWNLOADS=never`: a repo that needs a Python version not in the image fails fast (skip Python deps and log it). Nothing is downloaded at runtime.
-- `UV_NO_CONFIG=1`: uv ignores `uv.toml` and `[tool.uv]` settings (index URLs, cache dirs and the like) from the repo and the user. With `--frozen`, the lockfile alone decides what gets installed. **Verify** that `--frozen` sync of a lock that uses `[tool.uv.sources]` still works with config ignored; if it doesn't, use `--no-config` only for `uv pip` calls.
+- `UV_NO_CONFIG=1`: uv ignores `uv.toml` and user-level config files. It does not ignore `[tool.uv]` in the repo's `pyproject.toml`. Verified with uv 0.13.7 (security review of the TypeScript port): `no-build=false`, `index-url`, `python-install-mirror`, `cache-dir`, `compile-bytecode` and `extra-build-dependencies` in `[tool.uv]` had no effect on `uv sync --frozen --no-build`, which installs from `uv.lock` alone. `--frozen` and `--no-sources` cannot be combined, and a frozen sync does not consult `[tool.uv.sources]`. `uv pip compile` takes `--no-sources`.
 - TLS: header injection terminates TLS at the sandbox firewall for injected hosts. git uses the system store; Python, uv and Node use the bundles set above. **Verify** with one test request per client (git, uv, the Python model SDK, pnpm) during image bring-up.
 - Model SDKs that refuse to start without an API key get a placeholder (for example, `ANTHROPIC_API_KEY=injected`) on Vercel. The firewall replaces the header.
 
@@ -540,7 +540,7 @@ uv pip install --python "$ENV" --no-build -r <staged files>
 
 Compile path: stage `pyproject.toml` the same way, run `uv pip compile --no-build <staged pyproject> -o <staged>/requirements.txt`, then continue as the requirements path. Add the current date to `envkey`, since unpinned resolution drifts.
 
-**After**: `touch "$ENV/.last-used"`. Serena and Pyright get `VIRTUAL_ENV="$ENV"` and `PATH="$ENV/bin:<image tool dirs>"`. If no env was built, they get the image Python first on `PATH` and no `VIRTUAL_ENV`. If `PYROOT` isn't the repo root, add `PYROOT` and `PYROOT/src` to Pyright's extra paths via Serena's language-server settings (**Verify** that Serena passes them through).
+**After**: `touch "$ENV/.last-used"`. Serena and Pyright get `VIRTUAL_ENV="$ENV"` and `PATH="<image tool dirs>:$ENV/bin"` (the env goes last so a wheel script cannot shadow `git`, `rg` or `pyright`; the interpreter comes from `VIRTUAL_ENV`). If no env was built, they get the image Python first on `PATH` and no `VIRTUAL_ENV`. If `PYROOT` isn't the repo root, add `PYROOT` and `PYROOT/src` to Pyright's extra paths via Serena's language-server settings (**Verify** that Serena passes them through).
 
 ### 10b. Node (pnpm)
 
