@@ -117,3 +117,34 @@ Then `/self-review`, open PR B, `/pr-loop`, merge, update the spec (flag results
 
 - Spec coverage: 10 discovery (Task 1), 10a (Task 2), 10b install (Task 4), hardening test and Verify items (Tasks 3, 5). Not covered here by design: `deps_done` network-phase switching (orchestrator, bead gm2e), Serena paths (t0c.22), `--filter` monorepo optimization (measure first, deferred).
 - Types are consistent: `NodeRoot` from Task 1 is consumed by Task 4; `TOOL_VERSIONS` from Task 2 by Tasks 4 and 5; `runTool` from Task 1 by Tasks 2 and 4.
+
+## Task 3 findings (pnpm 12.25.1 flag spike)
+
+Harness: scratch dir outside the repo, `env -i` with HOME, PNPM_HOME, XDG_* and TMPDIR in temp dirs, a local registry serving a config dependency (`pnpm-plugin-evil`), a local canary HTTP server, and a local CONNECT-logging proxy (HTTP(S)_PROXY) to see any outbound download. Every hook (root and dependency lifecycle scripts, `.pnpmfile.cjs`, `.pnpmfile.mjs`, config-dependency pnpmfile and postinstall) writes a canary file and curls the canary server. The lockfile for the fixture was generated with `--lockfile-only --ignore-scripts --ignore-pnpmfile` and includes the `node@runtime` entry.
+
+| Flag | Status in 12.25.1 |
+|---|---|
+| `--dir`, `--frozen-lockfile`, `--prefer-offline`, `--ignore-scripts`, `--ignore-pnpmfile`, `--store-dir` | present in `install --help`, accepted |
+| `--pm-on-fail=ignore` | accepted (not in `install --help`); `--config.pm-on-fail=ignore` also accepted. Unknown flags exit 2, so acceptance is real. Required. |
+| `--config.confirm-modules-purge=false`, `--config.enable-global-virtual-store=false` | accepted (unknown `--config.*` keys are silently ignored, so acceptance alone proves nothing; the second is proven necessary below) |
+| `--no-runtime` | present; the flag that stops runtime provisioning |
+| `--config.runtime=false` | accepted, same effect as `--no-runtime` |
+| `--runtime-on-fail=ignore` | accepted but NOT usable: a frozen install fails `ERR_PNPM_OUTDATED_LOCKFILE` when the lockfile has the `node@runtime` entry |
+
+Final production argv (Task 4 uses this verbatim):
+`pnpm install --dir <root> --frozen-lockfile --prefer-offline --ignore-scripts --ignore-pnpmfile --pm-on-fail=ignore --store-dir <ROOT>/pnpm-store --config.confirm-modules-purge=false --config.enable-global-virtual-store=false --no-runtime`
+
+Results (final argv, hostile repo, 8 variants): no canary file, no canary request, exit 0 in about 1s, never a hang, nothing under the pnpm home or cache dirs beyond metadata, no pnpm or Node download, no proxy CONNECT. Held defenses: lifecycle scripts (root and `file:` dependency, including workspace-yaml `ignoreScripts: false` and `dangerouslyAllowAllBuilds`), `.pnpmfile.cjs`, `.pnpmfile.mjs` (tested alone), config-dependency pnpmfile, `packageManager` and `devEngines.packageManager` switching, `devEngines.runtime` and `engines.runtime`, workspace-yaml `storeDir`, `include` of a local file and of a config dependency.
+
+Negative controls (same fixture, `--no-runtime` kept): without both flags the config-dependency pnpmfile, root pnpmfile and root preinstall ran and requested the canary; without `--ignore-scripts` (pnpmfile ignored) all six lifecycle canaries fired and requested; without `--ignore-pnpmfile` (scripts ignored) cjs, mjs and config-dependency pnpmfile fired. The harness detects execution.
+
+Answers:
+- (a) Yes. `--ignore-pnpmfile` suppresses the pnpmfile of a config dependency (`pnpm-plugin-evil` naming and an explicit `pnpmfile:` path); the package is still downloaded and installed, and its `pnpm.config` settings are still read via `include`, but no code runs.
+- (b) `--no-runtime` (or `--config.runtime=false`). Without it the production argv tries to fetch `nodejs.org/.../node-v17.9.1-...tar.gz` (9 CONNECT attempts, 71s of retries, exit 1). `--pm-on-fail=ignore` is separate and also required: without it pnpm requests `GET /pnpm` to resolve the pinned `pnpm@9.0.0`.
+- (c) `--store-dir` is honored over a workspace-yaml `storeDir` (the hostile `evil-store` was never created; content lands in `<store>/v11`). The project virtual store is `node_modules/.pnpm` with `--config.enable-global-virtual-store=false`; without the flag a config dependency's `enableGlobalVirtualStore: true` moves it into `<store>/v11/links`, so the flag is required. A `<store>/v11/links` dir still appears when `configDependencies` exist, holding only the config dependency (inside the store dir, none without configDependencies). Task 5 must assert the project's packages are not under `links` and `node_modules/.pnpm` exists, rather than that `links` is absent.
+
+Defenses that failed: none with the final argv. Observations that affect Task 4/5:
+- A frozen install still fetches `configDependencies` from the registry, so it is not network-free; the `deps_done` network switch must allow the registry first or the install exits nonzero.
+- A lockfile that omits a `devEngines.runtime` the manifest declares fails `ERR_PNPM_OUTDATED_LOCKFILE` even with `--no-runtime` (nonzero, no execution); treat as `failed`.
+- Spawn pnpm with a neutral cwd (`<ROOT>/tmp`). From a worktree whose `package.json` pins `packageManager`, the unflagged binary re-dispatches to the pinned version (observed 12.25.1 -> 11.0.8); `--pm-on-fail=ignore` stops it (verified from inside the hostile repo too).
+- A hostile project `.npmrc` (registry redirect, `ignore-scripts=false`) was NOT tested: the sandbox hook blocked writing that fixture. Task 5 must add it.
