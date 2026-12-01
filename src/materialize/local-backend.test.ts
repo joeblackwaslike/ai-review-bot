@@ -379,6 +379,41 @@ describe("cleanup failures and lock release", () => {
 		expect(await exists(outside)).toBe(true);
 	});
 
+	it("removes stale git locks from every cache area except object fan-out dirs", async () => {
+		const cache = await bareCache("3.git");
+		const spots = [
+			cache,
+			join(cache, "objects", "pack"),
+			join(cache, "objects", "info"),
+			join(cache, "logs", "refs", "heads"),
+			join(cache, "refs", "pull", "1"),
+		];
+		const locks = [
+			join(cache, "HEAD.lock"),
+			join(cache, "config.lock"),
+			join(cache, "packed-refs.lock"),
+			join(cache, "shallow.lock"),
+			join(cache, "objects", "pack", "x.lock"),
+			join(cache, "logs", "refs", "heads", "x.lock"),
+		];
+		const keep = spots.map((d) => join(d, "keep.txt"));
+		for (const d of spots) await mkdir(d, { recursive: true });
+		for (const f of [...locks, ...keep]) await writeFile(f, "x");
+		await start();
+		for (const f of locks) expect(await exists(f)).toBe(false);
+		for (const f of keep) expect(await exists(f)).toBe(true);
+	});
+
+	it("starts after the bot gitconfig is replaced with a malformed file", async () => {
+		await bareCache("4.git");
+		const first = await start();
+		const config = first.env.GIT_CONFIG_GLOBAL as string;
+		await first.stop();
+		await writeFile(config, "[broken\n");
+		await expect(start()).resolves.toBeDefined();
+		expect(await readFile(config, "utf8")).toContain("hooksPath");
+	});
+
 	it("cleans every cache, fails closed naming the bad one, and releases the lock", async () => {
 		await markRoot();
 		const good = await bareCache("1.git");

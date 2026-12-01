@@ -154,8 +154,9 @@ async function cleanCache(
 			.map((e) => join(worktreesDir, e.name));
 		await removeGitLocks(cacheDir, false, failures);
 		for (const d of linked) await removeGitLocks(d, false, failures);
-		await removeGitLocks(join(cacheDir, "refs"), true, failures);
-		await removeGitLocks(join(cacheDir, "objects", "info"), true, failures);
+		for (const sub of ["refs", "logs", "objects/info", "objects/pack"]) {
+			await removeGitLocks(join(cacheDir, sub), true, failures);
+		}
 		await runGit(["worktree", "prune"], { gitDir: cacheDir, env });
 	});
 }
@@ -308,10 +309,10 @@ export async function startLocalBackend(opts: {
 		throw new Error(`local backend already running for ${root}`);
 	}
 	try {
-		await resumeCleanup(layout, env);
 		const gitconfig = env.GIT_CONFIG_GLOBAL;
 		if (!gitconfig) throw new Error("buildEnv did not set GIT_CONFIG_GLOBAL");
 		await writeBotGitconfig(gitconfig);
+		await resumeCleanup(layout, env);
 		await writeFile(join(root, ".metadata_never_index"), "");
 	} catch (err) {
 		try {
