@@ -1122,6 +1122,30 @@ describe("hasEscapingWorkspaceMember", () => {
 		['[tool.other]\nmembers = ["../x"]\n', false],
 		['[tool.uv.workspace]\n[tool.other]\nmembers = ["../x"]\n', false],
 		["[project]\nname = 'a'\n", false],
+		['[tool.uv.workspace]\nmembers = ["pkgs/../../x"]\n', true],
+		['[tool.uv.workspace]\nmembers = ["./../x"]\n', true],
+		['[tool.uv.workspace]\nmembers = ["a/../b"]\n', true],
+		['[tool.uv.workspace]\nmembers = ["pkgs/[ab]*", "../x"]\n', true],
+		['[tool.uv.workspace]\nmembers = ["pkgs/[ab]*", "ok"]\n', false],
+		[
+			'[tool.uv.workspace]\nmembers = [\n  "ok", # ] still a comment\n  "../x",\n]\n',
+			true,
+		],
+		[
+			'[tool.uv.workspace]\nmembers = [\n  "ok", # "../x" in a comment\n]\n',
+			false,
+		],
+		['# members = ["../x"]\n[tool.uv.workspace]\nmembers = ["a"]\n', false],
+		['[tool.uv]\nworkspace.members = ["../x"]\n', true],
+		['[tool.uv]\nworkspace = { members = ["../x"] }\n', true],
+		['tool.uv.workspace.members = ["../x"]\n', true],
+		['[tool.uv]\nworkspace.members = ["a"]\n', false],
+		['[ tool . uv . "workspace" ]\nmembers = ["../x"]\n', true],
+		['[tool.uv.workspace]\nmembers = ["a"\n', true],
+		['[tool.uv.workspace]\nmembers = ["\\u002e\\u002e/x"]\n', true],
+		["[tool.uv.workspace]\nmembers = ['\\..\\x']\n", true],
+		['[tool.uv.workspace]\nmembers = ["C:/x"]\n', true],
+		["[tool.uv.workspace]\nmembers = ['''\n../x\n''']\n", true],
 	])("%j -> %s", (text, expected) => {
 		expect(hasEscapingWorkspaceMember(text)).toBe(expected);
 	});

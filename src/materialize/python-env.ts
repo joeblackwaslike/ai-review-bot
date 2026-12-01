@@ -24,9 +24,6 @@ const INDEX_OPTION_RE =
 export const ENV_LOCK_TIMEOUT_MS = 90 * 60 * 1000;
 const VCS_RE = /(?:^|[\s@])(?:git|hg|svn|bzr)\+/;
 const DIRECT_REFERENCE_RE = /^\S+\s*@\s*(\S+)/;
-const WORKSPACE_HEADER_RE = /^\s*\[tool\.uv\.workspace\]/m;
-const NEXT_TABLE_RE = /^\s*\[[A-Za-z"']/m;
-const MEMBERS_RE = /^\s*members\s*=\s*\[([^\]]*)\]/m;
 const PASSTHROUGH_ENV = new Set([
 	"PATH",
 	"HOME",
@@ -141,21 +138,115 @@ function envkeyOf(parts: (string | Buffer)[]): string {
 	return hash.digest("hex").slice(0, 16);
 }
 
+interface Scanned<T> {
+	value: T;
+	end: number;
+}
+
+function readString(text: string, start: number): Scanned<string> | null {
+	const quote = text[start] as string;
+	const triple = text.startsWith(quote.repeat(3), start);
+	const open = triple ? 3 : 1;
+	let i = start + open;
+	while (i < text.length) {
+		if (quote === '"' && text[i] === "\\") {
+			i += 2;
+			continue;
+		}
+		if (triple ? text.startsWith(quote.repeat(3), i) : text[i] === quote) {
+			return { value: text.slice(start + open, i), end: i + open };
+		}
+		if (!triple && text[i] === "\n") return null;
+		i += 1;
+	}
+	return null;
+}
+
+function readStringArray(
+	text: string,
+	start: number,
+): Scanned<string[]> | null {
+	const literals: string[] = [];
+	let depth = 1;
+	let i = start;
+	while (i < text.length) {
+		const ch = text[i];
+		if (ch === "#") {
+			const eol = text.indexOf("\n", i);
+			i = eol === -1 ? text.length : eol;
+		} else if (ch === '"' || ch === "'") {
+			const str = readString(text, i);
+			if (str === null) return null;
+			literals.push(str.value);
+			i = str.end;
+		} else {
+			if (ch === "[") depth += 1;
+			if (ch === "]") depth -= 1;
+			i += 1;
+			if (depth === 0) return { value: literals, end: i };
+		}
+	}
+	return null;
+}
+
+function escapesProject(literal: string): boolean {
+	if (/\\u|\\U/.test(literal)) return true;
+	const path = literal.trim().replaceAll("\\", "/");
+	if (path.startsWith("/") || /^[A-Za-z]:/.test(path)) return true;
+	return (
+		posix.normalize(path).startsWith("..") ||
+		path.split("/").some((segment) => segment === "..")
+	);
+}
+
 /**
- * True when a `[tool.uv.workspace]` members glob in `pyproject` starts with
- * `..` or `/`, so the workspace would reach outside the checked-out project.
+ * True when a uv workspace `members` entry could reach outside the project:
+ * absolute, drive-lettered, containing a `..` segment, or not parseable. It
+ * scans the document string by string and comment by comment, so `]` inside a
+ * literal or comment, dotted keys (`workspace.members`) and inline tables are
+ * all seen. An unterminated or unreadable members array counts as escaping.
  */
 export function hasEscapingWorkspaceMember(pyproject: string): boolean {
-	const header = WORKSPACE_HEADER_RE.exec(pyproject);
-	if (header === null) return false;
-	const afterHeader = pyproject.slice(header.index + header[0].length);
-	const next = NEXT_TABLE_RE.exec(afterHeader);
-	const table = next === null ? afterHeader : afterHeader.slice(0, next.index);
-	const members = MEMBERS_RE.exec(table)?.[1];
-	if (members === undefined) return false;
-	return [...members.matchAll(/["']([^"']*)["']/g)].some(([, glob]) =>
-		/^(?:\.\.|\/)/.test(glob as string),
-	);
+	let header = "";
+	let lineStart = 0;
+	let i = 0;
+	while (i < pyproject.length) {
+		const ch = pyproject[i];
+		if (ch === "\n") {
+			i += 1;
+			lineStart = i;
+		} else if (ch === "#") {
+			const eol = pyproject.indexOf("\n", i);
+			i = eol === -1 ? pyproject.length : eol;
+		} else if (ch === '"' || ch === "'") {
+			const str = readString(pyproject, i);
+			if (str === null) return true;
+			i = str.end;
+		} else if (ch === "[" && pyproject.slice(lineStart, i).trim() === "") {
+			const match = /^\[\[?([^\]\n]*)\]/.exec(pyproject.slice(i));
+			header = (match?.[1] ?? "").replace(/["'\s]/g, "");
+			i += match?.[0].length ?? 1;
+		} else if (
+			pyproject.startsWith("members", i) &&
+			!/[\w-]/.test(pyproject[i - 1] ?? " ")
+		) {
+			const open = /^members\s*=\s*\[/.exec(pyproject.slice(i));
+			if (open === null) {
+				i += "members".length;
+				continue;
+			}
+			const relevant =
+				header === "tool.uv.workspace" ||
+				pyproject.slice(lineStart, i).includes("workspace");
+			const array = readStringArray(pyproject, i + open[0].length);
+			if (array === null) return true;
+			if (relevant && array.value.some(escapesProject)) return true;
+			i = array.end;
+		} else {
+			i += 1;
+		}
+	}
+	return false;
 }
 
 function allowlistedEnv(env: Record<string, string>): Record<string, string> {
