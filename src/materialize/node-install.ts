@@ -43,14 +43,26 @@ type Phase = "import" | "install";
  * The hardened `pnpm install` argv (spec section 10b). `--no-runtime` stops
  * pnpm provisioning a Node.js runtime from `devEngines.runtime`. With
  * `import: true` the argv omits `--frozen-lockfile`, for the install that
- * follows a `pnpm import`. With `registry` the default registry is pinned on
- * the command line: a project `.npmrc` `registry=` otherwise overrides the
- * user's config and redirects fetches (verified on pnpm 12.25.1, hardening
- * test), so production callers must pass it.
+ * follows a `pnpm import`. `--config.virtual-store-dir`, `--config.modules-dir`
+ * and `--config.cache-dir` pin where pnpm writes, so a repo `.npmrc` or
+ * `pnpm-workspace.yaml` cannot send those writes outside `<root>/node_modules`
+ * and `cacheDir` (verified on pnpm 12.25.1, hardening test; a hostile
+ * `stateDir` was never observed to be written and is not pinned).
+ *
+ * With `registry` the default registry is pinned on the command line, which
+ * overrides a repo `.npmrc` `registry=` and a workspace-file `registry` or
+ * `registries.default` (verified). It does not pin the rest of the egress:
+ * a scoped registry (`@scope:registry` in `.npmrc`, `registries` in
+ * `pnpm-workspace.yaml`) still routes that scope's packages to the repo's host,
+ * and a lockfile `resolution.tarball` URL is fetched as written. A
+ * `package-lock.json` `resolved` URL is not followed by `pnpm import` (verified).
+ * Egress control for the install phase belongs to the network policy
+ * (bead gm2e, spec section 9), not to this argv.
  */
 export function pnpmInstallArgs(a: {
 	root: string;
 	storeDir: string;
+	cacheDir: string;
 	import?: boolean;
 	registry?: string;
 }): string[] {
@@ -67,6 +79,9 @@ export function pnpmInstallArgs(a: {
 		a.storeDir,
 		"--config.confirm-modules-purge=false",
 		"--config.enable-global-virtual-store=false",
+		`--config.virtual-store-dir=${join(a.root, "node_modules", ".pnpm")}`,
+		"--config.modules-dir=node_modules",
+		`--config.cache-dir=${a.cacheDir}`,
 		"--no-runtime",
 		...registryArgs(a.registry),
 	];
@@ -78,6 +93,7 @@ const registryArgs = (registry: string | undefined) =>
 function pnpmImportArgs(a: {
 	root: string;
 	storeDir: string;
+	cacheDir: string;
 	registry?: string;
 }): string[] {
 	return [
@@ -92,6 +108,7 @@ function pnpmImportArgs(a: {
 		"--config.confirm-modules-purge=false",
 		"--config.enable-global-virtual-store=false",
 		"--config.runtime=false",
+		`--config.cache-dir=${a.cacheDir}`,
 		...registryArgs(a.registry),
 	];
 }
@@ -102,7 +119,7 @@ function nodekeyOf(
 	registry: string | undefined,
 ): string {
 	const imports = kind !== "pnpm";
-	const argv = { root: "", storeDir: "", registry };
+	const argv = { root: "", storeDir: "", cacheDir: "", registry };
 	const hash = createHash("sha256");
 	for (const part of [
 		lockfile,
@@ -243,6 +260,7 @@ async function install(
 		await mkdir(dirname(marker), { recursive: true });
 
 		const storeDir = join(a.layout.root, "pnpm-store");
+		const cacheDir = join(a.layout.root, "pnpm-cache");
 		const started = Date.now();
 		const budgetMs = a.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 		const spawnOpts = () => ({
@@ -257,7 +275,12 @@ async function install(
 			if (needsImport) {
 				await runTool(
 					a.pnpmBin,
-					pnpmImportArgs({ root: dir, storeDir, registry: a.registry }),
+					pnpmImportArgs({
+						root: dir,
+						storeDir,
+						cacheDir,
+						registry: a.registry,
+					}),
 					spawnOpts(),
 				);
 			}
@@ -267,6 +290,7 @@ async function install(
 				pnpmInstallArgs({
 					root: dir,
 					storeDir,
+					cacheDir,
 					import: needsImport,
 					registry: a.registry,
 				}),

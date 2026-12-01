@@ -147,7 +147,13 @@ afterEach(async () => {
 
 describe("pnpmInstallArgs", () => {
 	it("is the pinned hardened argv", () => {
-		expect(pnpmInstallArgs({ root: "/r", storeDir: "/s/pnpm-store" })).toEqual([
+		expect(
+			pnpmInstallArgs({
+				root: "/r",
+				storeDir: "/s/pnpm-store",
+				cacheDir: "/s/pnpm-cache",
+			}),
+		).toEqual([
 			"install",
 			"--dir",
 			"/r",
@@ -160,12 +166,20 @@ describe("pnpmInstallArgs", () => {
 			"/s/pnpm-store",
 			"--config.confirm-modules-purge=false",
 			"--config.enable-global-virtual-store=false",
+			"--config.virtual-store-dir=/r/node_modules/.pnpm",
+			"--config.modules-dir=node_modules",
+			"--config.cache-dir=/s/pnpm-cache",
 			"--no-runtime",
 		]);
 	});
 
 	it("drops --frozen-lockfile only when importing", () => {
-		const args = pnpmInstallArgs({ root: "/r", storeDir: "/s", import: true });
+		const args = pnpmInstallArgs({
+			root: "/r",
+			storeDir: "/s",
+			cacheDir: "/c",
+			import: true,
+		});
 		expect(args).not.toContain("--frozen-lockfile");
 		expect(args).toContain("--ignore-scripts");
 		expect(args).toContain("--ignore-pnpmfile");
@@ -175,6 +189,7 @@ describe("pnpmInstallArgs", () => {
 		const args = pnpmInstallArgs({
 			root: "/r",
 			storeDir: "/s",
+			cacheDir: "/c",
 			registry: "https://registry.example/",
 		});
 		expect(args.slice(-2)).toEqual(["--registry", "https://registry.example/"]);
@@ -182,7 +197,7 @@ describe("pnpmInstallArgs", () => {
 
 	it("never uses --runtime-on-fail", () => {
 		expect(
-			pnpmInstallArgs({ root: "/r", storeDir: "/s" }).join(" "),
+			pnpmInstallArgs({ root: "/r", storeDir: "/s", cacheDir: "/c" }).join(" "),
 		).not.toContain("runtime-on-fail");
 	});
 });
@@ -291,6 +306,7 @@ describe("installNodeRoot with a shim", () => {
 			argv: pnpmInstallArgs({
 				root: join(fx.worktree, "app"),
 				storeDir: join(fx.layout.root, "pnpm-store"),
+				cacheDir: join(fx.layout.root, "pnpm-cache"),
 			}),
 		});
 	});
