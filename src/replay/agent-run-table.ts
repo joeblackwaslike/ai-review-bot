@@ -9,6 +9,8 @@ const HEADER = [
 	"findings",
 	"cited",
 	"unverified",
+	"retries",
+	"retries",
 	"calls by name",
 	"exhausted",
 ];
@@ -23,6 +25,26 @@ function tally(entries: Iterable<[string, number]>): string {
 		: [...totals].map(([key, n]) => `${key} ${n}`).join(", ");
 }
 
+function tallyCalls(runs: AgentRunEvent[]): string {
+	const totals = new Map<string, { n: number; errors: number }>();
+	for (const r of runs) {
+		for (const [name, c] of Object.entries(r.calls)) {
+			const t = totals.get(name) ?? { n: 0, errors: 0 };
+			t.n += c.n;
+			t.errors += c.errors;
+			totals.set(name, t);
+		}
+	}
+	return totals.size === 0
+		? "-"
+		: [...totals]
+				.map(
+					([name, t]) =>
+						`${name} ${t.n}${t.errors ? ` (${t.errors} err)` : ""}`,
+				)
+				.join(", ");
+}
+
 function row(strategy: string, runs: AgentRunEvent[]): string[] {
 	return [
 		strategy,
@@ -33,14 +55,8 @@ function row(strategy: string, runs: AgentRunEvent[]): string[] {
 		String(sum(runs.map((r) => r.findings))),
 		String(sum(runs.map((r) => r.cited))),
 		String(sum(runs.map((r) => r.unverified))),
-		tally(
-			runs.flatMap((r) =>
-				Object.entries(r.calls).map(([name, c]): [string, number] => [
-					name,
-					c.n,
-				]),
-			),
-		),
+		String(sum(runs.map((r) => r.retries))),
+		tallyCalls(runs),
 		tally(
 			runs.flatMap((r): [string, number][] =>
 				r.exhausted ? [[r.exhausted, 1]] : [],
@@ -51,8 +67,8 @@ function row(strategy: string, runs: AgentRunEvent[]): string[] {
 
 /**
  * The `agent_run` table for `replay --live`: one row per strategy that ran the tool
- * loop, summing steps, model and tool time, findings, cited, unverified, the calls
- * by tool name and the exhausted reasons across that strategy's agent runs.
+ * loop, summing steps, model and tool time, findings, cited, unverified, retries, the calls
+ * by tool name with their error counts and the exhausted reasons across that strategy's agent runs.
  */
 export function formatAgentRunTable(
 	runsByStrategy: Record<string, AgentRunEvent[]>,

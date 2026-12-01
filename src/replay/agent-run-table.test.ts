@@ -7,7 +7,8 @@ const run = (over: Partial<AgentRunEvent> = {}): AgentRunEvent => ({
 	steps: 3,
 	modelMs: [1000, 2000, 500],
 	toolMs: [100, 50],
-	calls: { read_file: { n: 2, ms: 120, bytes: 900 } },
+	calls: { read_file: { n: 2, ms: 120, bytes: 900, errors: 0 } },
+	retries: 0,
 	findings: 4,
 	cited: 3,
 	unverified: 1,
@@ -43,13 +44,13 @@ describe("formatAgentRunTable", () => {
 			"tool-loop": [
 				run({
 					calls: {
-						read_file: { n: 2, ms: 1, bytes: 1 },
-						search: { n: 1, ms: 1, bytes: 1 },
+						read_file: { n: 2, ms: 1, bytes: 1, errors: 0 },
+						search: { n: 1, ms: 1, bytes: 1, errors: 0 },
 					},
 					exhausted: "steps",
 				}),
 				run({
-					calls: { read_file: { n: 3, ms: 1, bytes: 1 } },
+					calls: { read_file: { n: 3, ms: 1, bytes: 1, errors: 0 } },
 					exhausted: "steps",
 				}),
 				run({ exhausted: "deadline" }),
@@ -64,5 +65,28 @@ describe("formatAgentRunTable", () => {
 		expect(table.split("\n").filter((l) => /^(a|tool-loop)\s/.test(l))).toEqual(
 			[expect.stringMatching(/^tool-loop\s/)],
 		);
+	});
+
+	it("sums retries per strategy", () => {
+		const table = formatAgentRunTable({
+			"tool-loop": [run({ retries: 1 }), run(), run({ retries: 1 })],
+		});
+		const row = table.split("\n").find((l) => l.startsWith("tool-loop"));
+		expect((row as string).split(/\s{2,}/)[8]).toBe("2");
+	});
+
+	it("shows tool errors next to the call count only when there are some", () => {
+		const table = formatAgentRunTable({
+			"tool-loop": [
+				run({
+					calls: {
+						read_file: { n: 2, ms: 1, bytes: 1, errors: 2 },
+						search: { n: 1, ms: 1, bytes: 1, errors: 0 },
+					},
+				}),
+				run({ calls: { read_file: { n: 3, ms: 1, bytes: 1, errors: 1 } } }),
+			],
+		});
+		expect(table).toContain("read_file 5 (3 err), search 1");
 	});
 });

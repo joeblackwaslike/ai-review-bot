@@ -38,6 +38,7 @@ const agentRun = {
 	modelMs: [1],
 	toolMs: [1],
 	calls: {},
+	retries: 0,
 	findings: 1,
 	cited: 1,
 	unverified: 0,
@@ -167,7 +168,11 @@ describe("strategyToolLoop", () => {
 describe("toolEnvForCheckout", () => {
 	it("marks the workspace trusted because replay never rewrites config files", () => {
 		const { env } = toolEnvForCheckout(
-			{ path: "/tmp/x" } as never,
+			{
+				path: "/tmp/x",
+				baseSha: "a".repeat(40),
+				headSha: "b".repeat(40),
+			} as never,
 			[],
 			undefined,
 		);
