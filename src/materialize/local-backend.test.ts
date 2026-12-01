@@ -1,4 +1,12 @@
-import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
+import {
+	mkdir,
+	mkdtemp,
+	readdir,
+	rm,
+	stat,
+	symlink,
+	writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -7,6 +15,12 @@ import { buildEnv } from "./env.js";
 import { runGit } from "./git.js";
 import { localReviewMode, startLocalBackend } from "./local-backend.js";
 import { tryLock } from "./lock.js";
+
+vi.mock("./lock.js", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("./lock.js")>();
+	return { ...actual, tryLock: vi.fn(actual.tryLock) };
+});
+
 import { layoutFor } from "./paths.js";
 import { makeOrigin, type Origin } from "./test-fixture.js";
 import { createWorktree } from "./worktree.js";
@@ -145,6 +159,93 @@ describe("startLocalBackend", () => {
 			expect(await tryLock(layout.lockDir, "watch")).toBeNull();
 			expect(backend.layout.root).toBe(root);
 		});
+	});
+});
+
+describe("cleanup failures and lock release", () => {
+	const env = () =>
+		buildEnv({
+			home,
+			root,
+			extra: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
+		});
+
+	async function bareCache(name: string): Promise<string> {
+		const cache = join(root, "git", name);
+		await mkdir(join(root, "git"), { recursive: true });
+		await runGit(["init", "-q", "--bare", cache], { env: env() });
+		return cache;
+	}
+
+	it("removes git lock files under refs and objects/info, skipping symlinks and directories", async () => {
+		const cache = await bareCache("9.git");
+		const outside = join(base, "outside.lock");
+		await writeFile(outside, "x");
+		await mkdir(join(cache, "refs", "pull", "1"), { recursive: true });
+		await mkdir(join(cache, "refs", "heads", "dir.lock"), { recursive: true });
+		await mkdir(join(cache, "objects", "info"), { recursive: true });
+		const files = [
+			join(cache, "shallow.lock"),
+			join(cache, "refs", "pull", "1", "head.lock"),
+			join(cache, "objects", "info", "commit-graph.lock"),
+		];
+		for (const f of files) await writeFile(f, "");
+		await symlink(outside, join(cache, "refs", "sym.lock"));
+		await start();
+		for (const f of files) expect(await exists(f)).toBe(false);
+		expect(await exists(join(cache, "refs", "heads", "dir.lock"))).toBe(true);
+		expect(await exists(outside)).toBe(true);
+	});
+
+	it("cleans every cache, fails closed naming the bad one, and releases the lock", async () => {
+		const good = await bareCache("1.git");
+		await mkdir(join(root, "git", "bad.git"), { recursive: true });
+		await writeFile(join(good, "index.lock"), "");
+		await mkdir(join(root, "jobs", "run1"), { recursive: true });
+		await expect(startLocalBackend({ root, home })).rejects.toThrow(/bad\.git/);
+		expect(await exists(join(good, "index.lock"))).toBe(false);
+		expect(await readdir(join(root, "jobs"))).toEqual([]);
+		expect(await readdir(join(root, "locks"))).toEqual([]);
+		await rm(join(root, "git", "bad.git"), { recursive: true });
+		await expect(start()).resolves.toBeDefined();
+	});
+
+	it("attaches a release failure to the startup error", async () => {
+		await mkdir(join(root, "git", "bad.git"), { recursive: true });
+		const real = vi.mocked(tryLock).getMockImplementation();
+		vi.mocked(tryLock).mockImplementationOnce(async (dir, name) => {
+			const handle = await (real as typeof tryLock)(dir, name);
+			return {
+				async release() {
+					await handle?.release();
+					throw new Error("release boom");
+				},
+			};
+		});
+		const err = await startLocalBackend({ root, home }).catch((e) => e);
+		expect(String(err.message)).toMatch(/bad\.git/);
+		expect(String(err.message)).toMatch(/release boom/);
+	});
+
+	it("retries stop after a failing release", async () => {
+		const real = vi.mocked(tryLock).getMockImplementation();
+		let calls = 0;
+		vi.mocked(tryLock).mockImplementationOnce(async (dir, name) => {
+			const handle = await (real as typeof tryLock)(dir, name);
+			return {
+				async release() {
+					calls += 1;
+					if (calls === 1) throw new Error("release boom");
+					await handle?.release();
+				},
+			};
+		});
+		const backend = await startLocalBackend({ root, home });
+		await expect(backend.stop()).rejects.toThrow(/release boom/);
+		await backend.stop();
+		await backend.stop();
+		expect(calls).toBe(2);
+		await expect(start()).resolves.toBeDefined();
 	});
 });
 

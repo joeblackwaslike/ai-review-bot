@@ -1,3 +1,4 @@
+import type { Dirent } from "node:fs";
 import { mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { buildEnv } from "./env.js";
@@ -44,48 +45,108 @@ async function listDir(path: string): Promise<string[]> {
 	}
 }
 
-async function emptyDir(path: string): Promise<void> {
-	await Promise.all(
-		(await listDir(path)).map((f) =>
-			rm(join(path, f), { recursive: true, force: true }),
-		),
-	);
+async function listEntries(path: string): Promise<Dirent[]> {
+	try {
+		return await readdir(path, { withFileTypes: true });
+	} catch (err) {
+		if (isErrno(err, "ENOENT")) return [];
+		throw err;
+	}
 }
 
-async function removeGitLocks(dir: string): Promise<void> {
-	await Promise.all(
-		(await listDir(dir))
-			.filter((f) => f.endsWith(".lock"))
-			.map((f) => rm(join(dir, f), { force: true })),
-	);
+class Failures {
+	readonly causes: Error[] = [];
+
+	async attempt(what: string, fn: () => Promise<unknown>): Promise<void> {
+		try {
+			await fn();
+		} catch (err) {
+			const reason = err instanceof Error ? err.message : String(err);
+			this.causes.push(new Error(`${what}: ${reason}`, { cause: err }));
+		}
+	}
+
+	throwIfAny(): void {
+		if (this.causes.length === 0) return;
+		throw new AggregateError(
+			this.causes,
+			`resume cleanup failed: ${this.causes.map((e) => e.message).join("; ")}`,
+		);
+	}
+}
+
+async function emptyDir(path: string, failures: Failures): Promise<void> {
+	await failures.attempt(`list ${path}`, async () => {
+		await Promise.all(
+			(await listDir(path)).map((f) =>
+				failures.attempt(`remove ${join(path, f)}`, () =>
+					rm(join(path, f), { recursive: true, force: true }),
+				),
+			),
+		);
+	});
+}
+
+async function removeGitLocks(
+	dir: string,
+	recursive: boolean,
+	failures: Failures,
+): Promise<void> {
+	await failures.attempt(`clean git locks in ${dir}`, async () => {
+		await Promise.all(
+			(await listEntries(dir)).map(async (entry) => {
+				const path = join(dir, entry.name);
+				if (entry.isFile() && entry.name.endsWith(".lock")) {
+					await failures.attempt(`remove ${path}`, () =>
+						rm(path, { force: true }),
+					);
+				} else if (recursive && entry.isDirectory()) {
+					await removeGitLocks(path, true, failures);
+				}
+			}),
+		);
+	});
 }
 
 async function cleanCache(
 	cacheDir: string,
 	env: Record<string, string>,
+	failures: Failures,
 ): Promise<void> {
 	const worktreesDir = join(cacheDir, "worktrees");
-	const dirs = [cacheDir];
-	for (const name of await listDir(worktreesDir)) {
-		dirs.push(join(worktreesDir, name));
-	}
-	await Promise.all(dirs.map(removeGitLocks));
-	await runGit(["worktree", "prune"], { gitDir: cacheDir, env });
+	await failures.attempt(`cache ${cacheDir}`, async () => {
+		const linked = (await listEntries(worktreesDir))
+			.filter((e) => e.isDirectory())
+			.map((e) => join(worktreesDir, e.name));
+		await Promise.all([
+			removeGitLocks(cacheDir, false, failures),
+			...linked.map((d) => removeGitLocks(d, false, failures)),
+			removeGitLocks(join(cacheDir, "refs"), true, failures),
+			removeGitLocks(join(cacheDir, "objects", "info"), true, failures),
+		]);
+		await runGit(["worktree", "prune"], { gitDir: cacheDir, env });
+	});
 }
 
 async function resumeCleanup(
 	layout: Layout,
 	env: Record<string, string>,
 ): Promise<void> {
-	await clearLockDir(layout.lockDir, { keep: ["watch"] });
-	const caches = (await listDir(join(layout.root, "git"))).filter((f) =>
-		f.endsWith(".git"),
+	const failures = new Failures();
+	await failures.attempt(`clear locks in ${layout.lockDir}`, () =>
+		clearLockDir(layout.lockDir, { keep: ["watch"] }),
 	);
-	for (const cache of caches) {
-		await cleanCache(join(layout.root, "git", cache), env);
-	}
-	await emptyDir(join(layout.root, "jobs"));
-	await emptyDir(layout.tmpDir);
+	const gitDir = join(layout.root, "git");
+	let caches: string[] = [];
+	await failures.attempt(`list ${gitDir}`, async () => {
+		caches = (await listDir(gitDir)).filter((f) => f.endsWith(".git"));
+	});
+	await Promise.all(
+		caches.map((c) => cleanCache(join(gitDir, c), env, failures)),
+	);
+	await emptyDir(join(layout.root, "jobs"), failures);
+	await emptyDir(layout.tmpDir, failures);
+	failures.throwIfAny();
 }
 
 /**
@@ -122,17 +183,35 @@ export async function startLocalBackend(opts: {
 		await writeFile(gitconfig, BOT_GITCONFIG);
 		await writeFile(join(opts.root, ".metadata_never_index"), "");
 	} catch (err) {
-		await lock.release().catch(() => {});
+		try {
+			await lock.release();
+		} catch (releaseErr) {
+			const reason = (e: unknown) =>
+				e instanceof Error ? e.message : String(e);
+			throw new AggregateError(
+				[err, releaseErr],
+				`${reason(err)}; releasing the watch lock also failed: ${reason(releaseErr)}`,
+			);
+		}
 		throw err;
 	}
-	let stopped = false;
+	let released = false;
+	let releasing: Promise<void> | null = null;
 	return {
 		layout,
 		env,
 		async stop() {
-			if (stopped) return;
-			stopped = true;
-			await lock.release();
+			if (released) return;
+			releasing ??= lock.release().then(
+				() => {
+					released = true;
+				},
+				(err) => {
+					releasing = null;
+					throw err;
+				},
+			);
+			await releasing;
 		},
 	};
 }
