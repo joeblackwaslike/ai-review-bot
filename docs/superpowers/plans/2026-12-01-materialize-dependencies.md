@@ -132,8 +132,7 @@ Harness: scratch dir outside the repo, `env -i` with HOME, PNPM_HOME, XDG_* and 
 | `--config.runtime=false` | accepted, same effect as `--no-runtime` |
 | `--runtime-on-fail=ignore` | accepted but NOT usable: a frozen install fails `ERR_PNPM_OUTDATED_LOCKFILE` when the lockfile has the `node@runtime` entry |
 
-Final production argv (Task 4 uses this verbatim):
-`pnpm install --dir <root> --frozen-lockfile --prefer-offline --ignore-scripts --ignore-pnpmfile --pm-on-fail=ignore --store-dir <ROOT>/pnpm-store --config.confirm-modules-purge=false --config.enable-global-virtual-store=false --no-runtime`
+The production argv is `pnpmInstallArgs` in `src/materialize/node-install.ts`; read it there rather than from this document. It pins `--store-dir`, `--config.virtual-store-dir`, `--config.modules-dir`, `--config.cache-dir`, `--config.lockfile-dir` and `--registry`, on top of the flags in the table above.
 
 Results (final argv, hostile repo, 8 variants): no canary file, no canary request, exit 0 in about 1s, never a hang, nothing under the pnpm home or cache dirs beyond metadata, no pnpm or Node download, no proxy CONNECT. Held defenses: lifecycle scripts (root and `file:` dependency, including workspace-yaml `ignoreScripts: false` and `dangerouslyAllowAllBuilds`), `.pnpmfile.cjs`, `.pnpmfile.mjs` (tested alone), config-dependency pnpmfile, `packageManager` and `devEngines.packageManager` switching, `devEngines.runtime` and `engines.runtime`, workspace-yaml `storeDir`, `include` of a local file and of a config dependency.
 
