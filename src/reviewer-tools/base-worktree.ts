@@ -71,6 +71,14 @@ export function createBaseWorktree(opts: BaseWorktreeOptions): BaseWorktree {
 		return root;
 	};
 
+	const reportBuildError = (err: unknown): void => {
+		try {
+			opts.onBuildError?.(err);
+		} catch {
+			return;
+		}
+	};
+
 	return {
 		async get() {
 			if (inflight === null) {
@@ -78,7 +86,7 @@ export function createBaseWorktree(opts: BaseWorktreeOptions): BaseWorktree {
 				inflight = attempt;
 				attempt.catch((err: unknown) => {
 					if (inflight === attempt) inflight = null;
-					if (waiters === 0) opts.onBuildError?.(err);
+					if (waiters === 0) reportBuildError(err);
 				});
 			}
 			waiters++;

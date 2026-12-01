@@ -156,6 +156,29 @@ describe("createBaseWorktree", () => {
 		expect(onBuildError).toHaveBeenCalledExactlyOnceWith(error);
 	});
 
+	it("does not let a throwing onBuildError escape as an unhandled rejection", async () => {
+		vi.useFakeTimers();
+		const gate = deferred<string>();
+		const unhandled = vi.fn();
+		process.on("unhandledRejection", unhandled);
+		const wt = createBaseWorktree({
+			build: () => gate.promise,
+			markerPath,
+			waitMs: 20_000,
+			onBuildError: () => {
+				throw new Error("hook failed");
+			},
+		});
+		const first = wt.get();
+		await vi.advanceTimersByTimeAsync(20_000);
+		await first;
+		gate.reject(new Error("late failure"));
+		vi.useRealTimers();
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		process.off("unhandledRejection", unhandled);
+		expect(unhandled).not.toHaveBeenCalled();
+	});
+
 	it("does not call onBuildError when a caller awaited the failing build", async () => {
 		const onBuildError = vi.fn();
 		const wt = createBaseWorktree({
