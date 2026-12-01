@@ -3,6 +3,7 @@ import {
 	lstat,
 	mkdir,
 	readFile,
+	realpath,
 	rename,
 	rm,
 	writeFile,
@@ -21,6 +22,7 @@ const LOCKFILE_BY_KIND = {
 } as const;
 const DEFAULT_TIMEOUT_MS = 10 * 60 * 1000;
 const MAX_REASON_TAIL = 200;
+const ERR_PNPM_RE = /ERR_PNPM_/;
 const OVERFLOW_CODE = "ERR_CHILD_PROCESS_STDIO_MAXBUFFER";
 
 /**
@@ -43,11 +45,16 @@ type Phase = "import" | "install";
  * The hardened `pnpm install` argv (spec section 10b). `--no-runtime` stops
  * pnpm provisioning a Node.js runtime from `devEngines.runtime`. With
  * `import: true` the argv omits `--frozen-lockfile`, for the install that
- * follows a `pnpm import`. `--config.virtual-store-dir`, `--config.modules-dir`
- * and `--config.cache-dir` pin where pnpm writes, so a repo `.npmrc` or
- * `pnpm-workspace.yaml` cannot send those writes outside `<root>/node_modules`
- * and `cacheDir` (verified on pnpm 12.25.1, hardening test; a hostile
- * `stateDir` was never observed to be written and is not pinned).
+ * follows a `pnpm import`. `--config.virtual-store-dir`, `--config.modules-dir`,
+ * `--config.cache-dir` and `--config.lockfile-dir` (plus `--store-dir`) pin
+ * where pnpm writes, so a repo `.npmrc` or `pnpm-workspace.yaml` cannot send
+ * those writes outside `<root>` and the layout's store and cache dirs. Each pin
+ * has a negative control in the hardening test (pnpm 12.25.1) that shows the
+ * out-of-tree write when it is removed; a frozen pnpm-kind install without the
+ * `lockfile-dir` pin fails closed instead. A hostile `stateDir` was never
+ * observed to be written and is not pinned. A committed `node_modules` symlink
+ * is not handled here: the cache repo sets `core.symlinks=false`
+ * (`cache.ts`), so it checks out as a plain file.
  *
  * With `registry` the default registry is pinned on the command line, which
  * overrides a repo `.npmrc` `registry=` and a workspace-file `registry` or
@@ -82,6 +89,7 @@ export function pnpmInstallArgs(a: {
 		`--config.virtual-store-dir=${join(a.root, "node_modules", ".pnpm")}`,
 		"--config.modules-dir=node_modules",
 		`--config.cache-dir=${a.cacheDir}`,
+		`--config.lockfile-dir=${a.root}`,
 		"--no-runtime",
 		...registryArgs(a.registry),
 	];
@@ -90,7 +98,13 @@ export function pnpmInstallArgs(a: {
 const registryArgs = (registry: string | undefined) =>
 	registry === undefined ? [] : ["--registry", registry];
 
-function pnpmImportArgs(a: {
+/**
+ * The hardened `pnpm import` argv that precedes a non-frozen install for
+ * `package-lock.json` and yarn v1 roots. It pins `cache-dir` and `lockfile-dir`
+ * the same way `pnpmInstallArgs` does, so the generated `pnpm-lock.yaml` lands
+ * in `root`.
+ */
+export function pnpmImportArgs(a: {
 	root: string;
 	storeDir: string;
 	cacheDir: string;
@@ -109,6 +123,7 @@ function pnpmImportArgs(a: {
 		"--config.enable-global-virtual-store=false",
 		"--config.runtime=false",
 		`--config.cache-dir=${a.cacheDir}`,
+		`--config.lockfile-dir=${a.root}`,
 		...registryArgs(a.registry),
 	];
 }
@@ -163,14 +178,9 @@ async function isRealDirectory(path: string): Promise<boolean> {
 	}
 }
 
-function printable(text: string): string {
-	return [...text]
-		.filter((ch) => {
-			const code = ch.codePointAt(0) ?? 0;
-			return code >= 0x20 && !(code >= 0x7f && code <= 0x9f) && ch !== "`";
-		})
-		.join("");
-}
+const UNSAFE_CHARS = /[\p{Cc}\p{Cf}\u2028\u2029`]/gu;
+
+const printable = (text: string): string => text.replace(UNSAFE_CHARS, "");
 
 function failureReason(err: ToolError, phase: Phase): string {
 	if (err.code === "ENOENT") return "pnpm-not-found";
@@ -180,11 +190,12 @@ function failureReason(err: ToolError, phase: Phase): string {
 	if (err.code !== null) {
 		return `pnpm-${phase}-spawn-failed: ${printable(String(err.code))}`;
 	}
-	const last = err.stderr
+	const lines = err.stderr
 		.split("\n")
 		.map((l) => l.trim())
-		.filter((l) => l !== "")
-		.at(-1);
+		.filter((l) => l !== "");
+	const last =
+		[...lines].reverse().find((l) => ERR_PNPM_RE.test(l)) ?? lines.at(-1);
 	const tail = printable(last ?? `exit ${err.exitCode}`);
 	return `pnpm-${phase}-failed: ${tail.slice(0, MAX_REASON_TAIL)}`;
 }
@@ -241,7 +252,7 @@ async function install(
 	marker: string,
 	tmpMarker: string,
 ): Promise<NodeInstallResult> {
-	const dir = join(a.worktree, root.dir);
+	const dir = join(await realpath(a.worktree), root.dir);
 	try {
 		const lockfile = await readOptional(join(dir, LOCKFILE_BY_KIND[root.kind]));
 		if (lockfile === null)
@@ -263,30 +274,34 @@ async function install(
 		const cacheDir = join(a.layout.root, "pnpm-cache");
 		const started = Date.now();
 		const budgetMs = a.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-		const spawnOpts = () => ({
-			cwd: a.layout.tmpDir,
-			env: a.env,
-			maxBuffer: a.maxBuffer,
-			timeoutMs: Math.max(1, budgetMs - (Date.now() - started)),
-		});
+		const runPhase = async (argv: string[]) => {
+			const timeoutMs = remainingMs();
+			if (timeoutMs <= 0) {
+				throw new ToolError(a.pnpmBin, argv, null, "", { timedOutMs: 0 });
+			}
+			await runTool(a.pnpmBin, argv, {
+				cwd: a.layout.tmpDir,
+				env: a.env,
+				maxBuffer: a.maxBuffer,
+				timeoutMs,
+			});
+		};
+		const remainingMs = () => budgetMs - (Date.now() - started);
 		const needsImport = root.kind !== "pnpm";
 		let phase: Phase = "import";
 		try {
 			if (needsImport) {
-				await runTool(
-					a.pnpmBin,
+				await runPhase(
 					pnpmImportArgs({
 						root: dir,
 						storeDir,
 						cacheDir,
 						registry: a.registry,
 					}),
-					spawnOpts(),
 				);
 			}
 			phase = "install";
-			await runTool(
-				a.pnpmBin,
+			await runPhase(
 				pnpmInstallArgs({
 					root: dir,
 					storeDir,
@@ -294,7 +309,6 @@ async function install(
 					import: needsImport,
 					registry: a.registry,
 				}),
-				spawnOpts(),
 			);
 		} catch (err) {
 			if (!(err instanceof ToolError)) throw err;

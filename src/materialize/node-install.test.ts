@@ -47,7 +47,7 @@ interface Call {
 let fx: Fixture;
 
 async function makeFixture(): Promise<Fixture> {
-	const base = await mkdtemp(join(tmpdir(), "node-install-"));
+	const base = await realpath(await mkdtemp(join(tmpdir(), "node-install-")));
 	const root = join(base, "root");
 	const home = join(base, "home");
 	await mkdir(join(root, "tmp"), { recursive: true });
@@ -169,6 +169,7 @@ describe("pnpmInstallArgs", () => {
 			"--config.virtual-store-dir=/r/node_modules/.pnpm",
 			"--config.modules-dir=node_modules",
 			"--config.cache-dir=/s/pnpm-cache",
+			"--config.lockfile-dir=/r",
 			"--no-runtime",
 		]);
 	});
@@ -373,6 +374,39 @@ describe("installNodeRoot with a shim", () => {
 		expect(tail.startsWith("[31mbad rm -rf ring")).toBe(true);
 	});
 
+	it("strips bidi overrides, zero-width and line-separator characters from the stderr tail", async () => {
+		await writeProject(".", { "pnpm-lock.yaml": "lock" });
+		await control("exit-code", 1);
+		await control("stderr", "evil\u202Efdp.exe\u200Bhidden\u2028two\u2029\n");
+		expect(await run(PNPM_ROOT)).toEqual({
+			status: "failed",
+			reason: "pnpm-install-failed: evilfdp.exehiddentwo",
+		});
+	});
+
+	it("prefers the last ERR_PNPM line over a trailing hint line", async () => {
+		await writeProject(".", { "pnpm-lock.yaml": "lock" });
+		await control("exit-code", 1);
+		await control(
+			"stderr",
+			"ERR_PNPM_FIRST early\nERR_PNPM_LAST the cause\nhint: try pnpm install again\n",
+		);
+		expect(await run(PNPM_ROOT)).toEqual({
+			status: "failed",
+			reason: "pnpm-install-failed: ERR_PNPM_LAST the cause",
+		});
+	});
+
+	it("pins lockfile-dir to the root on both import and install", async () => {
+		await writeProject(".", { "package-lock.json": "{}" });
+		await run(NPM_ROOT);
+		for (const call of await calls()) {
+			expect(call.argv).toContain(
+				`--config.lockfile-dir=${await realpath(fx.worktree)}`,
+			);
+		}
+	});
+
 	it("returns failed when the pnpm binary is missing", async () => {
 		await writeProject(".", { "pnpm-lock.yaml": "lock" });
 		expect(
@@ -444,10 +478,26 @@ describe("installNodeRoot with a shim", () => {
 	it("shares one timeoutMs budget between import and install", async () => {
 		await writeProject(".", { "package-lock.json": "{}" });
 		await control("sleep-import", 1);
-		await control("sleep-install", 1);
-		const result = await run(NPM_ROOT, { timeoutMs: 1500 });
-		if (result.status !== "failed") throw new Error(JSON.stringify(result));
-		expect(result.reason).toMatch(/^pnpm-(?:import|install)-timeout$/);
+		await control("sleep-install", 3);
+		expect(await run(NPM_ROOT, { timeoutMs: 2000 })).toEqual({
+			status: "failed",
+			reason: "pnpm-install-timeout",
+		});
+		expect(await verbs()).toEqual(["import", "install"]);
+	});
+
+	it.each([
+		["pnpm", PNPM_ROOT, "pnpm-install-timeout"],
+		["npm", NPM_ROOT, "pnpm-import-timeout"],
+	] as const)("fails with the %s root's first phase without spawning when the budget is already spent", async (kind, root, reason) => {
+		await writeProject(".", {
+			[kind === "pnpm" ? "pnpm-lock.yaml" : "package-lock.json"]: "{}",
+		});
+		expect(await run(root, { timeoutMs: 0 })).toEqual({
+			status: "failed",
+			reason,
+		});
+		expect(await calls()).toEqual([]);
 	});
 
 	it("reports an output overflow distinctly from a kill", async () => {
@@ -547,7 +597,7 @@ describe.skipIf(PNPM_BIN === undefined)(
 			const result = await run(PNPM_ROOT, { pnpmBin });
 			if (result.status !== "failed") throw new Error(JSON.stringify(result));
 			expect(result.reason).toMatch(/^pnpm-install-failed: /);
-			expect(result.reason).toMatch(/lockfile/i);
+			expect(result.reason).toMatch(/ERR_PNPM_/);
 			expect(result.reason).not.toBe("pnpm-not-found");
 			expect(await markerFiles()).toEqual([]);
 		});

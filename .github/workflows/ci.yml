@@ -83,8 +83,10 @@ jobs:
 
       - name: Detect materialize or package.json changes
         id: changed
+        env:
+          BASE_REF: ${{ github.base_ref }}
         run: |
-          if git diff --name-only "origin/${{ github.base_ref }}...HEAD" | grep -qE '^(src/materialize/|package\.json$|scripts/fetch-pnpm\.ts$|vitest\.hardening\.config\.ts$|\.github/workflows/ci\.yml$)'; then
+          if git diff --name-only "origin/$BASE_REF...HEAD" | grep -qE '^(src/materialize/|package\.json$|pnpm-lock\.yaml$|\.bun-version$|scripts/fetch-pnpm\.ts$|vitest\.hardening\.config\.ts$|\.github/workflows/ci\.yml$)'; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"

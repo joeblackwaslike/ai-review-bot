@@ -4,6 +4,7 @@ import {
 	mkdir,
 	mkdtemp,
 	readdir,
+	realpath,
 	rm,
 	stat,
 	writeFile,
@@ -23,7 +24,11 @@ import {
 	writeHostilePackageLock,
 	writeHostilePaths,
 } from "./hostile-node-repo.js";
-import { installNodeRoot, pnpmInstallArgs } from "./node-install.js";
+import {
+	installNodeRoot,
+	pnpmImportArgs,
+	pnpmInstallArgs,
+} from "./node-install.js";
 import { layoutFor } from "./paths.js";
 import { runTool, ToolError } from "./run-tool.js";
 
@@ -138,6 +143,7 @@ interface Outcome {
 
 interface ScenarioOptions {
 	transform?: (argv: string[]) => string[];
+	transformImport?: (argv: string[]) => string[];
 	hostileNpmrc?: boolean;
 	pinRegistry?: boolean;
 	scopedDependency?: boolean;
@@ -147,7 +153,7 @@ interface ScenarioOptions {
 }
 
 async function scenario(opts: ScenarioOptions): Promise<Outcome> {
-	const base = await mkdtemp(join(tmpdir(), "pnpm-hardening-"));
+	const base = await realpath(await mkdtemp(join(tmpdir(), "pnpm-hardening-")));
 	try {
 		return await runScenario(base, opts);
 	} catch (err) {
@@ -218,18 +224,31 @@ async function runScenario(
 	let status: Outcome["status"] = "installed";
 	let reason = "";
 	if (opts.transform || opts.pinRegistry === false) {
+		const identity = (argv: string[]) => argv;
+		const common = {
+			root: repo,
+			storeDir,
+			cacheDir: join(root, "pnpm-cache"),
+			registry,
+		};
+		const spawn = (argv: string[]) =>
+			runTool(pnpmBin, argv, {
+				cwd: join(root, "tmp"),
+				env,
+				timeoutMs: INSTALL_TIMEOUT_MS,
+			});
 		try {
-			await runTool(
-				pnpmBin,
-				(opts.transform ?? ((argv) => argv))(
-					pnpmInstallArgs({
-						root: repo,
-						storeDir,
-						cacheDir: join(root, "pnpm-cache"),
-						registry,
-					}),
+			if (kind === "npm") {
+				await spawn(
+					(opts.transformImport ?? opts.transform ?? identity)(
+						pnpmImportArgs(common),
+					),
+				);
+			}
+			await spawn(
+				(opts.transform ?? identity)(
+					pnpmInstallArgs({ ...common, import: kind === "npm" }),
 				),
-				{ cwd: join(root, "tmp"), env, timeoutMs: INSTALL_TIMEOUT_MS },
 			);
 		} catch (err) {
 			if (!(err instanceof ToolError)) throw err;
@@ -395,7 +414,7 @@ describe("hardened pnpm install against a hostile repo", {
 		}
 	});
 
-	it("negative control: without the global-virtual-store flag and the virtual-store-dir pin project packages land in the store links dir", async () => {
+	it("negative control: with the virtual-store-dir pin also removed, dropping the global-virtual-store flag puts project packages in the store links dir (the pin alone is isolated by the directory-settings matrix; the flag alone changes nothing while the pin holds)", async () => {
 		const o = await scenario({
 			transform: (argv) =>
 				withoutPrefix("--config.virtual-store-dir=")(
@@ -484,25 +503,53 @@ describe("hardened pnpm install against a hostile repo", {
 				await cleanup(o);
 			}
 		});
+
+		it.each([
+			["--config.virtual-store-dir=", "vstore"],
+			["--config.modules-dir=", "modules"],
+			["--config.cache-dir=", "cache"],
+			["--config.lockfile-dir=", "lockfile"],
+		] as const)("negative control: without %s the hostile setting writes outside", async (prefix, dirName) => {
+			const outside = { dirs: [] as string[] };
+			const o = await scenario({
+				hostileNpmrc: true,
+				kind,
+				transform: withoutPrefix(prefix),
+				afterLockfile: hostilePaths(label, outside),
+			});
+			try {
+				if (prefix === "--config.lockfile-dir=" && kind === "pnpm") {
+					expect(o.status).toBe("failed");
+					expect(o.reason).toContain("ERR_PNPM_FROZEN_LOCKFILE");
+					return;
+				}
+				expectInstalled(o);
+				expect(
+					entriesNamed(
+						await outsideEntries(outside.dirs),
+						`outside-${label === "absolute" ? "abs" : "rel"}/${dirName}`,
+					).length,
+				).toBeGreaterThan(0);
+			} finally {
+				await cleanup(o);
+			}
+		});
 	});
 
-	it.each([
-		["--config.virtual-store-dir=", "vstore"],
-		["--config.modules-dir=", "modules"],
-		["--config.cache-dir=", "cache"],
-	] as const)("negative control: without %s the hostile setting writes outside", async (prefix, dirName) => {
+	it("negative control: without --config.lockfile-dir on pnpm import alone the generated lockfile lands outside", async () => {
 		const outside = { dirs: [] as string[] };
 		const o = await scenario({
 			hostileNpmrc: true,
-			transform: withoutPrefix(prefix),
+			kind: "npm",
+			transform: (argv) => argv,
+			transformImport: withoutPrefix("--config.lockfile-dir="),
 			afterLockfile: hostilePaths("absolute", outside),
 		});
 		try {
-			expectInstalled(o);
 			expect(
 				entriesNamed(
 					await outsideEntries(outside.dirs),
-					`outside-abs/${dirName}`,
+					"outside-abs/lockfile/pnpm-lock.yaml",
 				).length,
 			).toBeGreaterThan(0);
 		} finally {

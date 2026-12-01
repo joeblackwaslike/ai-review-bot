@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { TOOL_VERSIONS } from "../src/materialize/tool-versions.js";
@@ -13,11 +13,13 @@ const bin = join(cacheDir, "node_modules", ".bin", "pnpm");
 function installedVersion(): string | null {
 	if (!existsSync(bin)) return null;
 	try {
-		return execFileSync(bin, ["--version"], {
-			cwd: cacheDir,
-			encoding: "utf8",
-			stdio: ["ignore", "pipe", "inherit"],
-		}).trim();
+		const manifest = JSON.parse(
+			readFileSync(
+				join(cacheDir, "node_modules", "pnpm", "package.json"),
+				"utf8",
+			),
+		) as { version?: string };
+		return manifest.version ?? null;
 	} catch {
 		return null;
 	}

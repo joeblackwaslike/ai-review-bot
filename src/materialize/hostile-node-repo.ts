@@ -236,7 +236,7 @@ export async function writeHostileNpmrc(
 
 /**
  * Appends hostile directory settings to the workspace file and `.npmrc`:
- * `virtualStoreDir`, `modulesDir`, `cacheDir` and `stateDir`, each set to
+ * `virtualStoreDir`, `modulesDir`, `cacheDir`, `lockfileDir` and `stateDir`, each set to
  * `target(<name>)` (an absolute path or a `../` path outside the repo).
  */
 export async function writeHostilePaths(
@@ -247,6 +247,7 @@ export async function writeHostilePaths(
 		virtualStoreDir: ["virtual-store-dir", target("vstore")],
 		modulesDir: ["modules-dir", target("modules")],
 		cacheDir: ["cache-dir", target("cache")],
+		lockfileDir: ["lockfile-dir", target("lockfile")],
 		stateDir: ["state-dir", target("state")],
 	} as const;
 	await appendFile(
