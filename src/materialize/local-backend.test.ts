@@ -213,13 +213,24 @@ describe("root safety", () => {
 		);
 	});
 
-	it("refuses a non-empty root without the marker and leaves it alone", async () => {
+	it("refuses a root with unknown entries and tells the user how to override", async () => {
+		await mkdir(root, { recursive: true });
+		await writeFile(join(root, "precious.txt"), "x");
 		await mkdir(join(root, "jobs"), { recursive: true });
-		await writeFile(join(root, "jobs", "precious"), "x");
-		await expect(startLocalBackend({ root, home })).rejects.toThrow(
-			/\.ai-review-bot-root/,
-		);
-		expect(await exists(join(root, "jobs", "precious"))).toBe(true);
+		await writeFile(join(root, "jobs", "keep"), "x");
+		const err = await startLocalBackend({ root, home }).catch((e) => e);
+		expect(String(err.message)).toContain(`touch ${root}/.ai-review-bot-root`);
+		expect(await exists(join(root, "precious.txt"))).toBe(true);
+		expect(await exists(join(root, "jobs", "keep"))).toBe(true);
+	});
+
+	it("adopts an unmarked root made only of known layout entries", async () => {
+		for (const d of ["git", "wt", "meta", "locks", "jobs", "tmp", "uv-cache"]) {
+			await mkdir(join(root, d), { recursive: true });
+		}
+		await writeFile(join(root, ".metadata_never_index"), "");
+		await start();
+		expect(await exists(join(root, MARKER))).toBe(true);
 	});
 
 	it("creates the marker on a new root and on an empty existing root", async () => {
@@ -284,6 +295,7 @@ describe("cleanup failures and lock release", () => {
 		await writeFile(outside, "x");
 		await mkdir(join(cache, "refs", "pull", "1"), { recursive: true });
 		await mkdir(join(cache, "refs", "heads", "dir.lock"), { recursive: true });
+		await writeFile(join(cache, "refs", "heads", "dir.lock", "x.lock"), "");
 		await mkdir(join(cache, "objects", "info"), { recursive: true });
 		const files = [
 			join(cache, "shallow.lock"),
@@ -295,6 +307,9 @@ describe("cleanup failures and lock release", () => {
 		await start();
 		for (const f of files) expect(await exists(f)).toBe(false);
 		expect(await exists(join(cache, "refs", "heads", "dir.lock"))).toBe(true);
+		expect(
+			await exists(join(cache, "refs", "heads", "dir.lock", "x.lock")),
+		).toBe(true);
 		expect(await exists(outside)).toBe(true);
 	});
 

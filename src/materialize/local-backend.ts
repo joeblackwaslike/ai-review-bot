@@ -106,18 +106,20 @@ async function removeGitLocks(
 	failures: Failures,
 ): Promise<void> {
 	await failures.attempt(`clean git locks in ${dir}`, async () => {
-		await Promise.all(
-			(await listEntries(dir)).map(async (entry) => {
-				const path = join(dir, entry.name);
-				if (entry.isFile() && entry.name.endsWith(".lock")) {
-					await failures.attempt(`remove ${path}`, () =>
-						rm(path, { force: true }),
-					);
-				} else if (recursive && entry.isDirectory()) {
-					await removeGitLocks(path, true, failures);
-				}
-			}),
-		);
+		for (const entry of await listEntries(dir)) {
+			const path = join(dir, entry.name);
+			if (entry.isFile() && entry.name.endsWith(".lock")) {
+				await failures.attempt(`remove ${path}`, () =>
+					rm(path, { force: true }),
+				);
+			} else if (
+				recursive &&
+				entry.isDirectory() &&
+				!entry.name.endsWith(".lock")
+			) {
+				await removeGitLocks(path, true, failures);
+			}
+		}
 	});
 }
 
@@ -131,12 +133,10 @@ async function cleanCache(
 		const linked = (await listEntries(worktreesDir))
 			.filter((e) => e.isDirectory())
 			.map((e) => join(worktreesDir, e.name));
-		await Promise.all([
-			removeGitLocks(cacheDir, false, failures),
-			...linked.map((d) => removeGitLocks(d, false, failures)),
-			removeGitLocks(join(cacheDir, "refs"), true, failures),
-			removeGitLocks(join(cacheDir, "objects", "info"), true, failures),
-		]);
+		await removeGitLocks(cacheDir, false, failures);
+		for (const d of linked) await removeGitLocks(d, false, failures);
+		await removeGitLocks(join(cacheDir, "refs"), true, failures);
+		await removeGitLocks(join(cacheDir, "objects", "info"), true, failures);
 		await runGit(["worktree", "prune"], { gitDir: cacheDir, env });
 	});
 }
@@ -163,6 +163,19 @@ async function resumeCleanup(
 }
 
 const ROOT_MARKER = ".ai-review-bot-root";
+const KNOWN_ROOT_ENTRIES: ReadonlySet<string> = new Set([
+	"git",
+	"wt",
+	"meta",
+	"locks",
+	"jobs",
+	"tmp",
+	"py-envs",
+	"serena-home",
+	"uv-cache",
+	"pnpm-store",
+	".metadata_never_index",
+]);
 
 function resolveAbsolute(label: string, value: string): string {
 	if (!isAbsolute(value)) {
@@ -200,9 +213,12 @@ async function writeBotGitconfig(path: string): Promise<void> {
 
 async function claimRoot(root: string): Promise<void> {
 	const entries = await listDir(root);
-	if (entries.length > 0 && !entries.includes(ROOT_MARKER)) {
+	const unknown = entries.filter(
+		(e) => e !== ROOT_MARKER && !KNOWN_ROOT_ENTRIES.has(e),
+	);
+	if (unknown.length > 0 && !entries.includes(ROOT_MARKER)) {
 		throw new Error(
-			`refusing to use non-empty root ${root}: it has no ${ROOT_MARKER} marker, so it was not created by this backend`,
+			`refusing to use root ${root}: it has no ${ROOT_MARKER} marker and contains unrecognized entries (${unknown.slice(0, 5).join(", ")}). If you really mean it, run: touch ${join(root, ROOT_MARKER)}`,
 		);
 	}
 	await mkdir(root, { recursive: true });

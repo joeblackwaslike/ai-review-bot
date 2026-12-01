@@ -1,5 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import {
+	chmod,
 	mkdir,
 	mkdtemp,
 	readdir,
@@ -331,6 +332,24 @@ describe("tryLock", () => {
 	});
 });
 
+describe("release", () => {
+	it("a failed release keeps the lock held in-process until a retry succeeds", async () => {
+		await mkdir(lockDir, { recursive: true });
+		const handle = await tryLock(lockDir, "r");
+		await chmod(lockDir, 0o500);
+		try {
+			await expect(handle?.release()).rejects.toThrow();
+		} finally {
+			await chmod(lockDir, 0o700);
+		}
+		expect(await tryLock(lockDir, "r")).toBeNull();
+		await handle?.release();
+		const again = await tryLock(lockDir, "r");
+		expect(again).not.toBeNull();
+		await again?.release();
+	});
+});
+
 describe("clearLockDir", () => {
 	it("removes lock, tmp and takeover files and leaves others", async () => {
 		await mkdir(lockDir, { recursive: true });
@@ -351,7 +370,7 @@ describe("clearLockDir", () => {
 		for (const f of [
 			"watch.lock",
 			"watch.lock.takeover",
-			"watch.lock.abc123.tmp",
+			"watch.lock.xyz.tmp",
 			"watcher.lock",
 			"a.lock",
 		]) {
@@ -362,6 +381,19 @@ describe("clearLockDir", () => {
 			"watch.lock",
 			"watch.lock.takeover",
 		]);
+	});
+
+	it("keeps in-flight temp files of kept names but removes unrelated ones", async () => {
+		await mkdir(lockDir, { recursive: true });
+		for (const f of [
+			"watch.lock.0a1b2c.tmp",
+			"watch.lock.zzz.tmp",
+			"other.lock.0a1b2c.tmp",
+		]) {
+			await writeFile(join(lockDir, f), "x");
+		}
+		await clearLockDir(lockDir, { keep: ["watch"] });
+		expect(await readdir(lockDir)).toEqual(["watch.lock.0a1b2c.tmp"]);
 	});
 
 	it("does not touch a live foreign lock named in keep", async () => {

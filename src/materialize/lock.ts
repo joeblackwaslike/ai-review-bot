@@ -85,11 +85,8 @@ function ownerIsLive(content: string): boolean {
 function handleFor(path: string, owner: string): LockHandle {
 	return {
 		async release() {
-			try {
-				if ((await readOwner(path)) === owner) await rm(path, { force: true });
-			} finally {
-				heldOwners.delete(owner);
-			}
+			if ((await readOwner(path)) === owner) await rm(path, { force: true });
+			heldOwners.delete(owner);
 		},
 	};
 }
@@ -206,13 +203,20 @@ export async function tryLock(
  * Removes every lock, temp and takeover file in `lockDir`. Call at startup or
  * after a snapshot restore, where pids restart and old owners look alive.
  * Locks named in `keep` (without the `.lock` suffix) and their `.lock.takeover`
- * files are preserved; other temp files are removed.
+ * files and in-flight `<k>.lock.<hex>.tmp` files are preserved; other temp files
+ * are removed.
  */
 export async function clearLockDir(
 	lockDir: string,
 	opts: { keep?: string[] } = {},
 ): Promise<void> {
 	const keep = opts.keep ?? [];
+	const keepTmp = keep.map(
+		(k) =>
+			new RegExp(
+				`^${k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\.lock\\.[0-9a-f]+\\.tmp$`,
+			),
+	);
 	let entries: string[];
 	try {
 		entries = await readdir(lockDir);
@@ -225,7 +229,8 @@ export async function clearLockDir(
 			.filter((f) => /\.(lock|tmp|takeover)$/.test(f))
 			.filter(
 				(f) =>
-					!keep.some((k) => f === `${k}.lock` || f === `${k}.lock.takeover`),
+					!keep.some((k) => f === `${k}.lock` || f === `${k}.lock.takeover`) &&
+					!keepTmp.some((re) => re.test(f)),
 			)
 			.map((f) => rm(join(lockDir, f), { force: true })),
 	);
