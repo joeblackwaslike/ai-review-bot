@@ -12,6 +12,7 @@
 	"exclude": [
 		"**/*.test.ts",
 		"src/materialize/test-fixture.ts",
+		"src/reviewer-tools/fixture-repo.ts",
 		"src/testing.ts",
 		"src/replay/seeds/**/base",
 		"src/replay/seeds/**/head"
