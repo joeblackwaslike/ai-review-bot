@@ -452,6 +452,22 @@ describe("updateWorktree", () => {
 			await wt.release();
 		});
 
+		it("walks nested .serena dirs but skips the root one", async () => {
+			const wt = await leased();
+			await mkdir(join(wt.path, "pkg/.serena"), { recursive: true });
+			await writeFile(join(wt.path, "pkg/.serena/pyrightconfig.json"), "{}");
+			await mkdir(join(wt.path, ".serena"), { recursive: true });
+			await writeFile(join(wt.path, ".serena/pyrightconfig.json"), "{}");
+			expect(await update(wt, mainSha, 1, true)).toBe("ok");
+			expect(
+				await exists(join(wt.path, "pkg/.serena/pyrightconfig.json")),
+			).toBe(false);
+			expect(await exists(join(wt.path, ".serena/pyrightconfig.json"))).toBe(
+				true,
+			);
+			await wt.release();
+		});
+
 		it("deletes an oversized pyproject.toml", async () => {
 			const head = await prCommit(1, {
 				"big/pyproject.toml": `# ${"x".repeat(1024 * 1024 + 1)}\n`,

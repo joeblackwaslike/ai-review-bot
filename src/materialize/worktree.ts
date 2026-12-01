@@ -15,7 +15,6 @@ import { GitError, runGit } from "./git.js";
 import { isErrno, type LockHandle, tryLock, withLock } from "./lock.js";
 
 const WT_NAME_RE = /^wt-(\d+)$/;
-const SANITIZE_SKIPPED_DIRS = new Set([".git", ".serena"]);
 const PYRIGHT_TEXT_RE = /pyright|\\u/i;
 const MAX_PYPROJECT_BYTES = 1024 * 1024;
 
@@ -284,11 +283,13 @@ async function shouldDeletePyproject(
 	}
 }
 
-async function sanitizeUntrusted(dir: string): Promise<void> {
+async function sanitizeUntrusted(dir: string, isRoot = true): Promise<void> {
 	for (const entry of await readdir(dir, { withFileTypes: true })) {
 		const full = join(dir, entry.name);
 		if (entry.isDirectory()) {
-			if (!SANITIZE_SKIPPED_DIRS.has(entry.name)) await sanitizeUntrusted(full);
+			const skipped =
+				entry.name === ".git" || (isRoot && entry.name === ".serena");
+			if (!skipped) await sanitizeUntrusted(full, false);
 			continue;
 		}
 		const lower = entry.name.toLowerCase();
@@ -308,7 +309,9 @@ async function sanitizeUntrusted(dir: string): Promise<void> {
  * Untrusted runs delete every `pyrightconfig.json` and every `pyproject.toml`
  * that mentions pyright, uses a unicode escape, is a link, is unreadable or
  * exceeds 1 MB (fail closed: a language server could otherwise run
- * repo-controlled programs). `.ready` is removed first and rewritten only after
+ * repo-controlled programs; only `.git` and the root `.serena` are skipped).
+ * A non-git failure (for example EACCES while walking) throws, with `.ready`
+ * already removed. `.ready` is removed first and rewritten only after
  * every step succeeded. Records the PR and merge-base for lease affinity.
  */
 export async function updateWorktree(

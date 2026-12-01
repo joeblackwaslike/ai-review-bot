@@ -25,9 +25,6 @@ const RG_FLAGS = [
 	"!**/node_modules/**",
 	"--glob",
 	"!.serena/**",
-	"--max-columns",
-	"500",
-	"--max-columns-preview",
 	"--json",
 ];
 
@@ -122,8 +119,8 @@ function assertLimit(label: string, value: number): void {
  * `fixedStrings` is set. Stops rg and reports `truncated` once `maxMatches`
  * (default 200) is exceeded or `maxBytes` of output (default 1 MB) is reached.
  * `skipped` counts matches that could not be reported: a path or line that is
- * not valid UTF-8, or an output event over 256 KB (rg's JSON output ignores
- * `--max-columns`, so a huge line is dropped here instead). Exit 1 is no
+ * not valid UTF-8, or an output event over 256 KB (rg's JSON output has no
+ * line-length cap, so a huge line is dropped here). Exit 1 is no
  * matches. Exit 2 with matches returns them with `partial: true` and the stderr
  * tail; without matches it throws. A malformed output line, any other failure
  * or a `timeoutMs` (default 30 s) kill throws.
