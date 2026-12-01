@@ -1,14 +1,14 @@
 const NAME = "[A-Za-z_$][A-Za-z0-9_$]*";
 
 const JS_LIKE =
-	/^\s*(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:async\s+)?(?:function\*?|class|const|type|interface)\s+/;
+	/^\s*(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(?:function\*?|class|const\s+enum|const|let|var|type|interface|enum)\s+/;
 
 const TABLE: Record<string, RegExp> = {
 	ts: JS_LIKE,
 	js: JS_LIKE,
 	py: /^\s*(?:async\s+)?(?:def|class)\s+/,
 	go: /^\s*(?:func|type|const|var)\s+(?:\([^)]*\)\s*)?/,
-	rust: /^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(?:fn|struct|enum|trait|type|const|static)\s+/,
+	rust: /^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(?:(?:fn|struct|enum|trait|type|const|static|mod)|impl(?:<[^>]*>)?)\s+/,
 };
 
 const EXTENSIONS: Record<string, string> = {
@@ -30,12 +30,20 @@ export function lexicalDeclarations(lang: string): RegExp | undefined {
 	return TABLE[lang];
 }
 
-/** Map a path or glob to a table language key by its trailing extension, or undefined when unknown. */
+/** Map a path or glob to a table language key by its trailing extension, or `{a,b}` extension group when every member is the same language; undefined when unknown or mixed. */
 export function languageOf(pathOrGlob: string): string | undefined {
-	const match = /\.([A-Za-z0-9]+)\}?$/.exec(pathOrGlob);
-	return match?.[1] === undefined
-		? undefined
-		: EXTENSIONS[match[1].toLowerCase()];
+	const match = /\.(?:([A-Za-z0-9]+)|\{([A-Za-z0-9,]+)\})$/.exec(pathOrGlob);
+	const extensions = (match?.[1] ?? match?.[2] ?? "").split(",");
+	const languages = new Set(
+		extensions.map((ext) => EXTENSIONS[ext.toLowerCase()]),
+	);
+	const [only] = languages;
+	return languages.size === 1 ? only : undefined;
+}
+
+/** Ripgrep pattern for `name` as a whole word, treating `$` as a word character. */
+export function wordPattern(name: string): string {
+	return `(?:^|[^\\w$])${escapeRegex(name)}(?:[^\\w$]|$)`;
 }
 
 /** Escape a literal for use inside a regular expression. */
@@ -53,7 +61,7 @@ export function declarationPattern(
 			? [...new Set(Object.values(TABLE))].map((re) => re.source)
 			: [TABLE[lang]?.source].filter((s): s is string => s !== undefined);
 	if (prefixes.length === 0) return undefined;
-	const tail = name === undefined ? NAME : `${escapeRegex(name)}\\b`;
+	const tail = name === undefined ? NAME : `${escapeRegex(name)}(?:[^\\w$]|$)`;
 	return `(?:${prefixes.map((p) => `(?:${p})`).join("|")})${tail}`;
 }
 

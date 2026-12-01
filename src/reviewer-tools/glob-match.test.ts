@@ -25,7 +25,7 @@ describe("globMatches", () => {
 
 	it("does not backtrack on stacked double-star segments", () => {
 		const start = performance.now();
-		const hit = globMatches("a/".repeat(30) + "x", "**/".repeat(10) + "z");
+		const hit = globMatches(`${"a/".repeat(30)}x`, `${"**/".repeat(10)}z`);
 		expect(hit).toBe(false);
 		expect(performance.now() - start).toBeLessThan(200);
 	});

@@ -1,10 +1,10 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { makeFixtureRepo } from "./fixture-repo.js";
 import { gitShowReader } from "./git-show-reader.js";
-import { lexicalDeclarations } from "./lexical-symbols.js";
+import { languageOf, lexicalDeclarations } from "./lexical-symbols.js";
 import {
 	findReferences,
 	findSymbol,
@@ -389,6 +389,9 @@ describe("find_references semantic", () => {
 		const page = ok(await findReferences(env, { name: "target", ref: "head" }));
 		expect(page.total).toBe(0);
 		expect(page.items).toEqual([]);
+		expect(page.notes).toContain(
+			"no declaration of target found by the symbol server",
+		);
 	});
 
 	it("drops reference sites that resolve outside the head root", async () => {
@@ -592,5 +595,437 @@ describe("repo paths with glob metacharacters", () => {
 			await symbolsOverview(env, { path: "app/[id]/page.tsx", ref: "head" }),
 		);
 		expect(page.items.map((i) => i.path)).toEqual(["app/[id]/page.tsx"]);
+	});
+});
+
+describe("abort and backend failures", () => {
+	const aborted = (): AbortSignal => AbortSignal.abort();
+
+	it("rejects every tool when the signal is already aborted", async () => {
+		const { env } = await setup(
+			{ "a.ts": "x\n" },
+			stub({ decls: [decl("a.ts", 1)], overview: [decl("a.ts", 1)] }),
+			{},
+			{},
+			{ signal: aborted() },
+		);
+		await expect(
+			findSymbol(env, { name: "target", ref: "head" }),
+		).rejects.toThrow();
+		await expect(
+			findReferences(env, { name: "target", ref: "head" }),
+		).rejects.toThrow();
+		await expect(
+			symbolsOverview(env, { path: "a.ts", ref: "head" }),
+		).rejects.toThrow();
+	});
+
+	it("rethrows a backend failure caused by an abort", async () => {
+		const controller = new AbortController();
+		const backend: SymbolBackend = {
+			...stub(),
+			find: async () => {
+				controller.abort();
+				throw new Error("cancelled");
+			},
+		};
+		const { env } = await setup(
+			{ "a.ts": "x\n" },
+			backend,
+			{},
+			{},
+			{
+				signal: controller.signal,
+			},
+		);
+		await expect(
+			findSymbol(env, { name: "target", ref: "head" }),
+		).rejects.toThrow();
+	});
+
+	it("reports a thrown non-Error value in the message", async () => {
+		const backend: SymbolBackend = {
+			...stub(),
+			find: async () => {
+				throw "plain string";
+			},
+		};
+		const { env } = await setup({ "a.ts": "x\n" }, backend);
+		const r = await findSymbol(env, { name: "target", ref: "head" });
+		expect(r).toMatchObject({ error: "tool_failed" });
+		expect((r as ToolError).message).toContain("plain string");
+	});
+
+	it.each([
+		["find_symbol", "find"],
+		["symbols_overview", "symbols"],
+		["find_references", "find"],
+		["find_references sites", "references"],
+	])("returns tool_failed when the backend throws in %s", async (label, method) => {
+		const backend: SymbolBackend = {
+			...stub({ decls: [decl("a.ts", 1)] }),
+			[method]: async () => {
+				throw new Error("backend down");
+			},
+		};
+		const { env } = await setup({ "a.ts": "x\n" }, backend);
+		const r =
+			label === "symbols_overview"
+				? await symbolsOverview(env, { path: "a.ts", ref: "head" })
+				: label === "find_symbol"
+					? await findSymbol(env, { name: "target", ref: "head" })
+					: await findReferences(env, { name: "target", ref: "head" });
+		expect(r).toMatchObject({ error: "tool_failed" });
+		expect((r as ToolError).message).toContain("backend down");
+	});
+
+	it("returns tool_failed when available() throws", async () => {
+		const backend: SymbolBackend = {
+			...stub(),
+			available: () => {
+				throw new Error("probe failed");
+			},
+		};
+		const { env } = await setup({ "a.ts": "x\n" }, backend);
+		const r = await findSymbol(env, { name: "target", ref: "head" });
+		expect(r).toMatchObject({ error: "tool_failed" });
+	});
+
+	it("does not blame the symbol backend when the blob reader throws", async () => {
+		const { env } = await setup(
+			{ "a.ts": "x\n" },
+			stub({ decls: [decl("a.ts", 1)] }),
+			{},
+			{},
+			{
+				reader: {
+					read: async () => {
+						throw new Error("blob boom");
+					},
+				},
+			},
+		);
+		const r = await findSymbol(env, { name: "target", ref: "head" });
+		expect(r).toMatchObject({ error: "tool_failed" });
+		expect((r as ToolError).message).not.toContain("symbol backend failed");
+		expect((r as ToolError).message).toContain("blob boom");
+	});
+
+	it("passes the signal to the blob reader", async () => {
+		const controller = new AbortController();
+		const seen: (AbortSignal | undefined)[] = [];
+		const { env } = await setup(
+			{ "a.ts": "x\n" },
+			stub({ decls: [decl("a.ts", 1)] }),
+			{},
+			{},
+			{
+				signal: controller.signal,
+				reader: {
+					read: async (_ref, _path, signal) => {
+						seen.push(signal);
+						return { kind: "text", text: "x", bytes: 1 };
+					},
+				},
+			},
+		);
+		ok(await findSymbol(env, { name: "target", ref: "head" }));
+		expect(seen).toEqual([controller.signal]);
+	});
+});
+
+describe("dropped backend results", () => {
+	it("notes missing and excluded results and marks the total inexact", async () => {
+		const { env } = await setup(
+			{ "a.ts": "x\n", "gen.ts": "x\n" },
+			stub({ decls: [decl("nope.ts", 1), decl("gen.ts", 1), decl("a.ts", 1)] }),
+			{ excluded: (p) => p === "gen.ts" },
+		);
+		const page = ok(await findSymbol(env, { name: "target", ref: "head" }));
+		expect(page.items.map((i) => i.path)).toEqual(["a.ts"]);
+		expect(page.total_exact).toBe(false);
+		expect(page.notes).toContain("2 results dropped: 1 missing, 1 excluded");
+	});
+
+	it("notes results outside the head checkout and invalid paths", async () => {
+		const outside = await mkdtemp(join(tmpdir(), "outside-"));
+		dirs.push(outside);
+		await writeFile(join(outside, "secret.ts"), "secret\n");
+		const { env } = await setup(
+			{ "a.ts": "x\n" },
+			stub({
+				decls: [decl("link.ts", 1), decl("../x.ts", 1), decl("a.ts", 1)],
+			}),
+			{},
+			{ "link.ts": join(outside, "secret.ts") },
+		);
+		const page = ok(await findSymbol(env, { name: "target", ref: "head" }));
+		expect(page.notes).toContain(
+			"2 results dropped: 1 outside the head checkout, 1 invalid path",
+		);
+	});
+
+	it("keeps the total exact and adds no note when nothing is dropped", async () => {
+		const { env } = await setup(
+			{ "a.ts": "x\n" },
+			stub({ decls: [decl("a.ts", 1)] }),
+		);
+		const page = ok(await findSymbol(env, { name: "target", ref: "head" }));
+		expect(page.total_exact).toBe(true);
+		expect(page.notes.join(" ")).not.toContain("dropped");
+	});
+
+	it("caps backend results at 5000 with a note", async () => {
+		const decls = Array.from({ length: 5001 }, (_, i) => decl(`f${i}.ts`, 1));
+		const { env } = await setup({ "a.ts": "x\n" }, stub({ decls }), {
+			excluded: () => true,
+		});
+		const page = ok(await findSymbol(env, { name: "target", ref: "head" }));
+		expect(page.total_exact).toBe(false);
+		expect(page.notes).toContain("backend results capped at 5000");
+		expect(page.notes).toContain("5000 results dropped: 5000 excluded");
+	});
+
+	it("returns tool_failed for a path error other than not found", async () => {
+		const { env, repo } = await setup(
+			{ "a.ts": "x\n" },
+			stub({ decls: [decl("loop.ts", 1)] }),
+		);
+		await symlink(join(repo.dir, "loop.ts"), join(repo.dir, "loop.ts"));
+		const r = await findSymbol(env, { name: "target", ref: "head" });
+		expect(r).toMatchObject({ error: "tool_failed" });
+	});
+
+	it("rejects when the signal aborts while checking paths", async () => {
+		const controller = new AbortController();
+		const { env } = await setup(
+			{ "a.ts": "x\n" },
+			stub({ decls: [decl("a.ts", 1), decl("a.ts", 2)] }),
+			{
+				excluded: () => {
+					controller.abort();
+					return false;
+				},
+			},
+			{},
+			{ signal: controller.signal },
+		);
+		await expect(
+			findSymbol(env, { name: "target", ref: "head" }),
+		).rejects.toThrow();
+	});
+});
+
+describe("language coverage notes", () => {
+	it("notes which languages are indexed when no language can be inferred", async () => {
+		const { env } = await setup(
+			{ "a.ts": "x\n" },
+			stub({ decls: [decl("a.ts", 1)] }),
+			{},
+			{},
+			{ semanticLanguages: new Set(["ts", "py"]) },
+		);
+		const page = ok(await findSymbol(env, { name: "target", ref: "head" }));
+		expect(page.precision).toBe("semantic");
+		expect(page.notes.join(" ")).toContain("only py, ts are indexed");
+	});
+
+	it("adds no coverage note when the language is known", async () => {
+		const { env } = await setup(
+			{ "a.ts": "x\n" },
+			stub({ decls: [decl("a.ts", 1)] }),
+			{},
+			{},
+			{ semanticLanguages: new Set(["ts"]) },
+		);
+		const page = ok(
+			await findSymbol(env, { name: "target", ref: "head", glob: "*.ts" }),
+		);
+		expect(page.notes.join(" ")).not.toContain("indexed");
+	});
+
+	it("adds no coverage note when every language is served", async () => {
+		const { env } = await setup(
+			{ "a.ts": "x\n" },
+			stub({ decls: [decl("a.ts", 1)] }),
+		);
+		const page = ok(await findSymbol(env, { name: "target", ref: "head" }));
+		expect(page.notes.join(" ")).not.toContain("indexed");
+	});
+
+	it.each([
+		["*.{ts,tsx}", "ts"],
+		["src/*.{js,jsx,mjs}", "js"],
+		["*.{ts,py}", undefined],
+		["*.{ts,zig}", undefined],
+		["*.{zig,c}", undefined],
+		["*.ts", "ts"],
+		["a.rs", "rust"],
+		["Makefile", undefined],
+	])("languageOf(%s) is %s", (input, expected) => {
+		expect(languageOf(input)).toBe(expected);
+	});
+});
+
+describe("name validation", () => {
+	it.each([
+		["too long", "a".repeat(257)],
+		["newline", "a\nb"],
+		["control character", "a\x01b"],
+		["tab", "a\tb"],
+	])("rejects a %s name", async (_label, name) => {
+		const { env } = await setup({ "a.ts": "x\n" }, stub());
+		expect(await findSymbol(env, { name, ref: "head" })).toMatchObject({
+			error: "bad_args",
+		});
+		expect(await findReferences(env, { name, ref: "head" })).toMatchObject({
+			error: "bad_args",
+		});
+	});
+
+	it("accepts a 256 character name", async () => {
+		const { env } = await setup({ "a.ts": "x\n" }, stub());
+		const r = await findSymbol(env, { name: "a".repeat(256), ref: "head" });
+		expect("error" in r).toBe(false);
+	});
+});
+
+describe("source extraction", () => {
+	it("reads and splits each file once per call", async () => {
+		const reads: string[] = [];
+		const { env } = await setup(
+			{ "a.ts": "x\n" },
+			stub({ decls: [decl("a.ts", 1), decl("a.ts", 3)] }),
+			{},
+			{},
+			{
+				reader: {
+					read: async (_ref, path) => {
+						reads.push(path);
+						return { kind: "text", text: "one\ntwo\nthree\n", bytes: 14 };
+					},
+				},
+			},
+		);
+		const page = ok(await findSymbol(env, { name: "target", ref: "head" }));
+		expect(page.items.map((i) => i.source)).toEqual(["one", "three"]);
+		expect(reads).toEqual(["a.ts"]);
+	});
+
+	it("truncates a source at 200 lines with a note", async () => {
+		const text = `${Array.from({ length: 250 }, (_, i) => `l${i + 1}`).join("\n")}\n`;
+		const { env } = await setup(
+			{ "a.ts": text },
+			stub({ decls: [decl("a.ts", 1, 250)] }),
+		);
+		const page = ok(await findSymbol(env, { name: "target", ref: "head" }));
+		const lines = page.items[0]?.source.split("\n") ?? [];
+		expect(lines).toHaveLength(200);
+		expect(lines.at(-1)).toBe("l200");
+		expect(page.notes).toContain("source for a.ts:1 truncated to 200 lines");
+	});
+
+	it("notes a line past the end of the file", async () => {
+		const { env } = await setup(
+			{ "a.ts": "one\ntwo\n" },
+			stub({ decls: [decl("a.ts", 9)] }),
+		);
+		const page = ok(await findSymbol(env, { name: "target", ref: "head" }));
+		expect(page.items[0]?.source).toBe("");
+		expect(page.notes).toContain("line 9 is past the end of a.ts (2 lines)");
+	});
+});
+
+describe("lexical names with $ and new declaration forms", () => {
+	const files = {
+		"a.ts":
+			"const $store = 1;\nconst store = 2;\nlet foo$ = 3;\nuse($store);\nfoo$bar();\n",
+	};
+
+	it("finds a $-prefixed declaration without matching the bare name", async () => {
+		const { env } = await setup(files, stub({ state: "unavailable" }));
+		const page = ok(
+			await findSymbol(env, { name: "$store", ref: "head", glob: "*.ts" }),
+		);
+		expect(page.items.map((i) => i.line)).toEqual([1]);
+		const bare = ok(
+			await findSymbol(env, { name: "store", ref: "head", glob: "*.ts" }),
+		);
+		expect(bare.items.map((i) => i.line)).toEqual([2]);
+	});
+
+	it("finds a name ending in $", async () => {
+		const { env } = await setup(files, stub({ state: "unavailable" }));
+		const page = ok(
+			await findSymbol(env, { name: "foo$", ref: "head", glob: "*.ts" }),
+		);
+		expect(page.items.map((i) => i.line)).toEqual([3]);
+	});
+
+	it("finds $ names as lexical references", async () => {
+		const { env } = await setup(files, stub({ state: "unavailable" }));
+		const page = ok(await findReferences(env, { name: "$store", ref: "head" }));
+		expect(page.items.map((i) => i.line)).toEqual([1, 4]);
+		const trailing = ok(
+			await findReferences(env, { name: "foo$", ref: "head" }),
+		);
+		expect(trailing.items.map((i) => i.line)).toEqual([3]);
+	});
+
+	it("lists enum, abstract class, let and var declarations", async () => {
+		const { env } = await setup(
+			{
+				"a.ts":
+					"export enum Color {}\nconst enum Dir {}\nabstract class Base {}\nexport abstract class Shape {}\nlet x = 1;\nvar y = 2;\n",
+			},
+			stub({ state: "unavailable" }),
+		);
+		const page = ok(await symbolsOverview(env, { path: "a.ts", ref: "head" }));
+		expect(page.items.map((i) => i.name)).toEqual([
+			"Color",
+			"Dir",
+			"Base",
+			"Shape",
+			"x",
+			"y",
+		]);
+	});
+
+	it("lists rust impl, mod and trait declarations", async () => {
+		const { env } = await setup(
+			{
+				"lib.rs":
+					"impl<T> Foo for Bar<T> {}\nmod util {}\npub trait Shape {}\nimpl Plain {}\n",
+			},
+			stub({ state: "unavailable" }),
+		);
+		const page = ok(
+			await symbolsOverview(env, { path: "lib.rs", ref: "head" }),
+		);
+		expect(page.items.map((i) => i.name)).toEqual([
+			"Foo",
+			"util",
+			"Shape",
+			"Plain",
+		]);
+	});
+
+	it("words the lexical reference note as candidates, not confirmed references", async () => {
+		const { env } = await setup(files, stub({ state: "unavailable" }));
+		const page = ok(await findReferences(env, { name: "store", ref: "head" }));
+		expect(page.notes.join(" ")).toContain(
+			"candidates, not confirmed references",
+		);
+	});
+
+	it("labels word matches when the file type has no declaration patterns", async () => {
+		const { env } = await setup(
+			{ "a.zig": "pub fn target() void {}\n" },
+			stub({ state: "unavailable" }),
+		);
+		const page = ok(
+			await findSymbol(env, { name: "target", ref: "head", glob: "*.zig" }),
+		);
+		expect(page.notes.join(" ")).toContain("word matches");
 	});
 });

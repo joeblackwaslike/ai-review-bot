@@ -83,7 +83,10 @@ describe("safeGlob", () => {
 	it("rejects a glob with more than 16 wildcards", () => {
 		expect(safeGlob("*".repeat(17))).toMatchObject({ error: "bad_args" });
 		expect(safeGlob("**/".repeat(10))).toMatchObject({ error: "bad_args" });
-		expect(safeGlob("?*".repeat(8))).toEqual({ ok: true, glob: "?*".repeat(8) });
+		expect(safeGlob("?*".repeat(8))).toEqual({
+			ok: true,
+			glob: "?*".repeat(8),
+		});
 	});
 
 	it("passes through a normal glob and undefined", () => {

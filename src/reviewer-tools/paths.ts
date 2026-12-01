@@ -3,12 +3,12 @@ import type { ToolError } from "./types.js";
 const MAX_GLOB_CHARS = 256;
 const MAX_GLOB_WILDCARDS = 16;
 
-const badPath =(message: string): ToolError => ({
+const badPath = (message: string): ToolError => ({
 	error: "bad_path",
 	message,
 });
 
-function hasControlCharacter(path: string): boolean {
+export function hasControlCharacter(path: string): boolean {
 	for (let i = 0; i < path.length; i++) {
 		const code = path.charCodeAt(i);
 		if (code < 0x20 || code === 0x7f) return true;
