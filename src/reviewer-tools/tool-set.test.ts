@@ -494,6 +494,28 @@ describe("find_symbol ledger range", () => {
 });
 
 describe("onToolError", () => {
+	it("does not leak an unhandled rejection from an async hook", async () => {
+		const unhandled = vi.fn();
+		process.on("unhandledRejection", unhandled);
+		const set = await setup(
+			{},
+			{
+				onToolError: async () => {
+					throw new Error("hook rejected");
+				},
+				blobs: {
+					read: async () => {
+						throw new Error("boom");
+					},
+				},
+			},
+		);
+		await rawExec(set, "read_file", readA);
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		process.off("unhandledRejection", unhandled);
+		expect(unhandled).not.toHaveBeenCalled();
+	});
+
 	it("hands the raw detail to the hook while the model sees none", async () => {
 		const seen: unknown[] = [];
 		const set = await setup(

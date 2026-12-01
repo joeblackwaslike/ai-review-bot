@@ -31,7 +31,7 @@ export interface ToolEnv {
 		tool: string;
 		error: string;
 		detail?: string;
-	}) => void;
+	}) => void | Promise<void>;
 	maxCalls?: number;
 	toolTimeoutMs?: number;
 	nonce?: () => string;
@@ -295,11 +295,13 @@ export function createReviewerTools(env: ToolEnv): {
 
 	function reportToolError(tool: string, result: ToolError): void {
 		try {
-			env.onToolError?.({
-				tool,
-				error: result.error,
-				...(result.detail === undefined ? {} : { detail: result.detail }),
-			});
+			void Promise.resolve(
+				env.onToolError?.({
+					tool,
+					error: result.error,
+					...(result.detail === undefined ? {} : { detail: result.detail }),
+				}),
+			).catch(() => undefined);
 		} catch {
 			return;
 		}
