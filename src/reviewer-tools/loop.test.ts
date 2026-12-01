@@ -11,6 +11,7 @@ import {
 	FINAL_RESERVE_MS,
 	MAX_STEPS,
 	runToolAgent,
+	sleepMs,
 	type ToolAgentArgs,
 } from "./loop.js";
 import { createReviewerTools, type ToolEnv } from "./tool-set.js";
@@ -903,5 +904,49 @@ describe("runAgent with the tool loop", () => {
 		});
 		expect(out).toEqual({ status: "skipped", skillPath: "code-reviewer.md" });
 		expect(Date.now() - started).toBeLessThan(5_000);
+	});
+});
+
+describe("sleepMs", () => {
+	beforeEach(() => {
+		vi.useFakeTimers();
+	});
+
+	it("resolves after the delay and leaves no timer", async () => {
+		const done = vi.fn();
+		const pending = sleepMs(1_500).then(done);
+		await vi.advanceTimersByTimeAsync(1_499);
+		expect(done).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(1);
+		await pending;
+		expect(done).toHaveBeenCalled();
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it("rejects with AbortError when aborted mid-sleep and clears its timer", async () => {
+		const controller = new AbortController();
+		const pending = sleepMs(1_500, controller.signal);
+		const settled = pending.catch((e: unknown) => e);
+		controller.abort();
+		expect(await settled).toMatchObject({ name: "AbortError" });
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it("rejects with AbortError when the signal is already aborted", async () => {
+		const controller = new AbortController();
+		controller.abort();
+		await expect(sleepMs(1_500, controller.signal)).rejects.toMatchObject({
+			name: "AbortError",
+		});
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it("removes its abort listener after resolving", async () => {
+		const controller = new AbortController();
+		const remove = vi.spyOn(controller.signal, "removeEventListener");
+		const pending = sleepMs(10, controller.signal);
+		await vi.advanceTimersByTimeAsync(10);
+		await pending;
+		expect(remove).toHaveBeenCalledWith("abort", expect.any(Function));
 	});
 });

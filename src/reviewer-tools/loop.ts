@@ -120,7 +120,7 @@ function raceAbort<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
 	});
 }
 
-function sleepMs(ms: number, signal?: AbortSignal): Promise<void> {
+export function sleepMs(ms: number, signal?: AbortSignal): Promise<void> {
 	return new Promise<void>((resolve, reject) => {
 		const abort = () => {
 			clearTimeout(timer);
@@ -198,7 +198,7 @@ function checkFindings(
  * Run one agent through the tool loop: `generateText` with structured output, tools offered only
  * while their head capability is ready, and tools switched off once the time before the reserve
  * is short, the 12-step ceiling is reached on its last step, or the call cap is spent. The
- *final step always runs tool-free, with the time left before the deadline (at least 15s, at most the reserve) as its model timeout. An agent that starts
+ * final step always runs tool-free, with the time left before the deadline (at least 15s, at most the reserve) as its model timeout. An agent that starts
  * with less than the reserve plus 30s makes one tool-free call. The step timer bounds the model
  * call only, not the tools: each tool has its own 30s timeout. A model call that outlives the time
  * left before the reserve is cut off and answered tool-free from the steps that finished. A

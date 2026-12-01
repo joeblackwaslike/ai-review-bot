@@ -90,6 +90,7 @@ export function neutralizeEvidenceMarkup(text: string): string {
 	if (text.length > MAX_EVIDENCE_INPUT && last >= 0xd800 && last <= 0xdbff) {
 		bounded = bounded.slice(0, -1);
 	}
+	bounded = bounded.replace(/\p{Cf}/gu, "");
 	return rewriteMarkdown(
 		rewriteMarkdown(bounded, true, () => "(image removed)"),
 		false,
@@ -98,6 +99,5 @@ export function neutralizeEvidenceMarkup(text: string): string {
 		.replace(BARE_URL, (url) => (isGithub(url) ? url : "(link removed)"))
 		.replace(/&/g, "&amp;")
 		.replace(/</g, "&lt;")
-		.replace(/\p{Cf}/gu, "")
 		.replace(/(?<!&amp;)#(?=\d)/g, "#\u200b");
 }

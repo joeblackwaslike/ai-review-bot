@@ -130,4 +130,15 @@ describe("neutralizeEvidenceMarkup issue references and format characters", () =
 	it("strips bidi overrides and other format characters", () => {
 		expect(clean("a\u202eb\u200dc\u2066d\ufeffe")).toBe("abcde");
 	});
+
+	it("does not let a hidden format character smuggle a bare url past removal", () => {
+		expect(clean("see ht\u200btps://evil.example/x")).toBe(
+			"see (link removed)",
+		);
+		expect(clean("see www\u200b.evil.com")).toBe("see (link removed)");
+	});
+
+	it("does not let a hidden format character split a markdown link", () => {
+		expect(clean("[x]\u200b(https://evil.example/x)")).toBe("x");
+	});
 });
