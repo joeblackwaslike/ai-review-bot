@@ -371,7 +371,6 @@ export async function runToolAgent(
 	try {
 		let messages = args.messages;
 		let toolFree = startedLate;
-		let retriedAt = -1;
 		let result: Awaited<ReturnType<typeof runSteps>> | undefined;
 		while (result === undefined) {
 			try {
@@ -383,10 +382,9 @@ export async function runToolAgent(
 					toolFree = true;
 				} else if (
 					retryable(err) &&
-					retriedAt !== completed &&
+					retries === 0 &&
 					deadlineAtMs - now() > FINAL_RESERVE_MS
 				) {
-					retriedAt = completed;
 					retries = 1;
 					await sleep(
 						Math.min(RETRY_DELAY_MS, deadlineAtMs - now() - FINAL_RESERVE_MS),

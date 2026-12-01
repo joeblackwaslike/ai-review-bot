@@ -216,7 +216,13 @@ export async function runAuditPass(opts: {
 			const skillName = (
 				TIER1_SKILLS[i].split("/").pop() ?? TIER1_SKILLS[i]
 			).replace(/\.md$/, "");
-			if ((o.status === "error" || o.status === "skipped") && o.usage) {
+			if (
+				(o.status === "error" ||
+					o.status === "skipped" ||
+					o.status === "rate_limited" ||
+					o.status === "quota_exhausted") &&
+				o.usage
+			) {
 				addUsage(skillName, o.usage);
 			}
 			if (o.status === "ok") {

@@ -944,6 +944,30 @@ describe("buildAgentSystemPrompt reviewer tools", () => {
 		);
 	});
 
+	it("tells the agent to pass next_offset back as offset", () => {
+		const prompt = withTools(["read_file", "search"]);
+		expect(prompt.match(/`next_offset` value as `offset`/g)).toHaveLength(2);
+	});
+
+	it("says only the first few warming_up results are free", () => {
+		const prompt = withTools(["read_file"]);
+		expect(prompt).toContain("the first few such results");
+		expect(prompt).toContain("do not retry the same base call repeatedly");
+		expect(prompt).not.toContain("retry later");
+	});
+
+	it("tells a tool-equipped strict agent to check unseen code with a tool", () => {
+		const prompt = buildAgentSystemPrompt("code-reviewer.md", "x", {
+			strictEvidenceRules: true,
+			tools: ["read_file"],
+		});
+		expect(prompt).toContain("check it with a tool and cite the call");
+		const diffOnly = buildAgentSystemPrompt("code-reviewer.md", "x", {
+			strictEvidenceRules: true,
+		});
+		expect(diffOnly).not.toContain("check it with a tool");
+	});
+
 	it("describes when to use each offered tool and how to page", () => {
 		const prompt = withTools(["read_file", "search"]);
 		expect(prompt).toContain("next_offset");

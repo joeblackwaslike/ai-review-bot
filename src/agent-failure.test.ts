@@ -274,9 +274,12 @@ describe("usageFromError with finished tool-loop steps", () => {
 		});
 	});
 
-	it("does not throw on a frozen error and reports no finished usage for it", () => {
+	it("keeps the finished usage on a frozen error", () => {
 		const err = Object.freeze(new Error("boom"));
-		expect(() => attachFinishedUsage(err, { inputTokens: 1 })).not.toThrow();
-		expect(usageFromError(err)).toBeUndefined();
+		attachFinishedUsage(err, { inputTokens: 1, outputTokens: 2 });
+		expect(usageFromError(err)).toEqual({
+			promptTokens: 1,
+			completionTokens: 2,
+		});
 	});
 });

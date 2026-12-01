@@ -542,6 +542,21 @@ describe("runToolAgent", () => {
 			expect(calls).toHaveLength(2);
 		});
 
+		it("retries at most once per run, even across different steps", async () => {
+			const sleep = vi.fn(async (_ms: number) => {});
+			const read = ["read_file", { path: "a.ts", ref: "head" }] as [
+				string,
+				object,
+			];
+			const { model, calls } = scripted((i) => {
+				if (i === 0 || i === 2) return toolStep(read);
+				throw overloaded();
+			});
+			await expect(runLoop(model, { sleep })).rejects.toThrow("overloaded");
+			expect(calls).toHaveLength(4);
+			expect(sleep).toHaveBeenCalledTimes(1);
+		});
+
 		it("skips the retry when the time left is within the reserve", async () => {
 			const sleep = vi.fn(async (_ms: number) => {});
 			const { model, calls } = scripted((i) => {
@@ -560,10 +575,18 @@ describe("runToolAgent", () => {
 			const { model } = scripted(() => {
 				throw overloaded();
 			});
-			vi.useFakeTimers();
-			const pending = runLoop(model, { signal: controller.signal });
+			vi.useRealTimers();
+			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+			let sleeping = false;
+			const pending = runLoop(model, {
+				signal: controller.signal,
+				sleep: (ms, signal) => {
+					sleeping = true;
+					return sleepMs(ms, signal);
+				},
+			});
 			const settled = pending.catch((e: unknown) => e);
-			await vi.advanceTimersByTimeAsync(100);
+			await until(() => sleeping);
 			controller.abort();
 			const err = await settled;
 			expect(err).toMatchObject({ name: "AbortError" });
@@ -782,6 +805,35 @@ describe("runAgent with the tool loop", () => {
 		});
 		expect(out.status).toBe("error");
 		if (out.status !== "error") return;
+		expect(out.usage).toMatchObject({ promptTokens: 10, completionTokens: 5 });
+	});
+
+	it.each([
+		["rate_limited", "too many requests"],
+		["quota_exhausted", "insufficient_quota"],
+	])("keeps the usage of finished steps on the %s outcome", async (status, message) => {
+		REVIEWER_TUNING.toolLoop = true;
+		const { model } = scripted((i) => {
+			if (i === 0) {
+				return toolStep(["read_file", { path: "a.ts", ref: "head" }]);
+			}
+			throw new APICallError({
+				message,
+				url: "x",
+				requestBodyValues: {},
+				statusCode: 429,
+				isRetryable: false,
+			});
+		});
+		modelRef.current = model;
+		const out = await runAgent("code-reviewer.md", "SHARED", selection, "", {
+			tools: await toolEnv(),
+			deadline: { atMs: Date.now() + 600_000 },
+		});
+		expect(out.status).toBe(status);
+		if (out.status !== "rate_limited" && out.status !== "quota_exhausted") {
+			return;
+		}
 		expect(out.usage).toMatchObject({ promptTokens: 10, completionTokens: 5 });
 	});
 

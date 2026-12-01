@@ -284,6 +284,8 @@ describe("checkEvidence tool-like lines", () => {
 	it.each([
 		"see read_file(a.ts, head): a.ts:3",
 		"as shown by read_file(a.ts, head): a.ts:3",
+		'read_file("a.ts", head): a.ts:L12',
+		'search("x", head): src/my file.ts:12',
 	])("treats %j as unverified, not free text", (text) => {
 		expect(checkEvidence(text, "tc-1", ledgerWith())).toEqual({
 			evidence: UNVERIFIED,

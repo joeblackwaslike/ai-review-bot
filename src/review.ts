@@ -361,8 +361,12 @@ export type AgentOutcome =
 			rateLimit?: RateLimitInfo;
 			agentRun?: AgentRunEvent;
 	  }
-	| { status: "rate_limited"; rateLimit: RateLimitInfo }
-	| { status: "quota_exhausted"; provider: ModelSelection["provider"] }
+	| { status: "rate_limited"; rateLimit: RateLimitInfo; usage?: TokenUsage }
+	| {
+			status: "quota_exhausted";
+			provider: ModelSelection["provider"];
+			usage?: TokenUsage;
+	  }
 	| {
 			status: "error";
 			failure: AgentFailure;
@@ -806,20 +810,24 @@ export async function runAgent(
 			}
 			return { status: "skipped", skillPath, ...(spent && { usage: spent }) };
 		}
+		const usage = usageFromError(err);
 		const refusal = classifyRefusal(err);
 		if (refusal === "quota_exhausted") {
 			console.error("agent refused: provider balance exhausted", {
 				skillPath,
 				provider: selection.provider,
 			});
-			return { status: "quota_exhausted", provider: selection.provider };
+			return {
+				status: "quota_exhausted",
+				provider: selection.provider,
+				...(usage && { usage }),
+			};
 		}
 		if (refusal === "rate_limit") {
 			const rl = extractRateLimit(err) ?? {};
 			console.warn("agent rate-limited", { skillPath, ...rl });
-			return { status: "rate_limited", rateLimit: rl };
+			return { status: "rate_limited", rateLimit: rl, ...(usage && { usage }) };
 		}
-		const usage = usageFromError(err);
 		const failure = classifyAgentError(err);
 		const stack = failure.class === "unknown" ? stackFrames(err) : undefined;
 		return {
@@ -3048,7 +3056,11 @@ async function buildReviewInner(
 	// first attempt whose retry then succeeded.
 	for (const { skill, outcome: o } of attempts) {
 		if (
-			(o.status === "ok" || o.status === "error" || o.status === "skipped") &&
+			(o.status === "ok" ||
+				o.status === "error" ||
+				o.status === "skipped" ||
+				o.status === "rate_limited" ||
+				o.status === "quota_exhausted") &&
 			o.usage
 		) {
 			bill(billedModelOfSkill(skill), o.usage);

@@ -7,6 +7,8 @@ function isGithub(url: string): boolean {
 		const parsed = new URL(url);
 		return (
 			(parsed.protocol === "https:" || parsed.protocol === "http:") &&
+			parsed.username === "" &&
+			parsed.password === "" &&
 			parsed.hostname.toLowerCase() === "github.com"
 		);
 	} catch {

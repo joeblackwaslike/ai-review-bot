@@ -149,19 +149,18 @@ export function classifyAgentError(err: unknown): AgentFailure {
 	return result("unknown", false, name);
 }
 
-const FINISHED_USAGE = Symbol("finishedUsage");
+interface FinishedUsage {
+	inputTokens?: number;
+	outputTokens?: number;
+	cacheReadTokens?: number;
+}
+
+const FINISHED_USAGE = new WeakMap<object, FinishedUsage>();
 
 /** Remember the tokens of the model steps that finished before `err` was thrown, so the failure outcome can still count them. */
-export function attachFinishedUsage(
-	err: unknown,
-	usage: {
-		inputTokens?: number;
-		outputTokens?: number;
-		cacheReadTokens?: number;
-	},
-): void {
-	if (typeof err === "object" && err !== null && Object.isExtensible(err)) {
-		Reflect.set(err, FINISHED_USAGE, usage);
+export function attachFinishedUsage(err: unknown, usage: FinishedUsage): void {
+	if (typeof err === "object" && err !== null) {
+		FINISHED_USAGE.set(err, usage);
 	}
 }
 
@@ -173,9 +172,7 @@ interface ErrorUsage {
 
 function finishedUsageOf(err: unknown): ErrorUsage | undefined {
 	if (typeof err !== "object" || err === null) return undefined;
-	const held = (err as Record<symbol, unknown>)[FINISHED_USAGE] as
-		| { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number }
-		| undefined;
+	const held = FINISHED_USAGE.get(err);
 	if (held === undefined) return undefined;
 	if (held.inputTokens === undefined && held.outputTokens === undefined) {
 		return undefined;

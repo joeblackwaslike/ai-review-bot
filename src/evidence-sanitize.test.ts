@@ -141,4 +141,13 @@ describe("neutralizeEvidenceMarkup issue references and format characters", () =
 	it("does not let a hidden format character split a markdown link", () => {
 		expect(clean("[x]\u200b(https://evil.example/x)")).toBe("x");
 	});
+
+	it("removes a github.com url that carries credentials", () => {
+		expect(clean("see https://tok:x@github.com/o/r")).toBe(
+			"see (link removed)",
+		);
+		expect(clean("see https://secret@github.com/o/r")).toBe(
+			"see (link removed)",
+		);
+	});
 });
