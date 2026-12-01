@@ -693,6 +693,37 @@ describe("runGate", () => {
 		});
 	});
 
+	it("exits 2 when a paired round has no recorded model in either arm", async () => {
+		await withDir(ROUNDS, async ({ save, gate }) => {
+			const a = await save("a.json");
+			const t = await save("t.json");
+			for (const path of [a, t]) {
+				const saved = JSON.parse(await readFile(path, "utf8"));
+				saved.rounds[3].model = undefined;
+				await writeFile(path, JSON.stringify(saved));
+			}
+			const { code, text } = await gate(a, t);
+			expect(code).toBe(2);
+			expect(text).toContain("model is unrecorded at f#3");
+		});
+	});
+
+	it("exits 2 when an arm lists the same round twice", async () => {
+		await withDir(MIN_PAIRED_ROUNDS, async ({ save, gate }) => {
+			const ids: [string, number][] = Array.from(
+				{ length: MIN_PAIRED_ROUNDS - 1 },
+				(_, i) => ["f", i],
+			);
+			ids.push(["f", 0]);
+			const { code, text } = await gate(
+				await save("a.json", {}, ids),
+				await save("t.json", {}, ids),
+			);
+			expect(code).toBe(2);
+			expect(text).toContain("lists f#0 more than once");
+		});
+	});
+
 	it("exits 2 with fewer than the minimum paired rounds", async () => {
 		await withDir(MIN_PAIRED_ROUNDS - 1, async ({ save, gate }) => {
 			const { code, text } = await gate(

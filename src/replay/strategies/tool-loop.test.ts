@@ -1,6 +1,7 @@
 import { access, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { clearPriceTable, setPriceTable } from "../../pricing.js";
 import { makeFixtureRepo } from "../../reviewer-tools/fixture-repo.js";
 import type { ToolEnv } from "../../reviewer-tools/tool-set.js";
 import { REVIEWER_TUNING } from "../../reviewer-tuning.js";
@@ -8,7 +9,7 @@ import { buildPullFile, SIMPLE_PATCH } from "../../testing.js";
 import { freezeFixture } from "../frozen.js";
 import type { StrategyInput } from "../strategy.js";
 import { makeFixture } from "../testkit.js";
-import { strategyA } from "./a.js";
+import { selectionFor, strategyA } from "./a.js";
 import {
 	strategyToolLoop,
 	TOOL_LOOP_AGENTS_PER_ROUND,
@@ -22,10 +23,10 @@ vi.mock("../../models.js", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("../../models.js")>();
 	return {
 		...actual,
-		computeCost: (usage: object, model: string) =>
+		computeAggregateCost: (usage: object, model: string) =>
 			unpricedUsage.has(usage)
 				? undefined
-				: actual.computeCost(usage as never, model),
+				: actual.computeAggregateCost(usage as never, model),
 	};
 });
 vi.mock("../../auth.js", () => ({
@@ -61,6 +62,7 @@ const agentRun = {
 
 afterEach(() => {
 	unpricedUsage.clear();
+	clearPriceTable();
 	REVIEWER_TUNING.toolLoop = false;
 	mockRunAuditPass.mockReset();
 });
@@ -175,6 +177,24 @@ describe("strategyToolLoop", () => {
 			b: { ...one },
 		});
 		expect(double).toBeCloseTo(single * 2);
+	});
+
+	it("prices summed loop usage at the base rate instead of a per-request tier", () => {
+		const model = selectionFor(inputFor(null)).model;
+		setPriceTable({
+			[model]: {
+				input: 1,
+				cachedInput: 1,
+				output: 0,
+				tiers: [
+					{ minPromptTokens: 200_000, input: 10, cachedInput: 10, output: 0 },
+				],
+			},
+		});
+		const cost = strategyToolLoop.actualCostUsd?.(inputFor(null), {
+			a: { promptTokens: 1_000_000, completionTokens: 0 },
+		});
+		expect(cost).toBeCloseTo(1);
 	});
 
 	it("treats a round that reported no usage as unpriced", () => {

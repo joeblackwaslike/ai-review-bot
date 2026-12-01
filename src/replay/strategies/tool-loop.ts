@@ -4,7 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { computeCost, computeRepeatedCost } from "../../models.js";
+import { computeAggregateCost, computeRepeatedCost } from "../../models.js";
 import { type PullFile, TIER1_SKILLS } from "../../review.js";
 import { isolatedEnv } from "../../reviewer-tools/git-env.js";
 import { gitShowReader } from "../../reviewer-tools/git-show-reader.js";
@@ -146,13 +146,14 @@ export const strategyToolLoop: ReviewStrategy = {
 			TIER1_SKILLS.length,
 		);
 	},
+	/** Usage here is summed over every loop step of an agent, so no prompt-size tier is guessed: it is priced at the base rate. */
 	actualCostUsd(input, usage) {
 		const model = selectionFor(input).model;
 		const entries = Object.values(usage);
 		if (entries.length === 0) return undefined;
 		let total = 0;
 		for (const u of entries) {
-			const cost = computeCost(u, model);
+			const cost = computeAggregateCost(u, model);
 			if (cost === undefined) return undefined;
 			total += cost;
 		}

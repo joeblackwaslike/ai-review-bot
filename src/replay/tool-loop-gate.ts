@@ -407,6 +407,15 @@ function armProblem(baseline: GateRun, toolLoop: GateRun): string | undefined {
 	for (const run of [baseline, toolLoop])
 		if (!run.complete)
 			return `${run.strategy} run is incomplete: ${run.stopped ?? "the run did not finish"}`;
+	for (const run of [baseline, toolLoop]) {
+		const seen = new Set<string>();
+		for (const r of run.rounds) {
+			const key = `${r.fixtureId}#${r.round}`;
+			if (seen.has(key))
+				return `${run.strategy} run lists ${key} more than once`;
+			seen.add(key);
+		}
+	}
 	const inBaseline = fixtureSet(baseline);
 	const inToolLoop = fixtureSet(toolLoop);
 	const onlyOne = [...inBaseline, ...inToolLoop].filter(
@@ -425,6 +434,8 @@ function modelMismatch(a: GateRun, b: GateRun): string | undefined {
 	);
 	for (const r of a.rounds) {
 		const key = `${r.fixtureId}#${r.round}`;
+		if (r.model === undefined || modelOf.get(key) === undefined)
+			return `the model is unrecorded at ${key}, so the arms cannot be shown to match`;
 		if (modelOf.get(key) !== r.model)
 			return `the arms used different models at ${key}: baseline ${r.model ?? "unrecorded"}, tool loop ${modelOf.get(key) ?? "unrecorded"}`;
 	}

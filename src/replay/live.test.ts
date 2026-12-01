@@ -441,6 +441,30 @@ describe("runLiveTier", () => {
 		expect(lines).toContain("  wall 1234ms, 1 tool calls");
 	});
 
+	it("counts tool calls from the agent runs when the strategy reports none directly", async () => {
+		const run = (n: number) => ({
+			skillPath: "skills/x.md",
+			steps: 2,
+			modelMs: [1],
+			toolMs: [1],
+			calls: {
+				grep: { n, ms: 1, bytes: 1, errors: 0 },
+				read: { n: 1, ms: 1, bytes: 1, errors: 0 },
+			},
+			retries: 0,
+			findings: 0,
+			cited: 0,
+			unverified: 0,
+		});
+		const { opts, lines } = base({
+			rounds: [0],
+			review: async () => ({ ...out([]), agentRuns: [run(2), run(3)] }),
+		});
+		const report = await runLiveTier(opts);
+		expect(report.rounds[0]?.toolCalls).toBe(7);
+		expect(lines).toContain("  wall 0ms, 7 tool calls");
+	});
+
 	describe("checkouts", () => {
 		const handle = { path: "/tmp/x", baseSha: "b", headSha: "h" };
 		const toolStrategy = (seen: (StrategyInput["checkout"] | "run")[]) =>
@@ -523,7 +547,9 @@ describe("runLiveTier strategy overrides", () => {
 		};
 		await runLiveTier(opts);
 		expect(inputs[0]?.budget.maxWallMs).toBe(660_000);
-		expect(lines).toContain("live: lexical symbols only");
+		const notice = lines.indexOf("live: lexical symbols only");
+		expect(notice).toBeGreaterThanOrEqual(0);
+		expect(notice).toBeLessThan(lines.findIndex((l) => l.startsWith("round ")));
 	});
 
 	it("accumulates actual cost from usage and stops once the cap is reached", async () => {

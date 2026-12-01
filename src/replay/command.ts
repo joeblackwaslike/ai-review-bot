@@ -604,6 +604,15 @@ async function writeTrace(
 	}
 }
 
+function isSavedRun(json: unknown): boolean {
+	return (
+		typeof json === "object" &&
+		json !== null &&
+		"complete" in json &&
+		"checkoutUnavailable" in json
+	);
+}
+
 async function liveAll(
 	dir: string,
 	p: ParsedArgs,
@@ -667,7 +676,9 @@ async function liveAll(
 		saved.stopped = stopped;
 		saved.meta.model = [...models].sort();
 		const written = await saveGateRun(p.saveRun, saved);
-		if (written !== p.saveRun) partialPath = written;
+		partialPath = written === p.saveRun ? undefined : written;
+		if (complete && !partialPath)
+			await rm(`${p.saveRun}.partial`, { force: true });
 	};
 	const finish = (code: number, spentUsd: number, estimated: boolean) => {
 		if (partialPath)
@@ -688,6 +699,7 @@ async function liveAll(
 		const f = JSON.parse(
 			await readFile(join(dir, name), "utf8"),
 		) as ReplayFixture;
+		if (isSavedRun(f)) continue;
 		if (p.reviewer !== undefined && fixtureReviewer(f) !== p.reviewer) continue;
 		const id = fixtureId(f);
 		const labelsPath = join(dir, `${id}.labels.json`);
@@ -730,7 +742,14 @@ async function liveAll(
 				await persist(false, `live failed for ${id}: ${err.message}`);
 				return finish(1, spent, true);
 			}
-			if (!(err instanceof InvalidEstimateError)) throw err;
+			if (!(err instanceof InvalidEstimateError)) {
+				await persist(
+					false,
+					`live failed for ${id}: ${err instanceof Error ? err.message : String(err)}`,
+				);
+				finish(1, cap - remaining, estimatedSpend);
+				throw err;
+			}
 			out(`live failed for ${id}: ${err.message}`);
 			keep(id, []);
 			await persist(false, `live failed for ${id}: ${err.message}`);
@@ -753,10 +772,21 @@ async function liveAll(
 				}
 			const ran = new Set(report.rounds.map((r) => r.index));
 			const skipped = rounds.find((i) => !ran.has(i));
-			if (skipped !== undefined)
+			if (skipped !== undefined) {
+				const noCheckout = report.checkoutUnavailable.includes(skipped);
+				const why = noCheckout
+					? "checkout unavailable for"
+					: "cost cap stopped before";
 				out(
-					`UNCHECKED ${id}: cost cap stopped before round ${skipped} (${report.rounds.length} of ${rounds.length} rounds replayed)`,
+					`UNCHECKED ${id}: ${why} round ${skipped} (${report.rounds.length} of ${rounds.length} rounds replayed)`,
 				);
+				if (noCheckout) {
+					failed = true;
+					problems.push(
+						`${id} round ${skipped}: checkout unavailable, clean fixture unchecked`,
+					);
+				}
+			}
 		}
 		if (report.stopped) {
 			const reason =
@@ -800,6 +830,8 @@ async function runSeeds(
 			p.adjudicateResults ||
 			p.investigateJoin !== undefined ||
 			p.saveTrace ||
+			p.allowCheckout ||
+			p.saveRun !== undefined ||
 			p.heldOut ||
 			p.expectClean ||
 			p.reviewer !== undefined ||
@@ -890,6 +922,8 @@ function checkExperimentFlags(p: ParsedArgs): string | null {
 		p.rounds,
 		p.maxCost,
 		p.saveTrace,
+		p.allowCheckout,
+		p.saveRun,
 		p.heldOut,
 		p.expectClean,
 		p.maxAnthropic,
@@ -920,6 +954,8 @@ function checkAdjudicateResultsFlags(p: ParsedArgs): string | null {
 		p.rounds,
 		p.maxCost,
 		p.saveTrace,
+		p.allowCheckout,
+		p.saveRun,
 		p.heldOut,
 		p.expectClean,
 		p.reviewer,

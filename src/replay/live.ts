@@ -119,6 +119,18 @@ function confirmedClaimIds(labels: LabelFile): Set<string> {
  * rejected only when it restates a recorded claim that sits in a confirmed
  * repeat pair; everything else is new and unlabeled, with no accuracy claimed.
  */
+function toolCallCount(result: {
+	toolCalls: unknown[];
+	agentRuns?: AgentRunEvent[];
+}): number {
+	if (!result.agentRuns?.length) return result.toolCalls.length;
+	return result.agentRuns.reduce(
+		(sum, run) =>
+			sum + Object.values(run.calls).reduce((n, call) => n + call.n, 0),
+		0,
+	);
+}
+
 export async function runLiveTier(opts: LiveOptions): Promise<LiveReport> {
 	const out = opts.out ?? ((s: string) => console.log(s));
 	const selected = opts.fixture.rounds.filter((r) =>
@@ -244,7 +256,7 @@ export async function runLiveTier(opts: LiveOptions): Promise<LiveReport> {
 			posted: posted.length,
 			usage,
 			wallMs: result.wallMs,
-			toolCalls: result.toolCalls.length,
+			toolCalls: toolCallCount(result),
 			findings,
 			agentRuns: result.agentRuns ?? [],
 			toolsAborted: result.toolsAborted ?? false,
