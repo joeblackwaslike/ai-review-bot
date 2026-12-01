@@ -20,7 +20,7 @@ import {
 } from "node:path";
 import { buildEnv } from "./env.js";
 import { runGit } from "./git.js";
-import { clearLockDir, isErrno, tryLock } from "./lock.js";
+import { clearLockDir, isErrno, releaseOrRetire, tryLock } from "./lock.js";
 import { type Layout, layoutFor } from "./paths.js";
 
 const BOT_GITCONFIG = [
@@ -316,13 +316,13 @@ export async function startLocalBackend(opts: {
 		await writeFile(join(root, ".metadata_never_index"), "");
 	} catch (err) {
 		try {
-			await lock.release();
+			await releaseOrRetire(lock);
 		} catch (releaseErr) {
 			const reason = (e: unknown) =>
 				e instanceof Error ? e.message : String(e);
 			throw new AggregateError(
 				[err, releaseErr],
-				`${reason(err)}; releasing the watch lock also failed: ${reason(releaseErr)}`,
+				`${reason(err)}; releasing the watch lock also failed: ${reason(releaseErr)}; the lock file at ${join(layout.lockDir, "watch.lock")} will be taken over by the next start`,
 			);
 		}
 		throw err;

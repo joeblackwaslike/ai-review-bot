@@ -19,9 +19,10 @@ const DEFAULT_TIMEOUT_MS = 20 * 60 * 1000;
 const NAME_RE = /^[A-Za-z0-9._-]+$/;
 const heldOwners = new Set<string>();
 
-/** A held lock; `release` frees it. */
+/** A held lock; `release` frees it, `retire` abandons it after release failed. */
 export interface LockHandle {
 	release(): Promise<void>;
+	retire(): void;
 }
 
 /** Thrown by `withLock` when the lock is not acquired in time. */
@@ -88,7 +89,28 @@ function handleFor(path: string, owner: string): LockHandle {
 			if ((await readOwner(path)) === owner) await rm(path, { force: true });
 			heldOwners.delete(owner);
 		},
+		retire() {
+			heldOwners.delete(owner);
+		},
 	};
+}
+
+/**
+ * Releases `handle`, retrying once. If the retry also fails the owner is
+ * retired, so a later same-process `tryLock` takes the leftover file over like
+ * any stale lock, and the release error is thrown.
+ */
+export async function releaseOrRetire(handle: LockHandle): Promise<void> {
+	try {
+		await handle.release();
+	} catch {
+		try {
+			await handle.release();
+		} catch (err) {
+			handle.retire();
+			throw err;
+		}
+	}
 }
 
 async function createExclusive(path: string, owner: string): Promise<boolean> {
@@ -264,9 +286,9 @@ export async function withLock<T>(
 	try {
 		result = await fn();
 	} catch (err) {
-		await handle.release().catch(() => {});
+		await releaseOrRetire(handle).catch(() => {});
 		throw err;
 	}
-	await handle.release();
+	await releaseOrRetire(handle);
 	return result;
 }

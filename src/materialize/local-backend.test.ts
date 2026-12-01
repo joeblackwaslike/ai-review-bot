@@ -131,7 +131,9 @@ describe("startLocalBackend", () => {
 			"[alias]\n\tzz = status\n[core]\n\teditor = vim\n",
 		);
 		const { env } = await start();
-		await expect(runGit(["zz"], { cwd: base, env })).rejects.toThrow();
+		await expect(runGit(["zz"], { cwd: base, env })).rejects.toThrow(
+			/'zz' is not a git command/,
+		);
 		await expect(
 			runGit(["config", "--get", "core.editor"], { cwd: base, env }),
 		).rejects.toThrow();
@@ -436,14 +438,19 @@ describe("cleanup failures and lock release", () => {
 			const handle = await (real as typeof tryLock)(dir, name);
 			return {
 				async release() {
-					await handle?.release();
 					throw new Error("release boom");
+				},
+				retire() {
+					handle?.retire();
 				},
 			};
 		});
 		const err = await startLocalBackend({ root, home }).catch((e) => e);
 		expect(String(err.message)).toMatch(/bad\.git/);
 		expect(String(err.message)).toMatch(/release boom/);
+		expect(String(err.message)).toMatch(/watch\.lock will be taken over/);
+		await rm(join(root, "git", "bad.git"), { recursive: true });
+		await expect(start()).resolves.toBeDefined();
 	});
 
 	it("retries stop after a failing release", async () => {
@@ -456,6 +463,9 @@ describe("cleanup failures and lock release", () => {
 					calls += 1;
 					if (calls === 1) throw new Error("release boom");
 					await handle?.release();
+				},
+				retire() {
+					handle?.retire();
 				},
 			};
 		});
