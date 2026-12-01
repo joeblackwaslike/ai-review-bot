@@ -26,7 +26,7 @@ const UNVERIFIED = "unverified: citation not found in call";
 export const UNVERIFIED_LEAD = /^\s*unverified:/i;
 const TOOL_CALL = new RegExp(`(?<![.\\w])(${TOOL_NAMES.join("|")})\\s*\\(`);
 const CITATION_TAIL = /\)\s*:\s*.+:L?\d/;
-const REF_ARG = /,\s*(?:head|base)\s*\)/;
+const REF_ARG = /,\s*(?:head|base)\s*\)\s*:/;
 const PRIMARY_ARG: Record<string, string> = {
 	read_file: "path",
 	symbols_overview: "path",

@@ -298,6 +298,7 @@ describe("checkEvidence tool-like lines", () => {
 		"calls this.search(query) in a.ts",
 		"search(es) were found in a.ts",
 		"Search (case-insensitive) matched nothing",
+		"the helper read_file(a.ts, head) is slow on big files",
 	])("leaves prose %j as free text", (text) => {
 		expect(checkEvidence(text, "tc-1", ledgerWith()).verified).toBe(
 			"free_text",
