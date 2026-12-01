@@ -114,11 +114,6 @@ function confirmedClaimIds(labels: LabelFile): Set<string> {
 	return ids;
 }
 
-/**
- * Re-run the reviewer on recorded rounds. A live finding counts toward fixed or
- * rejected only when it restates a recorded claim that sits in a confirmed
- * repeat pair; everything else is new and unlabeled, with no accuracy claimed.
- */
 function toolCallCount(result: {
 	toolCalls: unknown[];
 	agentRuns?: AgentRunEvent[];
@@ -131,6 +126,11 @@ function toolCallCount(result: {
 	);
 }
 
+/**
+ * Re-run the reviewer on recorded rounds. A live finding counts toward fixed or
+ * rejected only when it restates a recorded claim that sits in a confirmed
+ * repeat pair; everything else is new and unlabeled, with no accuracy claimed.
+ */
 export async function runLiveTier(opts: LiveOptions): Promise<LiveReport> {
 	const out = opts.out ?? ((s: string) => console.log(s));
 	const selected = opts.fixture.rounds.filter((r) =>
