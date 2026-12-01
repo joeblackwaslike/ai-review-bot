@@ -38,6 +38,7 @@
 		"typecheck": "tsc --noEmit",
 		"lint": "biome check .",
 		"test": "vitest run",
+		"test:hardening": "PNPM_BIN=\"${PNPM_BIN:-$(bun scripts/fetch-pnpm.ts)}\" vitest run -c vitest.hardening.config.ts",
 		"db:generate": "drizzle-kit generate",
 		"db:migrate": "drizzle-kit migrate",
 		"config:check": "bun scripts/config-check.ts",

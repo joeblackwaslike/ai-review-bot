@@ -72,3 +72,40 @@ jobs:
 
       - name: Build (dashboard)
         run: pnpm --filter dashboard build
+
+  pnpm-hardening:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Detect materialize or package.json changes
+        id: changed
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if git diff --name-only "origin/$BASE_REF...HEAD" | grep -qE '^(src/materialize/|package\.json$|pnpm-lock\.yaml$|\.bun-version$|scripts/fetch-pnpm\.ts$|vitest\.hardening\.config\.ts$|\.github/workflows/ci\.yml$)'; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: ./.github/actions/setup
+        if: steps.changed.outputs.run == 'true'
+
+      - uses: oven-sh/setup-bun@v2
+        if: steps.changed.outputs.run == 'true'
+        with:
+          bun-version-file: .bun-version
+
+      - name: Hardening test and real-pnpm install test
+        if: steps.changed.outputs.run == 'true'
+        env:
+          PNPM_CACHE_DIR: ${{ runner.temp }}/pnpm-pinned
+        run: |
+          PNPM_BIN="$(bun scripts/fetch-pnpm.ts)"
+          export PNPM_BIN
+          REQUIRE_PNPM_BIN=1 pnpm test src/materialize/node-install.test.ts
+          pnpm test:hardening
