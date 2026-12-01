@@ -207,6 +207,7 @@ async function runScenario(
 			{
 				cwd: join(root, "tmp"),
 				env: buildEnv({ home: setupHome, root, extra }),
+				timeoutMs: HARDENING_TIMEOUT_MS / 2,
 			},
 		);
 	} else {
