@@ -27,12 +27,16 @@ export const DEPS_DONE_PHASE = "deps_done";
  * The hardened `pnpm install` argv (spec section 10b). `--no-runtime` stops
  * pnpm provisioning a Node.js runtime from `devEngines.runtime`. With
  * `import: true` the argv omits `--frozen-lockfile`, for the install that
- * follows a `pnpm import`.
+ * follows a `pnpm import`. With `registry` the registry is pinned on the
+ * command line: a project `.npmrc` `registry=` otherwise overrides the user's
+ * config and redirects fetches (verified on pnpm 12.25.1, hardening test), so
+ * production callers must pass it.
  */
 export function pnpmInstallArgs(a: {
 	root: string;
 	storeDir: string;
 	import?: boolean;
+	registry?: string;
 }): string[] {
 	return [
 		"install",
@@ -48,10 +52,18 @@ export function pnpmInstallArgs(a: {
 		"--config.confirm-modules-purge=false",
 		"--config.enable-global-virtual-store=false",
 		"--no-runtime",
+		...registryArgs(a.registry),
 	];
 }
 
-function pnpmImportArgs(a: { root: string; storeDir: string }): string[] {
+const registryArgs = (registry: string | undefined) =>
+	registry === undefined ? [] : ["--registry", registry];
+
+function pnpmImportArgs(a: {
+	root: string;
+	storeDir: string;
+	registry?: string;
+}): string[] {
 	return [
 		"import",
 		"--dir",
@@ -64,6 +76,7 @@ function pnpmImportArgs(a: { root: string; storeDir: string }): string[] {
 		"--config.confirm-modules-purge=false",
 		"--config.enable-global-virtual-store=false",
 		"--config.runtime=false",
+		...registryArgs(a.registry),
 	];
 }
 
@@ -119,6 +132,7 @@ export async function installNodeRoot(
 		layout: Layout;
 		env: Record<string, string>;
 		pnpmBin: string;
+		registry?: string;
 		timeoutMs?: number;
 	},
 ): Promise<{
@@ -152,13 +166,18 @@ export async function installNodeRoot(
 		if (needsImport) {
 			await runTool(
 				a.pnpmBin,
-				pnpmImportArgs({ root: dir, storeDir }),
+				pnpmImportArgs({ root: dir, storeDir, registry: a.registry }),
 				spawnOpts,
 			);
 		}
 		await runTool(
 			a.pnpmBin,
-			pnpmInstallArgs({ root: dir, storeDir, import: needsImport }),
+			pnpmInstallArgs({
+				root: dir,
+				storeDir,
+				import: needsImport,
+				registry: a.registry,
+			}),
 			spawnOpts,
 		);
 	} catch (err) {

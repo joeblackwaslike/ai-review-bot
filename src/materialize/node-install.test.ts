@@ -122,6 +122,15 @@ describe("pnpmInstallArgs", () => {
 		expect(args).toContain("--ignore-pnpmfile");
 	});
 
+	it("pins the registry on the command line when given", () => {
+		const args = pnpmInstallArgs({
+			root: "/r",
+			storeDir: "/s",
+			registry: "https://registry.example/",
+		});
+		expect(args.slice(-2)).toEqual(["--registry", "https://registry.example/"]);
+	});
+
 	it("never uses --runtime-on-fail", () => {
 		expect(
 			pnpmInstallArgs({ root: "/r", storeDir: "/s" }).join(" "),
@@ -235,6 +244,23 @@ describe("installNodeRoot with a shim", () => {
 		expect(importLine).not.toContain("--no-runtime");
 		expect(importLine).toContain("--config.runtime=false");
 		expect(importLine).toContain("--ignore-pnpmfile");
+	});
+
+	it("passes the pinned registry to import and install", async () => {
+		await writeProject(".", { "package-lock.json": "{}" });
+		await installNodeRoot(
+			{ dir: ".", kind: "npm", skipped: null },
+			{
+				worktree: fx.worktree,
+				layout: fx.layout,
+				env: fx.env,
+				pnpmBin: fx.shim,
+				registry: "https://registry.example/",
+			},
+		);
+		for (const line of await callLines()) {
+			expect(line).toContain("--registry https://registry.example/");
+		}
 	});
 
 	it("imports yarn v1 lockfiles too", async () => {
