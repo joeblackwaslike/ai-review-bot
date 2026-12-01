@@ -599,6 +599,10 @@ describe("readFile input validation", () => {
 		{ around_line: "5" },
 		{ offset: "1" },
 		{ limit: "5" },
+		{ around_line: 0, offset: 1, limit: 5 },
+		{ around_line: "5", offset: 0, limit: 65 },
+		{ around_line: 5, window: -1, offset: 0, limit: 65 },
+		{ around_line: 5, window: 1.5, limit: 65 },
 	])("returns bad_args for %j", async (extra) => {
 		const { env } = await setup({ "a.txt": numbered(20) });
 		const result = await readFile(env, {

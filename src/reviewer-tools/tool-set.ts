@@ -58,7 +58,8 @@ const SCHEMAS = {
 		schema: z.object({
 			path: z.string(),
 			ref,
-			...paging,
+			offset: z.number().optional(),
+			limit: z.number().optional(),
 			around_line: z.number().int().min(1).optional(),
 			window: z.number().int().min(0).optional(),
 		}),
