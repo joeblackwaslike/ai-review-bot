@@ -84,7 +84,7 @@ jobs:
       - name: Detect materialize or package.json changes
         id: changed
         run: |
-          if git diff --name-only "origin/${{ github.base_ref }}...HEAD" | grep -qE '^(src/materialize/|package\.json$)'; then
+          if git diff --name-only "origin/${{ github.base_ref }}...HEAD" | grep -qE '^(src/materialize/|package\.json$|scripts/fetch-pnpm\.ts$|vitest\.hardening\.config\.ts$|\.github/workflows/ci\.yml$)'; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
@@ -98,11 +98,12 @@ jobs:
         with:
           bun-version-file: .bun-version
 
-      - name: Hardening test
+      - name: Hardening test and real-pnpm install test
         if: steps.changed.outputs.run == 'true'
         env:
           PNPM_CACHE_DIR: ${{ runner.temp }}/pnpm-pinned
         run: |
           PNPM_BIN="$(bun scripts/fetch-pnpm.ts)"
           export PNPM_BIN
+          REQUIRE_PNPM_BIN=1 pnpm test src/materialize/node-install.test.ts
           pnpm test:hardening

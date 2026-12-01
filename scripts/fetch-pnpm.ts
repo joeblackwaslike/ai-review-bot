@@ -10,7 +10,20 @@ const cacheDir =
 	join(homedir(), ".cache", "ai-review-bot", `pnpm-${version}`);
 const bin = join(cacheDir, "node_modules", ".bin", "pnpm");
 
-if (!existsSync(bin)) {
+function installedVersion(): string | null {
+	if (!existsSync(bin)) return null;
+	try {
+		return execFileSync(bin, ["--version"], {
+			cwd: cacheDir,
+			encoding: "utf8",
+			stdio: ["ignore", "pipe", "inherit"],
+		}).trim();
+	} catch {
+		return null;
+	}
+}
+
+if (installedVersion() !== version) {
 	mkdirSync(cacheDir, { recursive: true });
 	writeFileSync(join(cacheDir, "package.json"), "{}");
 	execFileSync(
@@ -25,5 +38,11 @@ if (!existsSync(bin)) {
 		],
 		{ cwd: cacheDir, stdio: ["ignore", "ignore", "inherit"] },
 	);
+	const found = installedVersion();
+	if (found !== version) {
+		throw new Error(
+			`pnpm at ${bin} reports ${found ?? "no version"}, expected ${version}`,
+		);
+	}
 }
 console.log(bin);
