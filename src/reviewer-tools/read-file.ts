@@ -133,11 +133,7 @@ export async function readFile(
 	if (input.ref !== "base" && input.ref !== "head") {
 		return badArgs('ref must be "base" or "head"');
 	}
-	const byLine = input.around_line !== undefined || input.window !== undefined;
 	const byRange = input.offset !== undefined || input.limit !== undefined;
-	if (byLine && byRange) {
-		return badArgs("use offset and limit, or around_line and window, not both");
-	}
 	if (
 		!isInt(input.offset, 0) ||
 		!isInt(input.limit, 1) ||
@@ -195,6 +191,9 @@ export async function readFile(
 			? []
 			: [`read base path ${renamedFrom} (renamed from)`];
 	if (input.around_line !== undefined) {
+		if (byRange) {
+			notes.push("offset and limit ignored because around_line was given");
+		}
 		const maxWindow = Math.floor((MAX_LIMIT - 1) / 2);
 		const requested = input.window ?? DEFAULT_WINDOW;
 		const window = Math.min(requested, maxWindow);

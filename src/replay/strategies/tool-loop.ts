@@ -81,6 +81,7 @@ export function toolEnvForCheckout(
 	const env: ToolEnv = {
 		blobs: gitShowReader(handle.path, handle),
 		symbols: lexicalOnly,
+		onToolError: (info) => console.log("tool_error", info),
 		...(signal ? { signal } : {}),
 		ws: {
 			headRoot: handle.path,
