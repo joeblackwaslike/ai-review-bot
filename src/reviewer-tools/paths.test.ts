@@ -72,6 +72,55 @@ describe("safeGlob", () => {
 		expect(safeGlob(glob)).toMatchObject({ error: "bad_args" });
 	});
 
+	it("rejects a glob longer than 256 characters", () => {
+		expect(safeGlob("a".repeat(257))).toMatchObject({ error: "bad_args" });
+		expect(safeGlob("a".repeat(256))).toEqual({
+			ok: true,
+			glob: "a".repeat(256),
+		});
+	});
+
+	it("rejects a glob with more than 16 wildcards", () => {
+		expect(safeGlob("*".repeat(17))).toMatchObject({ error: "bad_args" });
+		expect(safeGlob("**/".repeat(10))).toMatchObject({ error: "bad_args" });
+		expect(safeGlob("?*".repeat(8))).toEqual({
+			ok: true,
+			glob: "?*".repeat(8),
+		});
+	});
+
+	it.each([
+		["deep nesting", `${"{a,".repeat(5)}x${"}".repeat(5)}`],
+		["too many groups", "{a,b}".repeat(9)],
+		["hostile empty", `${"{,,".repeat(50)}x${"}".repeat(50)}`],
+		["hostile repeated", `${"{a,a,".repeat(42)}x${"}".repeat(42)}`],
+	])("rejects a glob with %s", (_label, glob) => {
+		expect(safeGlob(glob)).toEqual({
+			error: "bad_args",
+			message: "glob has too many brace groups",
+		});
+	});
+
+	it("accepts nesting depth 4 and 8 brace groups", () => {
+		const nested = `${"{a,".repeat(4)}x${"}".repeat(4)}`;
+		expect(safeGlob(nested)).toEqual({ ok: true, glob: nested });
+		const flat = "{a,b}".repeat(8);
+		expect(safeGlob(flat)).toEqual({ ok: true, glob: flat });
+	});
+
+	it("does not count escaped metacharacters toward the limits", () => {
+		const path = `${"a*b?{c}".repeat(10)}.ts`;
+		const glob = escapeGlobPath(path);
+		expect(glob.length).toBeLessThanOrEqual(256);
+		expect(safeGlob(glob)).toEqual({ ok: true, glob });
+	});
+
+	it("still counts an unescaped wildcard after an escaped backslash", () => {
+		expect(safeGlob(`${"\\\\*".repeat(17)}`)).toMatchObject({
+			error: "bad_args",
+		});
+	});
+
 	it("passes through a normal glob and undefined", () => {
 		expect(safeGlob("src/**/*.ts")).toEqual({ ok: true, glob: "src/**/*.ts" });
 		expect(safeGlob(undefined)).toEqual({ ok: true });

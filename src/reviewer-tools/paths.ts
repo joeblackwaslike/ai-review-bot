@@ -1,11 +1,33 @@
 import type { ToolError } from "./types.js";
 
+const MAX_GLOB_CHARS = 256;
+const MAX_GLOB_WILDCARDS = 16;
+const MAX_BRACE_DEPTH = 4;
+const MAX_BRACE_GROUPS = 8;
+
+const withoutEscapes = (glob: string): string => glob.replace(/\\[\s\S]/g, "");
+
+function braceShape(glob: string): { depth: number; groups: number } {
+	let current = 0;
+	let depth = 0;
+	let groups = 0;
+	for (const c of withoutEscapes(glob)) {
+		if (c === "{") {
+			groups++;
+			depth = Math.max(depth, ++current);
+		} else if (c === "}" && current > 0) {
+			current--;
+		}
+	}
+	return { depth, groups };
+}
+
 const badPath = (message: string): ToolError => ({
 	error: "bad_path",
 	message,
 });
 
-function hasControlCharacter(path: string): boolean {
+export function hasControlCharacter(path: string): boolean {
 	for (let i = 0; i < path.length; i++) {
 		const code = path.charCodeAt(i);
 		if (code < 0x20 || code === 0x7f) return true;
@@ -46,6 +68,22 @@ export function safeGlob(
 	}
 	if (hasControlCharacter(glob)) {
 		return { error: "bad_args", message: "control characters are not allowed" };
+	}
+	if (glob.length > MAX_GLOB_CHARS) {
+		return {
+			error: "bad_args",
+			message: `glob is longer than ${MAX_GLOB_CHARS} characters`,
+		};
+	}
+	if (withoutEscapes(glob).replace(/[^*?]/g, "").length > MAX_GLOB_WILDCARDS) {
+		return {
+			error: "bad_args",
+			message: `glob has more than ${MAX_GLOB_WILDCARDS} wildcards`,
+		};
+	}
+	const braces = braceShape(glob);
+	if (braces.depth > MAX_BRACE_DEPTH || braces.groups > MAX_BRACE_GROUPS) {
+		return { error: "bad_args", message: "glob has too many brace groups" };
 	}
 	return { ok: true, glob };
 }
