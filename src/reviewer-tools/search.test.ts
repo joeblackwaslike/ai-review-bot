@@ -1,14 +1,18 @@
+import { execFile } from "node:child_process";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { promisify } from "node:util";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { makeFixtureRepo } from "./fixture-repo.js";
-import { search } from "./search.js";
+import { isolatedEnv } from "./git-env.js";
+import { perFile, search } from "./search.js";
 import type { Workspace } from "./types.js";
 
 const dirs: string[] = [];
 
 afterEach(async () => {
+	vi.unstubAllEnvs();
 	await Promise.all(
 		dirs.splice(0).map((d) => rm(d, { recursive: true, force: true })),
 	);
@@ -31,6 +35,16 @@ async function setup(
 		...over,
 	};
 	return { env: { ws }, repo };
+}
+
+async function stubRg(script: string): Promise<string> {
+	const stubDir = await mkdtemp(join(tmpdir(), "rg-stub-"));
+	dirs.push(stubDir);
+	const stub = join(stubDir, "rg");
+	await writeFile(stub, `#!/bin/sh\n${script}\n`);
+	await chmod(stub, 0o755);
+	vi.stubEnv("PATH", `${stubDir}:${process.env.PATH}`);
+	return stubDir;
 }
 
 async function ok(
@@ -181,25 +195,230 @@ describe("search", () => {
 		expect(r).toMatchObject({ error: "warming_up" });
 	});
 
-	it("searches the base root for ref base", async () => {
-		const { env, repo } = await setup(
-			{ "a.txt": "needle\n" },
-			{ headRoot: "/nonexistent-head" },
+	it("searches the base checkout for ref base and the head checkout for ref head", async () => {
+		const { repo } = await setup(
+			{ "a.txt": "base-needle\n" },
+			{},
+			{ "a.txt": "head-needle\n" },
 		);
-		const page = await ok(search(env, { pattern: "needle", ref: "base" }));
-		expect(page.items).toHaveLength(1);
-		expect(repo.baseSha).toBeTruthy();
+		const baseParent = await mkdtemp(join(tmpdir(), "base-"));
+		dirs.push(baseParent);
+		const baseDir = join(baseParent, "wt");
+		await promisify(execFile)(
+			"git",
+			["worktree", "add", "--detach", baseDir, repo.baseSha],
+			{ cwd: repo.dir, env: isolatedEnv() },
+		);
+		const ws: Workspace = {
+			headRoot: repo.dir,
+			baseRoot: async () => baseDir,
+			renamedFrom: () => undefined,
+			excluded: () => false,
+			skippedPaths: [],
+			trusted: true,
+		};
+		const base = await ok(search({ ws }, { pattern: "needle", ref: "base" }));
+		const head = await ok(search({ ws }, { pattern: "needle", ref: "head" }));
+		expect(base.items.map((i) => i.context)).toEqual(["base-needle"]);
+		expect(head.items.map((i) => i.context)).toEqual(["head-needle"]);
 	});
 
-	it("returns tool_failed when the search is aborted", async () => {
+	it("returns tool_failed with a fixed message when the base checkout cannot be prepared", async () => {
+		const { env } = await setup(
+			{ "a.txt": "needle\n" },
+			{
+				baseRoot: async () => {
+					throw new Error("git worktree add failed");
+				},
+			},
+		);
+		const r = await search(env, { pattern: "needle", ref: "base" });
+		expect(r).toEqual({
+			error: "tool_failed",
+			message: "could not prepare the base checkout",
+			detail: "git worktree add failed",
+		});
+	});
+
+	it("rethrows when the caller aborts while the base checkout is being prepared", async () => {
+		const controller = new AbortController();
+		const { env } = await setup(
+			{ "a.txt": "needle\n" },
+			{
+				baseRoot: async () => {
+					controller.abort();
+					throw new Error("aborted build");
+				},
+			},
+		);
+		await expect(
+			search(
+				{ ...env, signal: controller.signal },
+				{ pattern: "needle", ref: "base" },
+			),
+		).rejects.toThrow("aborted build");
+	});
+
+	it("rethrows an AbortError when the signal is already aborted", async () => {
 		const { env } = await setup({ "a.txt": "needle\n" });
 		const controller = new AbortController();
 		controller.abort();
+		await expect(
+			search(
+				{ ...env, signal: controller.signal },
+				{ pattern: "needle", ref: "head" },
+			),
+		).rejects.toMatchObject({ name: "AbortError" });
+	});
+
+	it("returns a timeout error and kills ripgrep when the search runs too long", async () => {
+		const { env } = await setup({ "a.txt": "needle\n" });
+		const stubDir = await stubRg(
+			'echo $$ > "$(dirname "$0")/pid"\nexec sleep 30',
+		);
 		const r = await search(
-			{ ...env, signal: controller.signal },
+			{ ...env, timeoutMs: 1000 },
 			{ pattern: "needle", ref: "head" },
 		);
+		expect(r).toEqual({ error: "timeout", message: "search timed out" });
+		const pid = Number(await readFile(join(stubDir, "pid"), "utf8"));
+		await vi.waitFor(() => {
+			expect(() => process.kill(pid, 0)).toThrow();
+		});
+	});
+
+	it("ignores RIPGREP_CONFIG_PATH", async () => {
+		const { env } = await setup({ "a.txt": "needle\n" });
+		const confDir = await mkdtemp(join(tmpdir(), "rg-conf-"));
+		dirs.push(confDir);
+		const conf = join(confDir, "rgrc");
+		await writeFile(conf, "--max-count=0\n");
+		vi.stubEnv("RIPGREP_CONFIG_PATH", conf);
+		const page = await ok(search(env, { pattern: "needle", ref: "head" }));
+		expect(page.total).toBe(1);
+	});
+
+	it("returns bad_args for a pattern containing a newline", async () => {
+		const { env } = await setup({ "a.txt": "x\n" });
+		const r = await search(env, { pattern: "a\nb", ref: "head" });
+		expect(r).toMatchObject({ error: "bad_args" });
+	});
+
+	it("returns bad_args for a malformed glob", async () => {
+		const { env } = await setup({ "a.txt": "x\n" });
+		const r = await search(env, { pattern: "x", ref: "head", glob: "[" });
+		expect(r).toMatchObject({ error: "bad_args" });
+	});
+
+	it("returns tool_failed when ripgrep exits 2 with an unrelated message", async () => {
+		const { env } = await setup({ "a.txt": "x\n" });
+		await stubRg(
+			"echo 'permission denied reading /home/x/.globrc' >&2\nexit 2",
+		);
+		const r = await search(env, { pattern: "x", ref: "head" });
+		expect(r).toMatchObject({
+			error: "tool_failed",
+			message: "permission denied reading /home/x/.globrc",
+		});
+	});
+
+	it("notes that no files were searched when no glob was given", async () => {
+		const { env } = await setup({ ".serena/m.md": "needle\n" });
+		const page = await ok(search(env, { pattern: "needle", ref: "head" }));
+		expect(page.total).toBe(0);
+		expect(page.notes).toContain("no files were searched");
+	});
+
+	it("caps stderr kept from ripgrep at 8 KiB", async () => {
+		const { env } = await setup({ "a.txt": "x\n" });
+		await stubRg("head -c 100000 /dev/zero | tr '\\0' 'e' >&2\nexit 2");
+		const r = await search(env, { pattern: "x", ref: "head" });
 		expect(r).toMatchObject({ error: "tool_failed" });
+		expect((r as { message: string }).message).toHaveLength(8192);
+	});
+
+	it("skips a ripgrep line longer than 1 MiB and notes it", async () => {
+		const { env } = await setup({
+			"a-huge.txt": `needle${"x".repeat(1.5 * 1024 * 1024)}\n`,
+			"b.txt": "needle\n",
+		});
+		const page = await ok(search(env, { pattern: "needle", ref: "head" }));
+		expect(page.items.map((i) => i.path)).toEqual(["b.txt"]);
+		expect(page.notes).toContain("1 lines skipped: longer than 1 MiB");
+	});
+
+	it("does not follow a symlink to a file or a directory", async () => {
+		const outside = await mkdtemp(join(tmpdir(), "outside-"));
+		dirs.push(outside);
+		await writeFile(join(outside, "secret.txt"), "needle\n");
+		const { env } = await setup({ "keep.txt": "needle\n" }, {});
+		const linked = await makeFixtureRepo(
+			{ "keep.txt": "needle\n" },
+			{
+				symlinks: {
+					"link.txt": join(outside, "secret.txt"),
+					linkdir: outside,
+				},
+			},
+		);
+		dirs.push(linked.dir);
+		const ws: Workspace = { ...env.ws, headRoot: linked.dir };
+		const page = await ok(search({ ws }, { pattern: "needle", ref: "head" }));
+		expect(page.items.map((i) => i.path)).toEqual(["keep.txt"]);
+	});
+
+	it("hides excluded paths and does not count their matches toward the cap", async () => {
+		const { env } = await setup(
+			{
+				"a-secret.txt": "needle\n".repeat(6000),
+				"b.txt": "needle\n",
+			},
+			{ excluded: (path) => path === "a-secret.txt" },
+		);
+		const page = await ok(search(env, { pattern: "needle", ref: "head" }));
+		expect(page.items.map((i) => i.path)).toEqual(["b.txt"]);
+		expect(page.total).toBe(1);
+		expect(page.total_exact).toBe(true);
+	});
+
+	it.each([
+		"node_modules/**",
+		"*.js",
+		".serena/**",
+		".git/**",
+	])("cannot re-include node_modules, .serena or .git with the glob %s", async (glob) => {
+		const { env } = await setup({
+			"node_modules/x/i.js": "needle\n",
+			".serena/m.js": "needle\n",
+			"keep.js": "needle\n",
+		});
+		const page = await ok(
+			search(env, { pattern: "needle|refs", ref: "head", glob }),
+		);
+		const paths = page.items.map((i) => i.path);
+		expect(paths.filter((p) => /node_modules|\.serena|\.git/.test(p))).toEqual(
+			[],
+		);
+	});
+
+	it("breaks ties between files with equal match counts by path", async () => {
+		const { env } = await setup({ "b.txt": "needle\n", "a.txt": "needle\n" });
+		const page = await ok(search(env, { pattern: "needle", ref: "head" }));
+		expect(Object.keys(page.per_file)).toEqual(["a.txt", "b.txt"]);
+		expect(Object.keys(perFile([{ path: "b" }, { path: "a" }]))).toEqual([
+			"a",
+			"b",
+		]);
+	});
+
+	it("returns tool_failed when ripgrep is not installed", async () => {
+		const { env } = await setup({ "a.txt": "needle\n" });
+		vi.stubEnv("PATH", "");
+		const r = await search(env, { pattern: "needle", ref: "head" });
+		expect(r).toMatchObject({ error: "tool_failed" });
+		expect((r as { message: string }).message).toContain(
+			"could not run ripgrep",
+		);
 	});
 
 	it("returns an empty page with a note when the glob matches no files", async () => {
@@ -275,49 +494,33 @@ describe("search", () => {
 		expect(page.total).toBe(1);
 	});
 
-	it("kills the running ripgrep child when aborted mid-run", async () => {
+	it("kills the running ripgrep child and rethrows when aborted mid-run", async () => {
 		const { env } = await setup({ "a.txt": "needle\n" });
-		const stubDir = await mkdtemp(join(tmpdir(), "rg-stub-"));
-		dirs.push(stubDir);
-		const pidFile = join(stubDir, "pid");
-		const stub = join(stubDir, "rg");
-		await writeFile(
-			stub,
-			'#!/bin/sh\necho $$ > "$RG_PIDFILE"\nexec sleep 30\n',
+		const stubDir = await stubRg(
+			'echo $$ > "$(dirname "$0")/pid"\nexec sleep 30',
 		);
-		await chmod(stub, 0o755);
-		const savedPath = process.env.PATH;
-		process.env.PATH = `${stubDir}:${savedPath}`;
-		process.env.RG_PIDFILE = pidFile;
-		try {
-			const controller = new AbortController();
-			const startedAt = Date.now();
-			const pending = search(
-				{ ...env, signal: controller.signal },
-				{ pattern: "needle", ref: "head" },
-			);
-			let pid = 0;
-			for (let i = 0; i < 200 && pid === 0; i++) {
-				pid = Number(await readFile(pidFile, "utf8").catch(() => "0")) || 0;
-				if (pid === 0) await new Promise((r) => setTimeout(r, 25));
-			}
-			expect(pid).toBeGreaterThan(0);
-			controller.abort();
-			expect(await pending).toMatchObject({ error: "tool_failed" });
-			expect(Date.now() - startedAt).toBeLessThan(10_000);
-			let alive = true;
-			for (let i = 0; i < 40 && alive; i++) {
-				try {
-					process.kill(pid, 0);
-					await new Promise((r) => setTimeout(r, 50));
-				} catch (err) {
-					alive = (err as NodeJS.ErrnoException).code !== "ESRCH";
-				}
-			}
-			expect(alive).toBe(false);
-		} finally {
-			process.env.PATH = savedPath;
-			delete process.env.RG_PIDFILE;
+		const controller = new AbortController();
+		const startedAt = Date.now();
+		const pending = search(
+			{ ...env, signal: controller.signal },
+			{ pattern: "needle", ref: "head" },
+		);
+		const settled = expect(pending).rejects.toMatchObject({
+			name: "AbortError",
+		});
+		let pid = 0;
+		for (let i = 0; i < 200 && pid === 0; i++) {
+			pid =
+				Number(await readFile(join(stubDir, "pid"), "utf8").catch(() => "0")) ||
+				0;
+			if (pid === 0) await new Promise((r) => setTimeout(r, 25));
 		}
+		expect(pid).toBeGreaterThan(0);
+		controller.abort();
+		await settled;
+		expect(Date.now() - startedAt).toBeLessThan(10_000);
+		await vi.waitFor(() => {
+			expect(() => process.kill(pid, 0)).toThrow();
+		});
 	});
 });

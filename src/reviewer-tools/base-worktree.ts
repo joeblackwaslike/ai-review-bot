@@ -1,4 +1,12 @@
-import { access, mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import {
+	access,
+	mkdir,
+	readFile,
+	rename,
+	rm,
+	writeFile,
+} from "node:fs/promises";
 import { dirname } from "node:path";
 
 const DEFAULT_WAIT_MS = 30_000;
@@ -49,9 +57,14 @@ export function createBaseWorktree(opts: BaseWorktreeOptions): BaseWorktree {
 		if (existing !== null) return existing;
 		const root = await opts.build();
 		await mkdir(dirname(opts.markerPath), { recursive: true });
-		const tmp = `${opts.markerPath}.tmp`;
-		await writeFile(tmp, root);
-		await rename(tmp, opts.markerPath);
+		const tmp = `${opts.markerPath}.${randomUUID()}.tmp`;
+		try {
+			await writeFile(tmp, root);
+			await rename(tmp, opts.markerPath);
+		} catch (err) {
+			await rm(tmp, { force: true });
+			throw err;
+		}
 		return root;
 	};
 

@@ -1,14 +1,20 @@
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
+import { isolatedEnv } from "./git-env.js";
 import { paginate } from "./paging.js";
 import { safeGlob } from "./paths.js";
-import type { Page, Ref, ToolError, Workspace } from "./types.js";
+import type { Page, Ref, Site, ToolError, Workspace } from "./types.js";
 
 const DEFAULT_LIMIT = 25;
 const MAX_LIMIT = 100;
 const MAX_MATCHES = 5000;
 const MAX_LINE_CHARS = 500;
 const MAX_PER_FILE = 20;
+const MAX_STDERR_BYTES = 8 * 1024;
+const MAX_JSON_LINE_CHARS = 1024 * 1024;
+const SEARCH_TIMEOUT_MS = 30_000;
+const BAD_ARGS_PATTERN =
+	/error parsing glob|regex parse error|not allowed in a regex|exceeds size limit/;
 const UNTRUSTED_SKIPS = ["pyproject.toml", "pyrightconfig.json"];
 
 export interface SearchInput {
@@ -25,19 +31,20 @@ export type SearchResult =
 	  })
 	| ToolError;
 
-interface Match {
-	path: string;
-	line: number;
-	context: string;
+export interface SearchEnv {
+	ws: Workspace;
+	signal?: AbortSignal;
+	timeoutMs?: number;
 }
 
 interface RgOutcome {
-	matches: Match[];
+	matches: Site[];
 	capped: boolean;
 	status: number | null;
 	stderr: string;
 	aborted: boolean;
 	skippedPaths: number;
+	skippedLines: number;
 }
 
 const toolFailed = (message: string): ToolError => ({
@@ -51,7 +58,7 @@ function cut(text: string): string {
 		.join("");
 }
 
-function parseMatch(raw: string): Match | "skipped" | undefined {
+function parseMatch(raw: string): Site | "skipped" | undefined {
 	let event: {
 		type?: string;
 		data?: {
@@ -82,24 +89,33 @@ function parseMatch(raw: string): Match | "skipped" | undefined {
 function runRipgrep(
 	args: string[],
 	cwd: string,
-	signal: AbortSignal | undefined,
+	signal: AbortSignal,
+	callerSignal: AbortSignal | undefined,
 	excluded: (path: string) => boolean,
 ): Promise<RgOutcome> {
 	return new Promise((resolve, reject) => {
 		const child = spawn("rg", args, {
 			cwd,
+			env: isolatedEnv(),
 			signal,
 			stdio: ["ignore", "pipe", "pipe"],
 		});
-		const matches: Match[] = [];
+		const matches: Site[] = [];
 		let capped = false;
 		let stderr = "";
 		let skippedPaths = 0;
+		let skippedLines = 0;
 		child.stderr.on("data", (chunk) => {
-			stderr += chunk;
+			if (stderr.length < MAX_STDERR_BYTES) {
+				stderr = (stderr + chunk).slice(0, MAX_STDERR_BYTES);
+			}
 		});
 		createInterface({ input: child.stdout }).on("line", (raw) => {
 			if (capped) return;
+			if (raw.length > MAX_JSON_LINE_CHARS) {
+				skippedLines++;
+				return;
+			}
 			const match = parseMatch(raw);
 			if (match === "skipped") {
 				skippedPaths++;
@@ -115,6 +131,10 @@ function runRipgrep(
 		});
 		child.on("error", (err) => {
 			if (err.name === "AbortError") {
+				if (callerSignal?.aborted) {
+					reject(err);
+					return;
+				}
 				resolve({
 					matches,
 					capped,
@@ -122,6 +142,7 @@ function runRipgrep(
 					stderr,
 					aborted: true,
 					skippedPaths,
+					skippedLines,
 				});
 				return;
 			}
@@ -135,6 +156,7 @@ function runRipgrep(
 				stderr,
 				aborted: false,
 				skippedPaths,
+				skippedLines,
 			});
 		});
 	});
@@ -151,20 +173,30 @@ export function perFile(matches: { path: string }[]): Record<string, number> {
 }
 
 export interface AllMatches {
-	matches: Match[];
+	matches: Site[];
 	capped: boolean;
 	notes: string[];
 }
 
 /** Run ripgrep once and return every match up to the 5,000 cap, with notes. */
 export async function searchAll(
-	env: { ws: Workspace; signal?: AbortSignal },
+	env: SearchEnv,
 	input: Pick<SearchInput, "pattern" | "ref" | "glob">,
 ): Promise<AllMatches | ToolError> {
 	const glob = safeGlob(input.glob);
 	if (!("ok" in glob)) return glob;
 
-	const root = input.ref === "head" ? env.ws.headRoot : await env.ws.baseRoot();
+	let root: string | "warming_up";
+	try {
+		root = input.ref === "head" ? env.ws.headRoot : await env.ws.baseRoot();
+	} catch (err) {
+		if (env.signal?.aborted) throw err;
+		return {
+			error: "tool_failed",
+			message: "could not prepare the base checkout",
+			detail: err instanceof Error ? err.message : String(err),
+		};
+	}
 	if (root === "warming_up") {
 		return {
 			error: "warming_up",
@@ -174,6 +206,7 @@ export async function searchAll(
 
 	const skips = env.ws.trusted ? [] : UNTRUSTED_SKIPS;
 	const args = [
+		"--no-config",
 		"--json",
 		"--no-ignore",
 		"--hidden",
@@ -194,11 +227,19 @@ export async function searchAll(
 
 	let outcome: RgOutcome;
 	try {
-		outcome = await runRipgrep(args, root, env.signal, env.ws.excluded);
+		const timeout = AbortSignal.timeout(env.timeoutMs ?? SEARCH_TIMEOUT_MS);
+		const signal =
+			env.signal === undefined
+				? timeout
+				: AbortSignal.any([timeout, env.signal]);
+		outcome = await runRipgrep(args, root, signal, env.signal, env.ws.excluded);
 	} catch (err) {
+		if (env.signal?.aborted) throw err;
 		return toolFailed(`could not run ripgrep: ${(err as Error).message}`);
 	}
-	if (outcome.aborted) return toolFailed("search was aborted");
+	if (outcome.aborted) {
+		return { error: "timeout", message: "search timed out" };
+	}
 	const notes: string[] = [];
 	if (!outcome.capped && outcome.status !== 0 && outcome.status !== 1) {
 		const message = outcome.stderr.trim() || `ripgrep exited ${outcome.status}`;
@@ -208,11 +249,15 @@ export async function searchAll(
 			noMatches &&
 			/No files were searched/.test(message)
 		) {
-			notes.push("no files matched the glob");
+			notes.push(
+				input.glob === undefined
+					? "no files were searched"
+					: "no files matched the glob",
+			);
 		} else if (
 			outcome.status === 2 &&
 			noMatches &&
-			/regex parse error|error parsing|glob/i.test(message)
+			BAD_ARGS_PATTERN.test(message)
 		) {
 			return { error: "bad_args", message };
 		} else if (outcome.status === 2 && !noMatches) {
@@ -222,6 +267,9 @@ export async function searchAll(
 		} else {
 			return toolFailed(message);
 		}
+	}
+	if (outcome.skippedLines > 0) {
+		notes.push(`${outcome.skippedLines} lines skipped: longer than 1 MiB`);
 	}
 	if (outcome.skippedPaths > 0) {
 		notes.push(
@@ -240,7 +288,7 @@ export async function searchAll(
 
 /** Search one side of the PR with ripgrep and return one page of matching lines. */
 export async function search(
-	env: { ws: Workspace; signal?: AbortSignal },
+	env: SearchEnv,
 	input: SearchInput,
 ): Promise<SearchResult> {
 	const all = await searchAll(env, input);

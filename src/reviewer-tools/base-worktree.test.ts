@@ -1,5 +1,12 @@
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+	mkdir,
+	mkdtemp,
+	readdir,
+	readFile,
+	rm,
+	writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -27,6 +34,22 @@ describe("createBaseWorktree", () => {
 	afterEach(async () => {
 		vi.useRealTimers();
 		await rm(dir, { recursive: true, force: true });
+	});
+
+	it("resolves for two instances racing to write the same marker", async () => {
+		const a = createBaseWorktree({ build: async () => dir, markerPath });
+		const b = createBaseWorktree({ build: async () => dir, markerPath });
+		expect(await Promise.all([a.get(), b.get()])).toEqual([dir, dir]);
+		expect(await readFile(markerPath, "utf8")).toBe(dir);
+	});
+
+	it("removes its temp file when the marker rename fails", async () => {
+		await mkdir(join(markerPath, "occupied"), { recursive: true });
+		const wt = createBaseWorktree({ build: async () => dir, markerPath });
+		await expect(wt.get()).rejects.toThrow();
+		expect(
+			(await readdir(dir)).filter((name) => name.endsWith(".tmp")),
+		).toEqual([]);
 	});
 
 	it("runs build once for concurrent get calls", async () => {
