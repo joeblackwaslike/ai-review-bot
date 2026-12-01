@@ -205,8 +205,8 @@ export async function tryLock(
 /**
  * Removes every lock, temp and takeover file in `lockDir`. Call at startup or
  * after a snapshot restore, where pids restart and old owners look alive.
- * Locks named in `keep` (without the `.lock` suffix), and their tmp and
- * takeover files, are preserved.
+ * Locks named in `keep` (without the `.lock` suffix) and their `.lock.takeover`
+ * files are preserved; other temp files are removed.
  */
 export async function clearLockDir(
 	lockDir: string,
@@ -225,7 +225,7 @@ export async function clearLockDir(
 			.filter((f) => /\.(lock|tmp|takeover)$/.test(f))
 			.filter(
 				(f) =>
-					!keep.some((k) => f === `${k}.lock` || f.startsWith(`${k}.lock.`)),
+					!keep.some((k) => f === `${k}.lock` || f === `${k}.lock.takeover`),
 			)
 			.map((f) => rm(join(lockDir, f), { force: true })),
 	);

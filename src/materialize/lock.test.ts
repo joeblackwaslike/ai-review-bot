@@ -346,13 +346,30 @@ describe("clearLockDir", () => {
 		expect(await readdir(lockDir)).toEqual(["keep.txt"]);
 	});
 
-	it("preserves names listed in keep, with their tmp and takeover files", async () => {
+	it("preserves exactly the lock and takeover files named in keep", async () => {
 		await mkdir(lockDir, { recursive: true });
-		for (const f of ["watch.lock", "a.lock", "a.lock.abc.tmp"]) {
+		for (const f of [
+			"watch.lock",
+			"watch.lock.takeover",
+			"watch.lock.abc123.tmp",
+			"watcher.lock",
+			"a.lock",
+		]) {
 			await writeFile(join(lockDir, f), "x");
 		}
 		await clearLockDir(lockDir, { keep: ["watch"] });
-		expect((await readdir(lockDir)).sort()).toEqual(["watch.lock"]);
+		expect((await readdir(lockDir)).sort()).toEqual([
+			"watch.lock",
+			"watch.lock.takeover",
+		]);
+	});
+
+	it("does not touch a live foreign lock named in keep", async () => {
+		const handle = await tryLock(lockDir, "watch");
+		expect(handle).not.toBeNull();
+		await clearLockDir(lockDir, { keep: ["watch"] });
+		expect(await tryLock(lockDir, "watch")).toBeNull();
+		await handle?.release();
 	});
 
 	it("is fine when the directory does not exist", async () => {
