@@ -54,7 +54,7 @@
 - Produces:
   - `type Ref = "base" | "head"`
   - `interface Page<T> { total: number; offset: number; limit: number; returned: number; next_offset: number | null; items: T[]; total_exact: boolean; notes: string[] }`
-  - `interface ToolError { error: ToolErrorCode; message: string }` and `type ToolErrorCode` (the Global Constraints list)
+  - `interface ToolError { error: ToolErrorCode; message: string; detail?: string }` and `type ToolErrorCode` (the Global Constraints list)
   - `interface BlobReader { read(ref: Ref, path: string, signal?: AbortSignal): Promise<BlobResult> }` with `type BlobResult = { kind: "text"; text: string; bytes: number } | { kind: "directory" | "submodule" | "binary" | "lfs_pointer" | "missing" } | { kind: "too_large"; bytes: number }`
   - `interface Workspace { headRoot: string; baseRoot(): Promise<string | "warming_up">; renamedFrom(path: string): string | undefined; excluded(path: string): boolean; skippedPaths: string[]; trusted: boolean; degraded?: string[] }`
   - `interface SymbolBackend { available(): "ready" | "unavailable" | "starting"; symbols(path: string): Promise<Declaration[]>; find(name: string, opts: { path?: string }): Promise<Declaration[]>; references(decl: Declaration): Promise<Site[]> }` with `Declaration = { name: string; path: string; line: number; end: number | null; kind: string }` and `Site = { path: string; line: number; context: string }`
@@ -157,7 +157,7 @@
 
 - [ ] **Step 1: Write failing tests** with a slow fake `build`: two concurrent `get()` calls run `build` once; a call that times out at `waitMs` returns `warming_up` while the build continues; a later call returns the root; nothing reads the root before the `base.ready` marker file exists.
 - [ ] **Step 2:** Run and see FAIL.
-- [ ] **Step 3:** Implement one shared promise, write the marker after `build` resolves, race each `get` against `waitMs` (30,000 default).
+- [ ] **Step 3:** Implement one shared promise, write the marker after `build` resolves, race each `get` against `waitMs` (20,000 default, shorter than the 30s call timer so `warming_up` returns before the call times out).
 - [ ] **Step 4:** Run; expect PASS.
 - [ ] **Step 5:** Commit `feat(reviewer-tools): build the base worktree once per job`.
 

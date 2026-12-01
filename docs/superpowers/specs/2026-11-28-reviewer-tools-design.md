@@ -87,7 +87,7 @@ Some tools add fields beside these: `bytes` (the file size) on `read_file`, `per
 | --- | --- | --- |
 | `read_file` | `path`, `ref` (`base` or `head`), `offset`, `limit`. Or `around_line` and `window` (lines on each side) in place of `offset` and `limit`; sending both modes is `bad_args`. No range means the first page. | `{ n, text }`, one per line. `n` is the 1-based line number. Lines split on `\n`, a trailing `\r` is dropped, invalid UTF-8 is replaced. |
 | `search` | `pattern`, `ref`, optional `glob`, `offset`, `limit` | `{ path, line, context }`, one line of context |
-| `symbols_overview` | `path`, `ref`, `offset`, `limit` | Declarations with line ranges. This is the cheap way to see a file's shape and size before reading it. |
+| `symbols_overview` | `path`, `ref`, `offset`, `limit` | Declarations with line ranges (lexical results give the start line only, with `end` null). This is the cheap way to see a file's shape and size before reading it. |
 | `find_symbol` | `name`, `ref`, optional `glob`, `offset`, `limit` | Declaration sites with the source of each |
 | `find_references` | `name`, `ref`, optional `path` (the declaring file, taken from `find_symbol`), optional `glob`, `offset`, `limit` | Reference sites with one line of context, in path order. If several declarations share `name` and no `path` is given, it returns `ambiguous` listing the candidates. |
 
@@ -113,7 +113,7 @@ Rules for every tool:
 
 On head, `search` runs ripgrep in the leased worktree with the doc's flags (`--no-ignore --hidden --no-follow`, so a PR cannot hide a tracked file by editing `.gitignore`), and the symbol tools run Serena. On base, `search` and the symbol tools use the on-demand base worktree (§8, last bullet), which the first call creates and the job removes at the end. Base symbol results are lexical. Whether base needs semantic results is decided by the replay measurement, not assumed.
 
-One shared promise per job builds the base worktree, because agents run concurrently, and a `base.ready` marker is written when it finishes. Base-side tools read only after the marker exists. A call waits up to its 30s timeout, then returns `warming_up` with a retry hint. The timeout abandons the wait, never the build, and `warming_up` does not count against the call cap.
+One shared promise per job builds the base worktree, because agents run concurrently, and a `base.ready` marker is written when it finishes. Base-side `search` and symbol tools read only after the marker exists, and `read_file` never waits because it reads from the object store. A call waits up to 20s, shorter than its 30s timeout, then returns `warming_up` with a retry hint. The timeout abandons the wait, never the build, and `warming_up` does not count against the call cap.
 
 On untrusted runs the job removes the `[tool.pyright]` and `[tool.basedpyright]` tables from every `pyproject.toml` and deletes every `pyrightconfig.json` (§7). Head `search` skips those two files whole, because the rewritten file's line numbers no longer match git's version, and says so in `notes`. `read_file` still serves their git versions.
 
