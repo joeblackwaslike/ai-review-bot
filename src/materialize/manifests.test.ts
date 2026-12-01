@@ -1,9 +1,10 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { type CacheContext, ensureCache } from "./cache.js";
 import { buildEnv } from "./env.js";
+import { runGit } from "./git.js";
 import { listTree, selectNodeRoots, selectPython } from "./manifests.js";
 import { layoutFor } from "./paths.js";
 import { makeOrigin, type Origin } from "./test-fixture.js";
@@ -62,6 +63,43 @@ describe("listTree", () => {
 		);
 		await ensureCache(ctx);
 		expect((await listTree(ctx, sha)).sort()).toEqual([...names].sort());
+	});
+
+	it("omits symlinks and gitlinks so they can never be selected as manifests", async () => {
+		await symlink("real.lock", join(origin.dir, "uv.lock"));
+		await symlink("real.txt", join(origin.dir, "requirements.txt"));
+		const sha = await origin.commit(
+			{ "real.lock": "x", "real.txt": "x" },
+			"init",
+		);
+		const gitlinkSha = "1".repeat(40);
+		await runGit(
+			[
+				"update-index",
+				"--add",
+				"--cacheinfo",
+				`160000,${gitlinkSha},sub/uv.lock`,
+			],
+			{ cwd: origin.dir, env: origin.env },
+		);
+		await runGit(["commit", "-q", "-m", "gitlink"], {
+			cwd: origin.dir,
+			env: origin.env,
+		});
+		const head = (
+			await runGit(["rev-parse", "HEAD"], { cwd: origin.dir, env: origin.env })
+		).stdout
+			.toString("utf8")
+			.trim();
+		await ensureCache(ctx);
+		expect((await listTree(ctx, sha)).sort()).toEqual([
+			"real.lock",
+			"real.txt",
+		]);
+		expect((await listTree(ctx, head)).sort()).toEqual([
+			"real.lock",
+			"real.txt",
+		]);
 	});
 
 	it("rejects a sha that is not 40 or 64 hex chars before running git", async () => {
@@ -147,12 +185,18 @@ describe("selectPython", () => {
 		expect(selectPython(["README.md", "src/a.py"], [])).toBeNull();
 	});
 
-	it("selects lockfiles whose directories contain spaces and newlines", () => {
-		const tree = ["my dir/uv.lock", "new\nline/uv.lock"];
+	it("selects lockfiles whose directories contain spaces and ignores control characters in the directory", () => {
+		const tree = [
+			"my dir/uv.lock",
+			"new\nline/uv.lock",
+			"cr\rdir/uv.lock",
+			"tab\tdir/uv.lock",
+		];
 		expect(selectPython(tree, ["new\nline/a.py"])).toMatchObject({
-			pyroot: "new\nline",
-			files: ["new\nline/uv.lock"],
+			pyroot: "my dir",
+			files: ["my dir/uv.lock"],
 		});
+		expect(selectPython(tree.slice(1), [])).toBeNull();
 	});
 });
 
@@ -291,6 +335,12 @@ describe("selectNodeRoots", () => {
 			["a\nb", "npm", null],
 			["my dir", "pnpm", null],
 		]);
+	});
+
+	it("ignores files named after Object.prototype members", async () => {
+		const tree = ["constructor", "toString", "__proto__", "a/pnpm-lock.yaml"];
+		const roots = await selectNodeRoots(tree, [], has([]));
+		expect(roots).toEqual([{ dir: "a", kind: "pnpm", skipped: null }]);
 	});
 
 	it("returns an empty list when there are no lockfiles", async () => {

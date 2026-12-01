@@ -7,16 +7,32 @@ import {
 	readFile,
 	rm,
 	stat,
+	symlink,
 	utimes,
 	writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	afterAll,
+	afterEach,
+	beforeAll,
+	beforeEach,
+	describe,
+	expect,
+	it,
+	vi,
+} from "vitest";
 import { type CacheContext, ensureCache, fetchPr } from "./cache.js";
 import { buildEnv } from "./env.js";
 import { layoutFor } from "./paths.js";
-import { ensurePythonEnv, pythonToolEnv } from "./python-env.js";
+import {
+	classifyRequirements,
+	ensurePythonEnv,
+	hasEscapingWorkspaceMember,
+	hasStaticDependencies,
+	pythonToolEnv,
+} from "./python-env.js";
 import { runTool } from "./run-tool.js";
 import { makeOrigin, type Origin } from "./test-fixture.js";
 
@@ -57,6 +73,13 @@ let ctx: CacheContext;
 let cached = false;
 let prNumber = 0;
 let uvVersion = "";
+
+function useLocalIndex(links: string): void {
+	ctx = {
+		...ctx,
+		env: envFor(ctx.layout.root, { UV_NO_INDEX: "1", UV_FIND_LINKS: links }),
+	};
+}
 
 function envFor(
 	root: string,
@@ -200,15 +223,26 @@ const run = (
 		...extra,
 	});
 
-beforeEach(async () => {
-	await setup();
-	const { stdout } = await runTool(realUv, ["--version"], { env: ctx.env });
+let probeHome: string;
+
+beforeAll(async () => {
+	probeHome = await mkdtemp(join(tmpdir(), "pyenv-probe-"));
+	const env = { HOME: probeHome, PATH: toolPath, UV_NO_CONFIG: "1" };
+	const { stdout } = await runTool(realUv, ["--version"], { env });
 	uvVersion = stdout.trim().split(/\s+/)[1] ?? "";
-	await runTool(realUv, ["python", "find"], { env: ctx.env }).catch(() => {
+	await runTool(realUv, ["python", "find"], { env }).catch(() => {
 		throw new Error(
 			"python-env tests need a Python interpreter uv can find on PATH; none was found",
 		);
 	});
+});
+
+afterAll(async () => {
+	await rm(probeHome, { recursive: true, force: true });
+});
+
+beforeEach(async () => {
+	await setup();
 });
 
 afterEach(async () => {
@@ -336,6 +370,7 @@ dep = { path = "./dep" }
 			"uv-crash",
 			`if [ "$1" = sync ] && [ -e '${flag}' ]; then
 mkdir -p "$UV_PROJECT_ENVIRONMENT/bin"
+touch "$UV_PROJECT_ENVIRONMENT/bin/python"
 echo partial > "$UV_PROJECT_ENVIRONMENT/partial.txt"
 echo "error: boom" >&2
 exit 1
@@ -421,6 +456,7 @@ case " $* " in
 esac
 done
 mkdir -p "$UV_PROJECT_ENVIRONMENT/bin"
+touch "$UV_PROJECT_ENVIRONMENT/bin/python"
 exit 0
 fi
 exec '${realUv}' "$@"`,
@@ -510,6 +546,7 @@ case " $* " in
 *" --all-extras "*) echo '${CONFLICT_MESSAGE}' >&2; exit 2 ;;
 esac
 mkdir -p "$UV_PROJECT_ENVIRONMENT/bin"
+touch "$UV_PROJECT_ENVIRONMENT/bin/python"
 exit 0
 fi
 exec '${realUv}' "$@"`,
@@ -526,6 +563,7 @@ exec '${realUv}' "$@"`,
 			pyroot: null,
 			reason: "no-python-manifests",
 			hit: false,
+			degraded: [],
 		});
 		expect(await exists(ctx.layout.pyEnvsRoot(7))).toBe(false);
 	});
@@ -541,9 +579,8 @@ describe("ensurePythonEnv requirements path", () => {
 	it("installs from a local wheel via --find-links, and a hit reuses the env", async () => {
 		const links = await scratch("wheels");
 		await buildDist("wheel", "tinywheel", links);
-		const sha = await publish({
-			"requirements.txt": `--no-index\n--find-links ${links}\ntinywheel==1.0.0\n`,
-		});
+		useLocalIndex(links);
+		const sha = await publish({ "requirements.txt": "tinywheel==1.0.0\n" });
 		const shim = await countingShim();
 		const first = await run(sha, { uvBin: shim.bin });
 		expect(first).toMatchObject({ status: "ready", pyroot: ".", hit: false });
@@ -600,23 +637,25 @@ describe("ensurePythonEnv requirements path", () => {
 	it("resolves -r includes between staged requirements files", async () => {
 		const links = await scratch("wheels");
 		await buildDist("wheel", "tinywheel", links);
+		useLocalIndex(links);
 		const sha = await publish({
 			"requirements.txt": "-r requirements-dev.txt\n",
-			"requirements-dev.txt": `--no-index\n--find-links ${links}\ntinywheel==1.0.0\n`,
+			"requirements-dev.txt": "tinywheel==1.0.0\n",
 		});
 		const result = await run(sha);
 		expect(result.status).toBe("ready");
 	});
 
 	it("reports a failing install as a skip and leaves no env behind", async () => {
+		ctx = { ...ctx, env: envFor(ctx.layout.root, { UV_NO_INDEX: "1" }) };
 		const sha = await publish({
-			"requirements.txt": "--no-index\nnot-a-real-package-xyz==1.0\n",
+			"requirements.txt": "not-a-real-package-xyz==1.0\n",
 		});
 		const result = await run(sha);
 		expect(result).toMatchObject({
 			status: "skipped",
 			envDir: null,
-			reason: "requirements-install-failed",
+			reason: expect.stringMatching(/^requirements-install-failed/),
 		});
 		const envRoot = ctx.layout.pyEnvsRoot(7);
 		for (const key of await readdir(envRoot).catch(() => [] as string[])) {
@@ -687,13 +726,13 @@ dynamic = ["dependencies"]
 		expect(await run(sha)).toMatchObject({
 			status: "skipped",
 			envDir: null,
-			reason: "compile-failed",
+			reason: expect.stringMatching(/^compile-failed/),
 		});
 	});
 });
 
 describe("pythonToolEnv", () => {
-	it("puts the venv first on PATH and sets VIRTUAL_ENV when an env exists", () => {
+	it("puts the venv last on PATH and sets VIRTUAL_ENV when an env exists", () => {
 		expect(
 			pythonToolEnv(
 				{ HOME: "/h", PATH: "/old" },
@@ -703,7 +742,7 @@ describe("pythonToolEnv", () => {
 		).toEqual({
 			HOME: "/h",
 			VIRTUAL_ENV: "/e/abc",
-			PATH: "/e/abc/bin:/img/bin:/usr/bin",
+			PATH: "/img/bin:/usr/bin:/e/abc/bin",
 		});
 	});
 
@@ -715,5 +754,410 @@ describe("pythonToolEnv", () => {
 				"/img/bin",
 			),
 		).toEqual({ HOME: "/h", PATH: "/img/bin" });
+	});
+});
+
+describe("ensurePythonEnv failure signalling", () => {
+	const lockSha = async () =>
+		publish(await lockProject({ "pyproject.toml": project("app") }));
+
+	const syncShim = (body: string) =>
+		writeShim(
+			"uv-sync-behaviour",
+			`if [ "$1" = sync ]; then\n${body}\nfi\nexec '${realUv}' "$@"`,
+		);
+
+	it("returns uv-not-found when the uv binary does not exist", async () => {
+		const sha = await lockSha();
+		expect(await run(sha, { uvBin: join(home, "missing-uv") })).toMatchObject({
+			status: "skipped",
+			reason: "uv-not-found",
+		});
+	});
+
+	it("returns a git-failed skip instead of throwing when the sha is not in the cache", async () => {
+		await lockSha();
+		const result = await run("0".repeat(40));
+		expect(result).toMatchObject({ status: "skipped", envDir: null });
+		expect(result.reason).toMatch(/^git-failed: /);
+	});
+
+	it("reports a uv killed by a signal as uv-killed", async () => {
+		const sha = await lockSha();
+		const shim = await syncShim("kill -9 $$");
+		expect(await run(sha, { uvBin: shim })).toMatchObject({
+			status: "skipped",
+			reason: "uv-killed",
+		});
+	});
+
+	it("reports a non-executable uv as a uv-failed skip carrying the errno", async () => {
+		const sha = await lockSha();
+		const bin = join(home, "uv-noexec");
+		await writeFile(bin, "#!/bin/sh\n");
+		await chmod(bin, 0o644);
+		const result = await run(sha, { uvBin: bin });
+		expect(result.reason).toMatch(/^uv-failed: .*EACCES/);
+	});
+
+	it("reports the last error: line of stderr, not the first line", async () => {
+		const sha = await lockSha();
+		const shim = await syncShim(
+			'echo "warning: noise" >&2; echo "error: the real problem" >&2; echo "note: hint" >&2; exit 2',
+		);
+		expect((await run(sha, { uvBin: shim })).reason).toBe(
+			"uv-sync-failed: error: the real problem",
+		);
+	});
+
+	it("falls back to the error message when stderr is empty", async () => {
+		const sha = await lockSha();
+		const shim = await syncShim("exit 4");
+		const result = await run(sha, { uvBin: shim });
+		expect(result.reason).toMatch(/^uv-sync-failed: .*exit 4/);
+	});
+
+	it("does not mark an env ready until bin/python exists", async () => {
+		const sha = await lockSha();
+		const shim = await syncShim(
+			'mkdir -p "$UV_PROJECT_ENVIRONMENT/bin"; exit 0',
+		);
+		const result = await run(sha, { uvBin: shim });
+		expect(result).toMatchObject({
+			status: "skipped",
+			reason: "env-incomplete",
+		});
+		const envRoot = ctx.layout.pyEnvsRoot(7);
+		for (const key of await readdir(envRoot)) {
+			expect(await exists(join(envRoot, key, ".ready"))).toBe(false);
+		}
+	});
+
+	it("records degraded packages and a dropped --all-extras, and a hit returns them again", async () => {
+		const files = await lockProject({ "pyproject.toml": project("app") });
+		const sha = await publish(files);
+		const template = join(home, "degraded-message.txt");
+		await writeFile(template, `${NO_WHEEL_MESSAGE("p1")}\n`);
+		const shim = await syncShim(`case " $* " in
+*" --no-install-package p1 "*) ;;
+*) cat '${template}' >&2; exit 2 ;;
+esac
+mkdir -p "$UV_PROJECT_ENVIRONMENT/bin"
+touch "$UV_PROJECT_ENVIRONMENT/bin/python"
+exit 0`);
+		const first = await run(sha, { uvBin: shim });
+		expect(first).toMatchObject({
+			status: "ready",
+			hit: false,
+			degraded: ["no-install-package:p1"],
+		});
+		const second = await run(sha, { uvBin: shim, runId: "run2" });
+		expect(second).toMatchObject({
+			hit: true,
+			degraded: ["no-install-package:p1"],
+		});
+
+		const extras = await syncShim(`case " $* " in
+*" --all-extras "*) echo '${CONFLICT_MESSAGE}' >&2; exit 2 ;;
+esac
+mkdir -p "$UV_PROJECT_ENVIRONMENT/bin"
+touch "$UV_PROJECT_ENVIRONMENT/bin/python"
+exit 0`);
+		const other = await publish({ "uv.lock": `${files["uv.lock"]}# other\n` });
+		const dropped = await run(other, { uvBin: extras, runId: "run3" });
+		expect(dropped.degraded).toEqual(["all-extras-dropped"]);
+	});
+
+	it("rejects pyroots with control characters as unsupported-path and builds roots with glob characters", async () => {
+		const sub = await lockProject({ "pyproject.toml": project("sub") });
+		const bad = await publish({
+			"new\nline/uv.lock": sub["uv.lock"] as string,
+		});
+		expect(await run(bad)).toMatchObject({
+			status: "skipped",
+			reason: "unsupported-path",
+		});
+		for (const [i, dir] of ["pk[1]", "a*b", "sp ace"].entries()) {
+			const sha = await publish({
+				[`${dir}/pyproject.toml`]: sub["pyproject.toml"] as string,
+				[`${dir}/uv.lock`]: sub["uv.lock"] as string,
+				[`${dir}/.python-version`]: "3\n",
+			});
+			const result = await run(sha, {
+				runId: `glob${i}`,
+				changedPaths: [`${dir}/x.py`, `${dir}/y.py`, `${dir}/z.py`],
+			});
+			expect(result).toMatchObject({ status: "ready", pyroot: dir });
+		}
+	});
+
+	it("never selects a symlinked uv.lock or requirements.txt", async () => {
+		await symlink("real.lock", join(origin.dir, "uv.lock"));
+		await symlink("real.txt", join(origin.dir, "requirements.txt"));
+		const sha = await publish({ "real.lock": "x", "real.txt": "x" });
+		expect(await run(sha)).toMatchObject({
+			status: "skipped",
+			reason: "no-python-manifests",
+		});
+	});
+
+	it("does not let a sentinel token or git config count reach the uv child", async () => {
+		const envLog = join(home, "uv-env.log");
+		const shim = await writeShim(
+			"uv-env-dump",
+			`if [ "$1" = sync ]; then env > '${envLog}'; fi\nexec '${realUv}' "$@"`,
+		);
+		ctx = {
+			...ctx,
+			env: envFor(ctx.layout.root, {
+				GH_TOKEN: "sentinel-token",
+				GIT_CONFIG_COUNT: "1",
+				GIT_CONFIG_KEY_0: "core.sentinel",
+				GIT_CONFIG_VALUE_0: "x",
+				GIT_ASKPASS: "/bin/echo",
+			}),
+		};
+		const sha = await lockSha();
+		const result = await run(sha, { uvBin: shim });
+		const lines = (await readFile(envLog, "utf8")).split("\n");
+		expect(lines).not.toContainEqual(expect.stringMatching(/^GH_TOKEN=/));
+		expect(lines).not.toContainEqual(
+			expect.stringMatching(/^GIT_CONFIG_COUNT=/),
+		);
+		expect(lines).not.toContainEqual(expect.stringMatching(/^GIT_ASKPASS=/));
+		expect(lines).not.toContainEqual(
+			expect.stringMatching(/^GIT_CONFIG_KEY_0=/),
+		);
+		expect(lines).toContain(`UV_PROJECT_ENVIRONMENT=${result.envDir}`);
+		expect(lines).toContain(
+			`UV_CACHE_DIR=${join(ctx.layout.root, "uv-cache")}`,
+		);
+		expect(lines).toContain("UV_NO_CONFIG=1");
+		expect(lines).toContain("UV_PYTHON_DOWNLOADS=never");
+		expect(lines).toContain("UV_NO_PROGRESS=1");
+	});
+
+	it("skips a uv workspace whose members escape the project", async () => {
+		const sha = await publish({
+			"pyproject.toml": `${project("root")}
+[tool.uv.workspace]
+members = ["pkgs/*", "../outside"]
+`,
+			"uv.lock": "version = 1\n",
+		});
+		expect(await run(sha)).toMatchObject({
+			status: "skipped",
+			reason: "unsupported-workspace-member",
+		});
+	});
+});
+
+describe("ensurePythonEnv envkey inputs", () => {
+	const versionShim = (version: string) =>
+		writeShim(
+			`uv-v${version}`,
+			`if [ "$1" = --version ]; then echo "uv ${version}"; exit 0; fi\nexec '${realUv}' "$@"`,
+		);
+
+	it("changes with the pyroot, the uv version, the platform and pyproject.toml bytes, but not with the date for uv or requirements", async () => {
+		const sub = await lockProject({ "pyproject.toml": project("sub") });
+		const pair = (dir: string, extra = "") => ({
+			[`${dir}/pyproject.toml`]: `${sub["pyproject.toml"]}${extra}`,
+			[`${dir}/uv.lock`]: sub["uv.lock"] as string,
+		});
+		const shaA = await publish(pair("a"));
+		const a = await run(shaA, { changedPaths: ["a/x.py"] });
+		const shaB = await publish({
+			...pair("b"),
+			"a/uv.lock": "version = 1\n",
+		});
+		const b = await run(shaB, { changedPaths: ["b/x.py"], runId: "run2" });
+		expect(b.envDir).not.toBe(a.envDir);
+
+		const pyprojectChanged = await publish(pair("a", "# edited\n"));
+		const c = await run(pyprojectChanged, {
+			changedPaths: ["a/x.py", "a/y.py"],
+			runId: "run3",
+		});
+		expect(c.envDir).not.toBe(a.envDir);
+
+		const v1 = await run(shaA, {
+			uvBin: await versionShim("9.9.1"),
+			runId: "run4",
+			changedPaths: ["a/x.py"],
+		});
+		const v2 = await run(shaA, {
+			uvBin: await versionShim("9.9.2"),
+			runId: "run5",
+			changedPaths: ["a/x.py"],
+		});
+		expect(v1.envDir).not.toBeNull();
+		expect(v1.envDir).not.toBe(v2.envDir);
+
+		const original = Object.getOwnPropertyDescriptor(process, "platform");
+		Object.defineProperty(process, "platform", { value: "plan9" });
+		try {
+			const other = await run(shaA, {
+				runId: "run6",
+				changedPaths: ["a/x.py"],
+			});
+			expect(other.envDir).not.toBe(a.envDir);
+		} finally {
+			if (original) Object.defineProperty(process, "platform", original);
+		}
+
+		const day1 = await run(shaA, {
+			now: () => new Date("2026-01-01T00:00:00Z"),
+			runId: "run7",
+			changedPaths: ["a/x.py"],
+		});
+		const day2 = await run(shaA, {
+			now: () => new Date("2027-01-01T00:00:00Z"),
+			runId: "run8",
+			changedPaths: ["a/x.py"],
+		});
+		expect(day1.envDir).toBe(a.envDir);
+		expect(day2.envDir).toBe(a.envDir);
+	});
+});
+
+describe("classifyRequirements", () => {
+	const one = (text: string, others: Record<string, string> = {}) =>
+		classifyRequirements(
+			new Map([["requirements.txt", text], ...Object.entries(others)]),
+		);
+
+	it.each([
+		["tinywheel==1.0.0\n", null],
+		["# comment\ntinywheel==1.0.0  # trailing\n", null],
+		["tinywheel @ https://example.invalid/t.whl\n", null],
+		[
+			"--index-url https://example.invalid/simple\n",
+			"requirements-index-option",
+		],
+		["-i https://example.invalid/simple\n", "requirements-index-option"],
+		["-ihttps://example.invalid/simple\n", "requirements-index-option"],
+		[
+			"--extra-index-url=https://example.invalid/\n",
+			"requirements-index-option",
+		],
+		["--find-links /tmp/x\n", "requirements-index-option"],
+		["-f /tmp/x\n", "requirements-index-option"],
+		["--no-index\n", "requirements-index-option"],
+		["-e .\n", "editable-or-local-path-requirement"],
+		["--editable ./pkg\n", "editable-or-local-path-requirement"],
+		["./pkg\n", "editable-or-local-path-requirement"],
+		["/abs/pkg\n", "editable-or-local-path-requirement"],
+		["pkg @ file:///x/pkg\n", "editable-or-local-path-requirement"],
+		["git+https://example.invalid/r.git#egg=pkg\n", "requirements-vcs-or-path"],
+		["pkg @ git+https://example.invalid/r.git\n", "requirements-vcs-or-path"],
+		["pkg @ hg+https://example.invalid/r\n", "requirements-vcs-or-path"],
+		["pkg @ svn+https://example.invalid/r\n", "requirements-vcs-or-path"],
+		["pkg @ bzr+https://example.invalid/r\n", "requirements-vcs-or-path"],
+		["pkg @ /abs/path/pkg\n", "requirements-vcs-or-path"],
+		["pkg @ ../rel/pkg\n", "requirements-vcs-or-path"],
+		["-r missing.txt\n", "requirements-include-missing"],
+		["-rmissing.txt\n", "requirements-include-missing"],
+		["--requirement=missing.txt\n", "requirements-include-missing"],
+		["-c ../constraints.txt\n", "requirements-include-missing"],
+	])("classifies %j as %s", (text, expected) => {
+		expect(one(text)).toBe(expected);
+	});
+
+	it("accepts includes of other staged files in the glued and spaced forms", () => {
+		const others = { "requirements-dev.txt": "x==1\n" };
+		expect(one("-r requirements-dev.txt\n", others)).toBeNull();
+		expect(one("-rrequirements-dev.txt\n", others)).toBeNull();
+		expect(one("--requirement=requirements-dev.txt\n", others)).toBeNull();
+	});
+});
+
+describe("hasStaticDependencies", () => {
+	it.each([
+		["[project]\nname='a'\ndependencies = ['x']\n", true],
+		["[project]\nname='a'\ndependencies = []\n", true],
+		["[project]\nname='a'\ndynamic = ['dependencies']\n", false],
+		['[project]\nname=\'a\'\ndynamic = ["version", "dependencies"]\n', false],
+		[
+			"[project]\nname='a'\ndynamic = ['version']\ndependencies = ['x']\n",
+			true,
+		],
+		[
+			"[project]\nname='a'\n[project.optional-dependencies]\ndependencies = ['x']\n",
+			false,
+		],
+		["[tool.x]\ndependencies = ['x']\n", false],
+		["[build-system]\nrequires = []\n", false],
+		["", false],
+	])("%j -> %s", (text, expected) => {
+		expect(hasStaticDependencies(text)).toBe(expected);
+	});
+});
+
+describe("hasEscapingWorkspaceMember", () => {
+	it.each([
+		['[tool.uv.workspace]\nmembers = ["pkgs/*"]\n', false],
+		['[tool.uv.workspace]\nmembers = ["..", "a"]\n', true],
+		['[tool.uv.workspace]\nmembers = ["a", "/abs"]\n', true],
+		["[tool.uv.workspace]\nmembers = ['../x']\n", true],
+		['[tool.uv.workspace]\nexclude = ["../x"]\nmembers = ["a"]\n', false],
+		['[tool.other]\nmembers = ["../x"]\n', false],
+		['[tool.uv.workspace]\n[tool.other]\nmembers = ["../x"]\n', false],
+		["[project]\nname = 'a'\n", false],
+	])("%j -> %s", (text, expected) => {
+		expect(hasEscapingWorkspaceMember(text)).toBe(expected);
+	});
+});
+
+describe("pythonToolEnv shadowing", () => {
+	it("a git script in the env's bin cannot shadow the image git", async () => {
+		const envDir = await scratch("tool-env");
+		await mkdir(join(envDir, "bin"), { recursive: true });
+		await writeFile(join(envDir, "bin", "git"), "#!/bin/sh\necho shadowed\n");
+		await chmod(join(envDir, "bin", "git"), 0o755);
+		const env = pythonToolEnv({ HOME: home }, envDir, toolPath);
+		const { stdout } = await runTool("/bin/sh", ["-c", "command -v git"], {
+			env,
+		});
+		expect(stdout.trim().startsWith(envDir)).toBe(false);
+		expect(env.VIRTUAL_ENV).toBe(envDir);
+	});
+});
+
+describe("ensurePythonEnv requirements classification in builds", () => {
+	it("skips a requirements file naming an index option, a vcs url or a path reference", async () => {
+		for (const [i, [text, reason]] of [
+			["--no-index\ntinywheel\n", "requirements-index-option"],
+			[
+				"tinywheel @ git+https://example.invalid/r.git\n",
+				"requirements-vcs-or-path",
+			],
+			["tinywheel @ /abs/tinywheel\n", "requirements-vcs-or-path"],
+		].entries()) {
+			const sha = await publish({ "requirements.txt": text as string });
+			expect(await run(sha, { runId: `run${i}` })).toMatchObject({
+				status: "skipped",
+				reason,
+			});
+		}
+	});
+
+	it("passes --no-sources to uv pip compile", async () => {
+		const links = await scratch("wheels");
+		await buildDist("wheel", "tinywheel", links);
+		useLocalIndex(links);
+		const sha = await publish({
+			"pyproject.toml": `[project]
+name = "app"
+version = "0.1.0"
+requires-python = ">=3.9"
+dependencies = ["tinywheel==1.0.0"]
+`,
+		});
+		const shim = await countingShim();
+		expect((await run(sha, { uvBin: shim.bin })).status).toBe("ready");
+		expect(await shim.calls()).toContain(
+			"pip compile --no-build --no-sources pyproject.toml -o requirements.txt",
+		);
 	});
 });

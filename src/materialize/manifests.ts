@@ -3,6 +3,8 @@ import { assertSha, type CacheContext } from "./cache.js";
 import { runGit } from "./git.js";
 
 const IGNORED_SEGMENTS = new Set(["node_modules", "vendor", "third_party"]);
+const SYMLINK_MODE = "120000";
+const GITLINK_MODE = "160000";
 const MAX_NODE_ROOTS = 4;
 const REQUIREMENTS_RE = /^requirements(?:-[^/]+)?\.txt$/;
 
@@ -21,27 +23,43 @@ export interface NodeRoot {
 }
 
 /**
- * Lists every file path in the tree at `sha` from the object store, skipping
- * any path with a `node_modules`, `vendor` or `third_party` segment.
+ * Lists every regular file path in the tree at `sha` from the object store,
+ * skipping symlinks, gitlinks and any path with a `node_modules`, `vendor` or
+ * `third_party` segment. It takes no cache lock: `ls-tree` reads only tree
+ * objects, which a blobless cache always holds, so it never triggers a
+ * promisor fetch that could race a writer.
  */
 export async function listTree(
 	ctx: CacheContext,
 	sha: string,
 ): Promise<string[]> {
 	assertSha("sha", sha);
-	const { stdout } = await runGit(["ls-tree", "-r", "-z", "--name-only", sha], {
+	const { stdout } = await runGit(["ls-tree", "-r", "-z", sha], {
 		gitDir: ctx.layout.cacheDir(ctx.repoId),
 		env: ctx.env,
 	});
-	return stdout
-		.toString("utf8")
-		.split("\0")
-		.filter(
-			(p) => p !== "" && !p.split("/").some((s) => IGNORED_SEGMENTS.has(s)),
-		);
+	const paths: string[] = [];
+	for (const entry of stdout.toString("utf8").split("\0")) {
+		const tab = entry.indexOf("\t");
+		if (tab === -1) continue;
+		const mode = entry.slice(0, entry.indexOf(" "));
+		const path = entry.slice(tab + 1);
+		if (mode === SYMLINK_MODE || mode === GITLINK_MODE) continue;
+		if (path.split("/").some((s) => IGNORED_SEGMENTS.has(s))) continue;
+		paths.push(path);
+	}
+	return paths;
 }
 
 const dirOf = (path: string) => posix.dirname(path);
+
+/** True when `path` contains a control character (below U+0020). */
+export function hasControlCharacter(path: string): boolean {
+	for (const ch of path) {
+		if ((ch.codePointAt(0) ?? 0) < 0x20) return true;
+	}
+	return false;
+}
 const depth = (dir: string) => (dir === "." ? 0 : dir.split("/").length);
 
 function changedUnder(dir: string, changed: string[]): number {
@@ -72,9 +90,10 @@ export function selectPython(
 ): PythonSelection | null {
 	const lockDirs = tree
 		.filter((p) => posix.basename(p) === "uv.lock")
-		.map(dirOf);
-	if (lockDirs.length > 0) {
-		const pyroot = lockDirs.sort(byChangedThenShallow(changed))[0] as string;
+		.map(dirOf)
+		.filter((dir) => !hasControlCharacter(dir));
+	const [pyroot] = lockDirs.sort(byChangedThenShallow(changed));
+	if (pyroot !== undefined) {
 		return {
 			format: "uv",
 			pyroot,
@@ -91,13 +110,13 @@ export function selectPython(
 	return null;
 }
 
-const LOCKFILES: Record<string, NodeRoot["kind"] | "bun"> = {
-	"pnpm-lock.yaml": "pnpm",
-	"package-lock.json": "npm",
-	"yarn.lock": "yarn1",
-	"bun.lock": "bun",
-	"bun.lockb": "bun",
-};
+const LOCKFILES = new Map<string, NodeRoot["kind"] | "bun">([
+	["pnpm-lock.yaml", "pnpm"],
+	["package-lock.json", "npm"],
+	["yarn.lock", "yarn1"],
+	["bun.lock", "bun"],
+	["bun.lockb", "bun"],
+]);
 const KIND_RANK = ["pnpm", "npm", "yarn1", "bun"] as const;
 
 const inDir = (dir: string, p: string) => (dir === "." ? p : `${dir}/${p}`);
@@ -116,7 +135,7 @@ export async function selectNodeRoots(
 ): Promise<NodeRoot[]> {
 	const kindsByDir = new Map<string, Set<string>>();
 	for (const path of tree) {
-		const kind = LOCKFILES[posix.basename(path)];
+		const kind = LOCKFILES.get(posix.basename(path));
 		if (kind === undefined) continue;
 		const dir = dirOf(path);
 		kindsByDir.set(dir, (kindsByDir.get(dir) ?? new Set()).add(kind));
@@ -137,10 +156,9 @@ export async function selectNodeRoots(
 	for (const dir of dirs
 		.filter((d) => !nested(d))
 		.sort(byChangedThenShallow(changed))) {
-		const kinds = kindsByDir.get(dir) as Set<string>;
-		const kind = KIND_RANK.find((k) =>
-			kinds.has(k),
-		) as (typeof KIND_RANK)[number];
+		const kinds = kindsByDir.get(dir);
+		const kind = KIND_RANK.find((k) => kinds?.has(k));
+		if (kind === undefined) continue;
 		if (kind === "bun") {
 			roots.push({ dir, kind: "npm", skipped: "bun" });
 		} else if (kind === "yarn1" && (await hasFile(inDir(dir, ".yarnrc.yml")))) {

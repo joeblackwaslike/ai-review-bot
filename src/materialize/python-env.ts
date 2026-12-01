@@ -1,17 +1,46 @@
 import { createHash } from "node:crypto";
-import { mkdir, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { join, posix } from "node:path";
 import { assertSha, type CacheContext } from "./cache.js";
-import { runGit } from "./git.js";
-import { withLock } from "./lock.js";
-import { listTree, type PythonSelection, selectPython } from "./manifests.js";
+import { GitError, runGit } from "./git.js";
+import { isErrno, LockTimeoutError, withLock } from "./lock.js";
+import {
+	hasControlCharacter,
+	listTree,
+	type PythonSelection,
+	selectPython,
+} from "./manifests.js";
 import { runTool, ToolError } from "./run-tool.js";
 
 const MAX_SKIPPED_PACKAGES = 5;
 const MISSING_WHEEL_RE =
 	/Distribution `([^`=\s]+)==[^`]*`[^\n]*(?:no binary distribution|no wheels?|doesn't have a source distribution or wheel)/;
 const CONFLICT_RE = /incompatible with the declared conflicts/;
-const INCLUDE_RE = /^(?:-r|--requirement|-c|--constraint)(?:\s+|=)(\S+)/;
+const INCLUDE_RE =
+	/^(?:(?:-r|-c)\s*|(?:--requirement|--constraint)(?:\s+|=))(\S+)/;
+const INDEX_OPTION_RE =
+	/^(?:--(?:index-url|extra-index-url|find-links|no-index)\b|-[if])/;
+const ENV_LOCK_TIMEOUT_MS = 90 * 60 * 1000;
+const VCS_RE = /(?:^|[\s@])(?:git|hg|svn|bzr)\+/;
+const DIRECT_REFERENCE_RE = /^\S+\s*@\s*(\S+)/;
+const WORKSPACE_HEADER_RE = /^\s*\[tool\.uv\.workspace\]/m;
+const NEXT_TABLE_RE = /^\s*\[[A-Za-z"']/m;
+const MEMBERS_RE = /^\s*members\s*=\s*\[([^\]]*)\]/m;
+const PASSTHROUGH_ENV = new Set([
+	"PATH",
+	"HOME",
+	"XDG_CACHE_HOME",
+	"XDG_CONFIG_HOME",
+	"XDG_DATA_HOME",
+	"XDG_STATE_HOME",
+	"LC_ALL",
+	"LANG",
+	"SSL_CERT_FILE",
+	"SSL_CERT_DIR",
+	"GIT_CONFIG_GLOBAL",
+	"GIT_CONFIG_NOSYSTEM",
+	"GIT_TERMINAL_PROMPT",
+]);
 const LOCAL_REQUIREMENT_RE =
 	/^(?:-e\b|--editable\b|\.{1,2}(?:\/|$)|\/|file:)|@\s*file:/;
 const UV_FLAGS = "frozen,no-install-local,no-build,all-groups,all-extras";
@@ -25,9 +54,10 @@ export interface PythonEnvResult {
 	pyroot: string | null;
 	reason?: string;
 	hit: boolean;
+	degraded: string[];
 }
 
-type Built = { ok: true } | { ok: false; reason: string };
+type Built = { ok: true; degraded: string[] } | { ok: false; reason: string };
 
 const skipped = (pyroot: string | null, reason: string): PythonEnvResult => ({
 	status: "skipped",
@@ -35,6 +65,7 @@ const skipped = (pyroot: string | null, reason: string): PythonEnvResult => ({
 	pyroot,
 	reason,
 	hit: false,
+	degraded: [],
 });
 
 async function exists(path: string): Promise<boolean> {
@@ -42,9 +73,7 @@ async function exists(path: string): Promise<boolean> {
 		await stat(path);
 		return true;
 	} catch (err) {
-		if (err instanceof Error && "code" in err && err.code === "ENOENT") {
-			return false;
-		}
+		if (isErrno(err, "ENOENT")) return false;
 		throw err;
 	}
 }
@@ -54,9 +83,7 @@ async function touch(path: string): Promise<void> {
 	try {
 		await utimes(path, now, now);
 	} catch (err) {
-		if (!(err instanceof Error && "code" in err && err.code === "ENOENT")) {
-			throw err;
-		}
+		if (!isErrno(err, "ENOENT")) throw err;
 		await writeFile(path, "");
 	}
 }
@@ -78,7 +105,11 @@ async function gitShow(
 const withCacheLock = <T>(ctx: CacheContext, fn: () => Promise<T>) =>
 	withLock(ctx.layout.lockDir, `${ctx.repoId}.git`, fn);
 
-function hasStaticDependencies(pyproject: string): boolean {
+/**
+ * True when the `[project]` table declares `dependencies` statically, that is
+ * the key exists and `dynamic` does not list it.
+ */
+export function hasStaticDependencies(pyproject: string): boolean {
 	const lines = pyproject.split("\n");
 	const start = lines.findIndex((l) => /^\s*\[project\]\s*(?:#.*)?$/.test(l));
 	if (start === -1) return false;
@@ -96,7 +127,7 @@ function hasStaticDependencies(pyproject: string): boolean {
 }
 
 function escapeSparse(path: string): string {
-	return path.replace(/[\\*?[\]]/g, "\\$&").replace(/^([#!])/, "\\$1");
+	return path.replace(/[\\*?[\]]/g, "\\$&");
 }
 
 function envkeyOf(parts: (string | Buffer)[]): string {
@@ -109,16 +140,55 @@ function envkeyOf(parts: (string | Buffer)[]): string {
 	return hash.digest("hex").slice(0, 16);
 }
 
-function classifyRequirements(files: Map<string, string>): string | null {
+/**
+ * True when a `[tool.uv.workspace]` members glob in `pyproject` starts with
+ * `..` or `/`, so the workspace would reach outside the checked-out project.
+ */
+export function hasEscapingWorkspaceMember(pyproject: string): boolean {
+	const header = WORKSPACE_HEADER_RE.exec(pyproject);
+	if (header === null) return false;
+	const afterHeader = pyproject.slice(header.index + header[0].length);
+	const next = NEXT_TABLE_RE.exec(afterHeader);
+	const table = next === null ? afterHeader : afterHeader.slice(0, next.index);
+	const members = MEMBERS_RE.exec(table)?.[1];
+	if (members === undefined) return false;
+	return [...members.matchAll(/["']([^"']*)["']/g)].some(([, glob]) =>
+		/^(?:\.\.|\/)/.test(glob as string),
+	);
+}
+
+function allowlistedEnv(env: Record<string, string>): Record<string, string> {
+	return Object.fromEntries(
+		Object.entries(env).filter(
+			([key]) => PASSTHROUGH_ENV.has(key) || key.startsWith("UV_"),
+		),
+	);
+}
+
+/**
+ * Returns the skip reason for staged requirements files, or null when they can
+ * be installed: index options, editable or local-path entries, and `-r`/`-c`
+ * includes outside the staged set are rejected.
+ */
+export function classifyRequirements(
+	files: Map<string, string>,
+): string | null {
 	for (const text of files.values()) {
 		for (const raw of text.split("\n")) {
 			const line = raw.replace(/(^|\s)#.*$/, "").trim();
+			if (INDEX_OPTION_RE.test(line)) return "requirements-index-option";
+			if (VCS_RE.test(line)) return "requirements-vcs-or-path";
 			const include = INCLUDE_RE.exec(line);
 			if (include) {
 				const target = posix.normalize(include[1] as string);
 				if (!files.has(target)) return "requirements-include-missing";
 			} else if (LOCAL_REQUIREMENT_RE.test(line)) {
 				return "editable-or-local-path-requirement";
+			} else {
+				const target = DIRECT_REFERENCE_RE.exec(line)?.[1];
+				if (target !== undefined && !/^https?:\/\//i.test(target)) {
+					return "requirements-vcs-or-path";
+				}
 			}
 		}
 	}
@@ -129,8 +199,10 @@ function classifyRequirements(files: Map<string, string>): string | null {
  * Builds or reuses the hash-keyed uv Python env for `trustedSha` (spec
  * section 10a): the uv path for a `uv.lock`, else the requirements path, else
  * the compile path for a static `pyproject.toml`. Concurrent calls for one
- * envkey build once. Never throws for a failed build or an unsupported repo
- * shape; it returns `status: "skipped"` with a `reason` instead.
+ * envkey build once. Failed builds, unsupported repo shapes, git failures, lock
+ * timeouts and a missing uv return `status: "skipped"` with a `reason`; only
+ * invalid arguments throw. `degraded` lists what a ready env is missing
+ * (skipped no-wheel packages, a dropped `--all-extras`).
  */
 export async function ensurePythonEnv(
 	ctx: CacheContext,
@@ -143,7 +215,63 @@ export async function ensurePythonEnv(
 	},
 ): Promise<PythonEnvResult> {
 	assertSha("trustedSha", a.trustedSha);
-	ctx.layout.jobDir(a.runId);
+	assertRunId(ctx, a.runId);
+	try {
+		return await ensureUnguarded(ctx, a);
+	} catch (err) {
+		if (err instanceof GitError) {
+			return skipped(null, `git-failed: ${lastErrorLine(err.stderr, err)}`);
+		}
+		if (err instanceof LockTimeoutError) {
+			return skipped(null, `lock-timeout: ${err.message}`);
+		}
+		if (err instanceof ToolError) {
+			return skipped(null, toolFailureReason(err, "uv-failed"));
+		}
+		throw err;
+	}
+}
+
+function assertRunId(ctx: CacheContext, runId: string): void {
+	ctx.layout.jobDir(runId);
+}
+
+function lastErrorLine(stderr: string, err: Error): string {
+	const lines = stderr
+		.split("\n")
+		.map((l) => l.trim())
+		.filter((l) => l !== "");
+	const line =
+		[...lines].reverse().find((l) => l.startsWith("error:")) ??
+		lines.at(-1) ??
+		err.message;
+	return line.slice(0, 200);
+}
+
+function toolFailureReason(err: ToolError, stage: string): string {
+	if (err.code === "ENOENT") return "uv-not-found";
+	if (err.details.timedOutMs !== undefined) return "uv-timeout";
+	if (err.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
+		return "uv-output-overflow";
+	}
+	if (err.signal !== null) return "uv-killed";
+	const detail =
+		err.stderr.trim() === ""
+			? `exit ${err.exitCode}`
+			: lastErrorLine(err.stderr, err);
+	return `${stage}: ${detail}`;
+}
+
+async function ensureUnguarded(
+	ctx: CacheContext,
+	a: {
+		trustedSha: string;
+		changedPaths: string[];
+		runId: string;
+		uvBin?: string;
+		now?: () => Date;
+	},
+): Promise<PythonEnvResult> {
 	const uvBin = a.uvBin ?? "uv";
 	const { layout, repoId } = ctx;
 
@@ -160,30 +288,46 @@ export async function ensurePythonEnv(
 			reasonIfNone = "pyproject-dependencies-not-static";
 		}
 	}
-	if (selection === null) return skipped(null, reasonIfNone);
+	if (selection === null) {
+		const unsupported = tree.some(
+			(p) =>
+				posix.basename(p) === "uv.lock" &&
+				hasControlCharacter(posix.dirname(p)),
+		);
+		return skipped(null, unsupported ? "unsupported-path" : reasonIfNone);
+	}
 
 	const uvEnvBase = {
-		...ctx.env,
+		...allowlistedEnv(ctx.env),
 		UV_CACHE_DIR: join(layout.root, "uv-cache"),
 		UV_NO_CONFIG: "1",
 		UV_PYTHON_DOWNLOADS: "never",
 		UV_NO_PROGRESS: "1",
+		NO_COLOR: "1",
 	};
 	const version = (
 		await runTool(uvBin, ["--version"], { env: uvEnvBase })
 	).stdout.trim();
 
+	const inRoot = (name: string) =>
+		selection.pyroot === "." ? name : `${selection.pyroot}/${name}`;
+	const manifestFiles =
+		selection.format === "uv" && tree.includes(inRoot("pyproject.toml"))
+			? [...selection.files, inRoot("pyproject.toml")]
+			: selection.files;
 	const manifests: (string | Buffer)[] = [];
-	for (const file of selection.files) {
-		manifests.push(file, await gitShow(ctx, a.trustedSha, file));
+	let pyproject = "";
+	for (const file of manifestFiles) {
+		const bytes = await gitShow(ctx, a.trustedSha, file);
+		manifests.push(file, bytes);
+		if (file === inRoot("pyproject.toml")) pyproject = bytes.toString("utf8");
 	}
-	const pythonVersionPath =
-		selection.pyroot === "."
-			? ".python-version"
-			: `${selection.pyroot}/.python-version`;
+	if (selection.format === "uv" && hasEscapingWorkspaceMember(pyproject)) {
+		return skipped(selection.pyroot, "unsupported-workspace-member");
+	}
 	const pythonVersion =
-		selection.format === "uv" && tree.includes(pythonVersionPath)
-			? await gitShow(ctx, a.trustedSha, pythonVersionPath)
+		selection.format === "uv" && tree.includes(inRoot(".python-version"))
+			? await gitShow(ctx, a.trustedSha, inRoot(".python-version"))
 			: Buffer.alloc(0);
 	const flags = {
 		uv: UV_FLAGS,
@@ -211,14 +355,18 @@ export async function ensurePythonEnv(
 	const outcome = await withLock(
 		layout.lockDir,
 		`pyenv-${repoId}-${envkey}`,
-		async (): Promise<{ hit: boolean; built: Built }> => {
+		async (): Promise<
+			{ hit: boolean; degraded: string[] } | { reason: string }
+		> => {
 			if (await exists(join(envDir, ".ready"))) {
-				return { hit: true, built: { ok: true } };
+				await touch(join(envDir, ".last-used"));
+				return { hit: true, degraded: await readDegraded(envDir) };
 			}
 			await rm(envDir, { recursive: true, force: true });
 			await mkdir(layout.pyEnvsRoot(repoId), { recursive: true });
 			await mkdir(layout.tmpDir, { recursive: true });
 			let built: Built;
+			let cleanup: string | null;
 			try {
 				built = await buildPythonEnv(ctx, selection, {
 					trustedSha: a.trustedSha,
@@ -228,34 +376,83 @@ export async function ensurePythonEnv(
 					stage,
 				});
 			} finally {
-				await removeStage(ctx, stage);
+				cleanup = await removeStage(ctx, stage, selection.format === "uv");
 			}
-			if (built.ok) {
-				await touch(join(envDir, ".ready"));
-			} else {
+			if (built.ok && !(await exists(join(envDir, "bin", "python")))) {
+				built = { ok: false, reason: "env-incomplete" };
+			}
+			if (!built.ok) {
 				await rm(envDir, { recursive: true, force: true });
+				return { reason: built.reason };
 			}
-			return { hit: false, built };
+			const degraded =
+				cleanup === null
+					? built.degraded
+					: [...built.degraded, `stage-cleanup-failed: ${cleanup}`];
+			if (degraded.length > 0) {
+				await writeFile(join(envDir, ".degraded"), JSON.stringify(degraded));
+			}
+			await touch(join(envDir, ".last-used"));
+			await touch(join(envDir, ".ready"));
+			return { hit: false, degraded };
 		},
+		ENV_LOCK_TIMEOUT_MS,
 	);
-	if (!outcome.built.ok) return skipped(selection.pyroot, outcome.built.reason);
-	await touch(join(envDir, ".last-used"));
+	if ("reason" in outcome) return skipped(selection.pyroot, outcome.reason);
 	return {
 		status: "ready",
 		envDir,
 		pyroot: selection.pyroot,
 		hit: outcome.hit,
+		degraded: outcome.degraded,
 	};
 }
 
-async function removeStage(ctx: CacheContext, stage: string): Promise<void> {
+async function readDegraded(envDir: string): Promise<string[]> {
+	try {
+		const parsed: unknown = JSON.parse(
+			await readFile(join(envDir, ".degraded"), "utf8"),
+		);
+		return Array.isArray(parsed)
+			? parsed.filter((v): v is string => typeof v === "string")
+			: [];
+	} catch (err) {
+		if (isErrno(err, "ENOENT")) return [];
+		throw err;
+	}
+}
+
+async function removeStage(
+	ctx: CacheContext,
+	stage: string,
+	isWorktree: boolean,
+): Promise<string | null> {
+	const problems: string[] = [];
+	const attempt = async (fn: () => Promise<unknown>) => {
+		try {
+			await fn();
+		} catch (err) {
+			problems.push(err instanceof Error ? err.message : String(err));
+		}
+	};
 	const gitDir = ctx.layout.cacheDir(ctx.repoId);
-	await runGit(["worktree", "remove", "--force", stage], {
-		gitDir,
-		env: ctx.env,
-	}).catch(() => {});
-	await rm(stage, { recursive: true, force: true });
-	await runGit(["worktree", "prune"], { gitDir, env: ctx.env }).catch(() => {});
+	await attempt(() =>
+		withCacheLock(ctx, async () => {
+			if (isWorktree) {
+				await runGit(["worktree", "remove", "--force", stage], {
+					gitDir,
+					env: ctx.env,
+				});
+			}
+			await rm(stage, { recursive: true, force: true });
+			if (isWorktree) {
+				await runGit(["worktree", "prune"], { gitDir, env: ctx.env });
+			}
+		}),
+	);
+	return problems.length === 0
+		? null
+		: lastErrorLine("", new Error(problems[0]));
 }
 
 interface BuildArgs {
@@ -275,15 +472,12 @@ async function buildPythonEnv(
 		if (selection.format === "uv") return await buildUv(ctx, selection, b);
 		return await buildPip(ctx, selection, b);
 	} catch (err) {
-		if (err instanceof ToolError && err.code !== "ENOENT") {
-			return { ok: false, reason: `uv-failed: ${firstLine(err.stderr)}` };
+		if (err instanceof ToolError) {
+			return { ok: false, reason: toolFailureReason(err, "uv-failed") };
 		}
 		throw err;
 	}
 }
-
-const firstLine = (text: string) =>
-	(text.split("\n").find((l) => l.trim() !== "") ?? "").trim().slice(0, 200);
 
 async function buildUv(
 	ctx: CacheContext,
@@ -333,19 +527,22 @@ async function buildUv(
 		];
 		try {
 			await runTool(b.uvBin, args, { cwd: b.stage, env: b.env });
-			return { ok: true };
+			return {
+				ok: true,
+				degraded: [
+					...skip.map((pkg) => `no-install-package:${pkg}`),
+					...(allExtras ? [] : ["all-extras-dropped"]),
+				],
+			};
 		} catch (err) {
-			if (!(err instanceof ToolError) || err.code === "ENOENT") throw err;
+			if (!(err instanceof ToolError)) throw err;
 			if (allExtras && CONFLICT_RE.test(err.stderr)) {
 				allExtras = false;
 				continue;
 			}
 			const pkg = MISSING_WHEEL_RE.exec(err.stderr)?.[1];
 			if (pkg === undefined) {
-				return {
-					ok: false,
-					reason: `uv-sync-failed: ${firstLine(err.stderr)}`,
-				};
+				return { ok: false, reason: toolFailureReason(err, "uv-sync-failed") };
 			}
 			if (skip.includes(pkg) || skip.length >= MAX_SKIPPED_PACKAGES) {
 				return { ok: false, reason: "no-wheel" };
@@ -377,6 +574,7 @@ async function buildPip(
 					"pip",
 					"compile",
 					"--no-build",
+					"--no-sources",
 					"pyproject.toml",
 					"-o",
 					"requirements.txt",
@@ -384,8 +582,8 @@ async function buildPip(
 				{ cwd: b.stage, env: b.env },
 			);
 		} catch (err) {
-			if (!(err instanceof ToolError) || err.code === "ENOENT") throw err;
-			return { ok: false, reason: "compile-failed" };
+			if (!(err instanceof ToolError)) throw err;
+			return { ok: false, reason: toolFailureReason(err, "compile-failed") };
 		}
 		requirements = ["requirements.txt"];
 	} else {
@@ -407,15 +605,19 @@ async function buildPip(
 			{ cwd: b.stage, env: b.env },
 		);
 	} catch (err) {
-		if (!(err instanceof ToolError) || err.code === "ENOENT") throw err;
-		return { ok: false, reason: "requirements-install-failed" };
+		if (!(err instanceof ToolError)) throw err;
+		return {
+			ok: false,
+			reason: toolFailureReason(err, "requirements-install-failed"),
+		};
 	}
-	return { ok: true };
+	return { ok: true, degraded: [] };
 }
 
 /**
  * Environment for Serena and Pyright: with an env, `VIRTUAL_ENV` plus
- * `PATH="<envDir>/bin:<imagePath>"`; without one, only the image `PATH` and no
+ * `PATH="<imagePath>:<envDir>/bin"` (the env goes last so a wheel script
+ * cannot shadow image tools such as `git`); without one, only the image `PATH` and no
  * `VIRTUAL_ENV`.
  */
 export function pythonToolEnv(
@@ -425,5 +627,5 @@ export function pythonToolEnv(
 ): Record<string, string> {
 	const { VIRTUAL_ENV: _stale, ...rest } = base;
 	if (envDir === null) return { ...rest, PATH: imagePath };
-	return { ...rest, VIRTUAL_ENV: envDir, PATH: `${envDir}/bin:${imagePath}` };
+	return { ...rest, VIRTUAL_ENV: envDir, PATH: `${imagePath}:${envDir}/bin` };
 }
