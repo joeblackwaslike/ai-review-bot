@@ -1,13 +1,14 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { TOOL_VERSIONS } from "../src/materialize/tool-versions.js";
 
 const version = TOOL_VERSIONS.pnpm;
-const cacheDir =
+const cacheDir = resolve(
 	process.env.PNPM_CACHE_DIR ??
-	join(homedir(), ".cache", "ai-review-bot", `pnpm-${version}`);
+		join(homedir(), ".cache", "ai-review-bot", `pnpm-${version}`),
+);
 const bin = join(cacheDir, "node_modules", ".bin", "pnpm");
 
 function installedVersion(): string | null {
