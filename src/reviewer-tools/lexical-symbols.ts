@@ -27,15 +27,26 @@ const EXTENSIONS: Record<string, string> = {
 
 /** The declaration-prefix pattern for a language (ends right before the declared name), or undefined when the table has no entry. */
 export function lexicalDeclarations(lang: string): RegExp | undefined {
-	return TABLE[lang];
+	return Object.hasOwn(TABLE, lang) ? TABLE[lang] : undefined;
+}
+
+/** The table language for one file extension, or undefined when unknown. */
+export function languageOfExtension(ext: string): string | undefined {
+	const key = ext.toLowerCase();
+	return Object.hasOwn(EXTENSIONS, key) ? EXTENSIONS[key] : undefined;
+}
+
+/** The lowercase extensions a path or glob ends in: one, or each member of a trailing `{a,b}` group; empty when it has none. */
+export function extensionsOf(pathOrGlob: string): string[] {
+	const match = /\.(?:([A-Za-z0-9]+)|\{([A-Za-z0-9,]+)\})$/.exec(pathOrGlob);
+	const found = match?.[1] ?? match?.[2];
+	return found === undefined ? [] : found.toLowerCase().split(",");
 }
 
 /** Map a path or glob to a table language key by its trailing extension, or `{a,b}` extension group when every member is the same language; undefined when unknown or mixed. */
 export function languageOf(pathOrGlob: string): string | undefined {
-	const match = /\.(?:([A-Za-z0-9]+)|\{([A-Za-z0-9,]+)\})$/.exec(pathOrGlob);
-	const extensions = (match?.[1] ?? match?.[2] ?? "").split(",");
 	const languages = new Set(
-		extensions.map((ext) => EXTENSIONS[ext.toLowerCase()]),
+		extensionsOf(pathOrGlob).map((ext) => languageOfExtension(ext)),
 	);
 	const [only] = languages;
 	return languages.size === 1 ? only : undefined;
@@ -59,7 +70,9 @@ export function declarationPattern(
 	const prefixes =
 		lang === undefined
 			? [...new Set(Object.values(TABLE))].map((re) => re.source)
-			: [TABLE[lang]?.source].filter((s): s is string => s !== undefined);
+			: [lexicalDeclarations(lang)?.source].filter(
+					(s): s is string => s !== undefined,
+				);
 	if (prefixes.length === 0) return undefined;
 	const tail = name === undefined ? NAME : `${escapeRegex(name)}(?:[^\\w$]|$)`;
 	return `(?:${prefixes.map((p) => `(?:${p})`).join("|")})${tail}`;
@@ -70,7 +83,9 @@ export function declaredName(line: string, lang: string | undefined): string {
 	const sources =
 		lang === undefined
 			? Object.values(TABLE)
-			: [TABLE[lang]].filter((re): re is RegExp => re !== undefined);
+			: [lexicalDeclarations(lang)].filter(
+					(re): re is RegExp => re !== undefined,
+				);
 	for (const prefix of sources) {
 		const found = new RegExp(`${prefix.source}(${NAME})`).exec(line);
 		if (found?.[1] !== undefined) return found[1];

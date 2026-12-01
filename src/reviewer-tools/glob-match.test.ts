@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { compileGlob, globMatches } from "./glob-match.js";
+import { escapeGlobPath } from "./paths.js";
 
 describe("globMatches", () => {
 	it.each([
@@ -52,8 +53,8 @@ describe("globMatches", () => {
 		["a/b/c.ts", "a/**/c.ts", true],
 		["a/c.ts", "a/**/c.ts", true],
 		["a/b/d.ts", "a/**/c.ts", false],
-		["src/a[1].ts", "a[1].ts", true],
-		["src/a1.ts", "a[1].ts", false],
+		["src/a1.ts", "a[1].ts", true],
+		["src/a[1].ts", "a[1].ts", false],
 		["a{b.ts", "a{b.ts", true],
 		["a}b.ts", "a}b.ts", true],
 		["x.a", "x.{a,{b,c}}", true],
@@ -98,5 +99,51 @@ describe("globMatches", () => {
 		if (!("matches" in compiled)) throw new Error("unexpected overflow");
 		expect(compiled.matches("src/a/b.tsx")).toBe(true);
 		expect(compiled.matches("src/a/b.py")).toBe(false);
+	});
+
+	it.each([
+		["a1.ts", "a[12].ts", true],
+		["a3.ts", "a[12].ts", false],
+		["a2.ts", "a[1-3].ts", true],
+		["a5.ts", "a[1-3].ts", false],
+		["a2.ts", "a[!1].ts", true],
+		["a1.ts", "a[!1].ts", false],
+		["a1.ts", "a[^1].ts", false],
+		["a].ts", "a[]x].ts", true],
+		["a-.ts", "a[a\\-].ts", true],
+		["a[.ts", "a[.ts", true],
+		["app/[id]/x.ts", "app/\\[id\\]/*.ts", true],
+		["app/i/x.ts", "app/\\[id\\]/*.ts", false],
+		["a*b.ts", "a\\*b.ts", true],
+		["axb.ts", "a\\*b.ts", false],
+		["a/b.ts", "a[/]b.ts", false],
+	])("matches %s against %s as %s (classes and escapes)", (path, glob, expected) => {
+		expect(globMatches(path, glob)).toBe(expected);
+	});
+
+	it.each([
+		"src/a*b.ts",
+		"app/[id]/page.ts",
+		"x/a?b{c,d}.ts",
+		"x/{a}/[b].ts",
+		"/x/#hash.ts",
+		"x/!neg.ts",
+		"README[1].md",
+		"a*.ts",
+		"a{b}.ts",
+	])("round-trips %s through escapeGlobPath", (path) => {
+		const plain = path.replace(/^\//, "");
+		expect(globMatches(plain, escapeGlobPath(plain))).toBe(true);
+		expect(globMatches(`${plain}x`, escapeGlobPath(plain))).toBe(false);
+	});
+
+	it("stays fast on hostile character classes", () => {
+		const start = performance.now();
+		const glob = `${"*[ab]".repeat(15)}c`;
+		expect(globMatches("ab".repeat(2500), glob)).toBe(false);
+		expect(globMatches("a".repeat(5000), `${"[a-z]*".repeat(15)}[!a]`)).toBe(
+			false,
+		);
+		expect(performance.now() - start).toBeLessThan(200);
 	});
 });

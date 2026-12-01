@@ -108,6 +108,19 @@ describe("safeGlob", () => {
 		expect(safeGlob(flat)).toEqual({ ok: true, glob: flat });
 	});
 
+	it("does not count escaped metacharacters toward the limits", () => {
+		const path = `${"a*b?{c}".repeat(10)}.ts`;
+		const glob = escapeGlobPath(path);
+		expect(glob.length).toBeLessThanOrEqual(256);
+		expect(safeGlob(glob)).toEqual({ ok: true, glob });
+	});
+
+	it("still counts an unescaped wildcard after an escaped backslash", () => {
+		expect(safeGlob(`${"\\\\*".repeat(17)}`)).toMatchObject({
+			error: "bad_args",
+		});
+	});
+
 	it("passes through a normal glob and undefined", () => {
 		expect(safeGlob("src/**/*.ts")).toEqual({ ok: true, glob: "src/**/*.ts" });
 		expect(safeGlob(undefined)).toEqual({ ok: true });

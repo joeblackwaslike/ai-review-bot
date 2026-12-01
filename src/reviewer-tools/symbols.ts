@@ -4,7 +4,9 @@ import { compileGlob } from "./glob-match.js";
 import {
 	declarationPattern,
 	declaredName,
+	extensionsOf,
 	languageOf,
+	languageOfExtension,
 	wordPattern,
 } from "./lexical-symbols.js";
 import { paginate } from "./paging.js";
@@ -59,25 +61,39 @@ const byPathThenLine = (
 	b: { path: string; line: number },
 ): number => (a.path < b.path ? -1 : a.path > b.path ? 1 : a.line - b.line);
 
+const badRef = (ref: string): ToolError | undefined =>
+	ref === "head" || ref === "base"
+		? undefined
+		: fail("bad_args", 'ref must be "head" or "base"');
+
 const isToolError = (value: unknown): value is ToolError =>
 	typeof value === "object" && value !== null && "error" in value;
+
+function unsupportedLanguage(
+	env: SymbolEnv,
+	target: string | undefined,
+): string | undefined {
+	if (env.semanticLanguages === undefined || target === undefined) {
+		return undefined;
+	}
+	const supported = env.semanticLanguages;
+	return extensionsOf(target)
+		.map((ext) => languageOfExtension(ext) ?? ext)
+		.find((lang) => !supported.has(lang));
+}
 
 function lexicalReason(
 	env: SymbolEnv,
 	ref: Ref,
-	lang: string | undefined,
+	target: string | undefined,
 ): string | undefined {
 	if (ref === "base") return "base-side symbol results are lexical";
 	const state = env.backend.available();
 	if (state !== "ready") return `the symbol server is ${state}`;
-	if (
-		lang !== undefined &&
-		env.semanticLanguages !== undefined &&
-		!env.semanticLanguages.has(lang)
-	) {
-		return `no symbol server for ${lang}`;
-	}
-	return undefined;
+	const unsupported = unsupportedLanguage(env, target);
+	return unsupported === undefined
+		? undefined
+		: `no symbol server for ${unsupported}`;
 }
 
 function semanticNotes(env: SymbolEnv, lang: string | undefined): string[] {
@@ -302,6 +318,8 @@ export async function symbolsOverview(
 	input: { path: string; ref: Ref } & Paging,
 ): Promise<SymbolPage<Declaration> | ToolError> {
 	env.signal?.throwIfAborted();
+	const badRefError = badRef(input.ref);
+	if (badRefError) return badRefError;
 	const norm = normalizeRepoPath(input.path);
 	if (!("ok" in norm)) return norm;
 	if (env.ws.excluded(norm.path)) {
@@ -309,7 +327,7 @@ export async function symbolsOverview(
 	}
 	const lang = languageOf(norm.path);
 	const reason = await attempt(env, BACKEND_FAILED, () =>
-		lexicalReason(env, input.ref, lang),
+		lexicalReason(env, input.ref, norm.path),
 	);
 	if (isToolError(reason)) return reason;
 
@@ -363,6 +381,8 @@ export async function findSymbol(
 	input: { name: string; ref: Ref; glob?: string } & Paging,
 ): Promise<SymbolPage<Declaration & { source: string }> | ToolError> {
 	env.signal?.throwIfAborted();
+	const badRefError = badRef(input.ref);
+	if (badRefError) return badRefError;
 	const invalid = badName(input.name);
 	if (invalid) return invalid;
 	const glob = safeGlob(input.glob);
@@ -372,7 +392,7 @@ export async function findSymbol(
 	if (isToolError(filter)) return filter;
 	const lang = globPattern === undefined ? undefined : languageOf(globPattern);
 	const reason = await attempt(env, BACKEND_FAILED, () =>
-		lexicalReason(env, input.ref, lang),
+		lexicalReason(env, input.ref, globPattern),
 	);
 	if (isToolError(reason)) return reason;
 
@@ -444,6 +464,8 @@ export async function findReferences(
 	input: { name: string; ref: Ref; path?: string; glob?: string } & Paging,
 ): Promise<ReferencePage | ToolError> {
 	env.signal?.throwIfAborted();
+	const badRefError = badRef(input.ref);
+	if (badRefError) return badRefError;
 	const invalid = badName(input.name);
 	if (invalid) return invalid;
 	const glob = safeGlob(input.glob);
@@ -459,7 +481,7 @@ export async function findReferences(
 	}
 	const lang = languageOf(declPath ?? globPattern ?? "");
 	const reason = await attempt(env, BACKEND_FAILED, () =>
-		lexicalReason(env, input.ref, lang),
+		lexicalReason(env, input.ref, declPath ?? globPattern),
 	);
 	if (isToolError(reason)) return reason;
 
@@ -472,6 +494,12 @@ export async function findReferences(
 			insideHead(env, raw),
 		);
 		if (isToolError(keptDecls)) return keptDecls;
+		if (raw.length > MAX_BACKEND_RESULTS && declPath === undefined) {
+			return fail(
+				"bad_args",
+				`too many declarations of ${input.name}; pass path`,
+			);
+		}
 		const decls = keptDecls.items.filter(
 			(d) => declPath === undefined || d.path === declPath,
 		);

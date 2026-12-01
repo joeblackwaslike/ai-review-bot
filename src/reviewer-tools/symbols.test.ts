@@ -1,8 +1,11 @@
+import { execFile } from "node:child_process";
 import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import { makeFixtureRepo } from "./fixture-repo.js";
+import { isolatedEnv } from "./git-env.js";
 import { gitShowReader } from "./git-show-reader.js";
 import { languageOf, lexicalDeclarations } from "./lexical-symbols.js";
 import {
@@ -41,7 +44,8 @@ function stub(
 	return {
 		referenced,
 		available: () => opts.state ?? "ready",
-		symbols: async () => opts.overview ?? [],
+		symbols: async (path) =>
+			(opts.overview ?? []).filter((d) => d.path === path),
 		find: async (name, { path }) =>
 			(opts.decls ?? []).filter(
 				(d) => d.name === name && (path === undefined || d.path === path),
@@ -301,6 +305,29 @@ describe("symbols_overview", () => {
 		expect(page.items.map((i) => i.line)).toEqual([3, 9]);
 	});
 
+	it("asks the backend for the requested file only", async () => {
+		const asked: string[] = [];
+		const backend = stub({
+			overview: [decl("a.ts", 1), decl("b.ts", 2), decl("b.ts", 7)],
+		});
+		const { env } = await setup(
+			{ "a.ts": "x\n", "b.ts": "x\n" },
+			{
+				...backend,
+				symbols: async (path) => {
+					asked.push(path);
+					return backend.symbols(path);
+				},
+			},
+		);
+		const page = ok(await symbolsOverview(env, { path: "b.ts", ref: "head" }));
+		expect(asked).toEqual(["b.ts"]);
+		expect(page.items.map((i) => `${i.path}:${i.line}`)).toEqual([
+			"b.ts:2",
+			"b.ts:7",
+		]);
+	});
+
 	it("rejects an escaping path", async () => {
 		const { env } = await setup({ "a.ts": "x\n" }, stub());
 		const r = await symbolsOverview(env, { path: "../a.ts", ref: "head" });
@@ -441,13 +468,53 @@ describe("lexical mode", () => {
 		expect(page.notes.join(" ")).toMatch(/lexical/);
 	});
 
-	it("uses lexical results on the base side even when the backend is ready", async () => {
-		const { env } = await setup(files, stub({ decls: [decl("src/a.ts", 1)] }));
-		const page = ok(
+	it("reads the base checkout, not head, for ref base", async () => {
+		const repo = await makeFixtureRepo(
+			{
+				"src/old.py": "def target():\n    pass\n",
+				"src/both.py": "def target():\n    pass\n",
+			},
+			{
+				second: {
+					"src/old.py": null,
+					"src/new.py": "def target():\n    pass\n",
+					"src/both.py": "def renamed():\n    pass\n",
+				},
+			},
+		);
+		dirs.push(repo.dir);
+		const baseParent = await mkdtemp(join(tmpdir(), "base-"));
+		dirs.push(baseParent);
+		const baseDir = join(baseParent, "wt");
+		await promisify(execFile)(
+			"git",
+			["worktree", "add", "--detach", baseDir, repo.baseSha],
+			{ cwd: repo.dir, env: isolatedEnv() },
+		);
+		const env: SymbolEnv = {
+			ws: {
+				headRoot: repo.dir,
+				baseRoot: async () => baseDir,
+				renamedFrom: () => undefined,
+				excluded: () => false,
+				skippedPaths: [],
+				trusted: true,
+			},
+			backend: stub({ decls: [decl("src/new.py", 1)] }),
+			reader: gitShowReader(repo.dir, repo),
+		};
+		const base = ok(
 			await findSymbol(env, { name: "target", ref: "base", glob: "*.py" }),
 		);
-		expect(page.precision).toBe("lexical");
-		expect(page.items.map((i) => i.path)).toEqual(["src/b.py"]);
+		expect(base.precision).toBe("lexical");
+		expect(base.items.map((i) => i.path)).toEqual([
+			"src/both.py",
+			"src/old.py",
+		]);
+		const head = ok(
+			await findSymbol(env, { name: "target", ref: "head", glob: "*.py" }),
+		);
+		expect(head.items.map((i) => i.path)).toEqual(["src/new.py"]);
 	});
 
 	it("uses lexical results while the backend is starting", async () => {
@@ -864,6 +931,125 @@ describe("language coverage notes", () => {
 		["Makefile", undefined],
 	])("languageOf(%s) is %s", (input, expected) => {
 		expect(languageOf(input)).toBe(expected);
+	});
+});
+
+describe("unsupported extensions with a semantic language set", () => {
+	const files = { "a.ts": "x\n", "A.java": "class target {}\n" };
+
+	it.each([
+		[
+			"findSymbol",
+			(env: SymbolEnv) =>
+				findSymbol(env, { name: "target", ref: "head", glob: "*.java" }),
+		],
+		[
+			"findReferences",
+			(env: SymbolEnv) =>
+				findReferences(env, { name: "target", ref: "head", glob: "*.java" }),
+		],
+		[
+			"findReferences path",
+			(env: SymbolEnv) =>
+				findReferences(env, { name: "target", ref: "head", path: "A.java" }),
+		],
+		[
+			"symbolsOverview",
+			(env: SymbolEnv) => symbolsOverview(env, { path: "A.java", ref: "head" }),
+		],
+	])("%s goes lexical for an unknown extension", async (_label, call) => {
+		const { env } = await setup(
+			files,
+			stub({ decls: [decl("a.ts", 1)] }),
+			{},
+			{},
+			{ semanticLanguages: new Set(["ts"]) },
+		);
+		const page = ok(await call(env));
+		expect(page.precision).toBe("lexical");
+		expect(page.notes.join(" ")).toContain("no symbol server for java");
+	});
+
+	it("goes lexical when a brace group includes an unsupported extension", async () => {
+		const { env } = await setup(
+			files,
+			stub({ decls: [decl("a.ts", 1)] }),
+			{},
+			{},
+			{ semanticLanguages: new Set(["ts"]) },
+		);
+		const page = ok(
+			await findSymbol(env, {
+				name: "target",
+				ref: "head",
+				glob: "*.{ts,java}",
+			}),
+		);
+		expect(page.precision).toBe("lexical");
+	});
+
+	it("stays semantic with no glob or an extensionless glob", async () => {
+		const { env } = await setup(
+			files,
+			stub({ decls: [decl("a.ts", 1)] }),
+			{},
+			{},
+			{ semanticLanguages: new Set(["ts"]) },
+		);
+		const bare = ok(await findSymbol(env, { name: "target", ref: "head" }));
+		const dir = ok(
+			await findSymbol(env, { name: "target", ref: "head", glob: "src/**" }),
+		);
+		expect(bare.precision).toBe("semantic");
+		expect(dir.precision).toBe("semantic");
+	});
+});
+
+describe("ref validation", () => {
+	it.each([
+		[
+			"findSymbol",
+			(env: SymbolEnv, ref: never) => findSymbol(env, { name: "target", ref }),
+		],
+		[
+			"findReferences",
+			(env: SymbolEnv, ref: never) =>
+				findReferences(env, { name: "target", ref }),
+		],
+		[
+			"symbolsOverview",
+			(env: SymbolEnv, ref: never) =>
+				symbolsOverview(env, { path: "a.ts", ref }),
+		],
+	])("%s rejects a ref that is not base or head", async (_label, call) => {
+		const { env } = await setup({ "a.ts": "x\n" }, stub());
+		expect(await call(env, "main" as never)).toMatchObject({
+			error: "bad_args",
+		});
+		expect(await call(env, undefined as never)).toMatchObject({
+			error: "bad_args",
+		});
+	});
+});
+
+describe("capped declaration lists", () => {
+	it("requires a path when the backend declaration list was capped", async () => {
+		const decls = Array.from({ length: 5001 }, (_, i) =>
+			i === 0 ? decl("a.ts", 1) : decl(`gone${i}.ts`, 1),
+		);
+		const { env, repo } = await setup({ "a.ts": "x\n" }, stub({ decls }));
+		const backend = env.backend as ReturnType<typeof stub>;
+		const r = await findReferences(env, { name: "target", ref: "head" });
+		expect(r).toMatchObject({
+			error: "bad_args",
+			message: "too many declarations of target; pass path",
+		});
+		expect(backend.referenced).toEqual([]);
+		const withPath = ok(
+			await findReferences(env, { name: "target", ref: "head", path: "a.ts" }),
+		);
+		expect(withPath.precision).toBe("semantic");
+		expect(repo.dir).toBeTruthy();
 	});
 });
 

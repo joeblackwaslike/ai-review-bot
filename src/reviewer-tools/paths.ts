@@ -5,11 +5,13 @@ const MAX_GLOB_WILDCARDS = 16;
 const MAX_BRACE_DEPTH = 4;
 const MAX_BRACE_GROUPS = 8;
 
+const withoutEscapes = (glob: string): string => glob.replace(/\\[\s\S]/g, "");
+
 function braceShape(glob: string): { depth: number; groups: number } {
 	let current = 0;
 	let depth = 0;
 	let groups = 0;
-	for (const c of glob) {
+	for (const c of withoutEscapes(glob)) {
 		if (c === "{") {
 			groups++;
 			depth = Math.max(depth, ++current);
@@ -73,7 +75,7 @@ export function safeGlob(
 			message: `glob is longer than ${MAX_GLOB_CHARS} characters`,
 		};
 	}
-	if (glob.replace(/[^*?]/g, "").length > MAX_GLOB_WILDCARDS) {
+	if (withoutEscapes(glob).replace(/[^*?]/g, "").length > MAX_GLOB_WILDCARDS) {
 		return {
 			error: "bad_args",
 			message: `glob has more than ${MAX_GLOB_WILDCARDS} wildcards`,
