@@ -307,8 +307,10 @@ export function createReviewerTools(env: ToolEnv): {
 				`the ${maxCalls} tool call budget is spent`,
 			);
 		} else {
+			const callSignal = AbortSignal.any(signals);
+			callSignal.throwIfAborted();
 			used += 1;
-			result = await guarded(name, input, AbortSignal.any(signals), ctx);
+			result = await guarded(name, input, callSignal, ctx);
 			if (
 				isToolError(result) &&
 				result.error === "warming_up" &&

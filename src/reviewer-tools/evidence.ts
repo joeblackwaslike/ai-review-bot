@@ -23,7 +23,7 @@ export interface CheckedEvidence {
 
 const MAX_LINE_LENGTH = 500;
 const UNVERIFIED = "unverified: citation not found in call";
-const TOOL_LIKE = new RegExp(`\\b(${TOOL_NAMES.join("|")})\\s*\\(`, "i");
+const TOOL_LIKE = new RegExp(`(?<![.\\w])(${TOOL_NAMES.join("|")})\\s*\\(`);
 const PRIMARY_ARG: Record<string, string> = {
 	read_file: "path",
 	symbols_overview: "path",

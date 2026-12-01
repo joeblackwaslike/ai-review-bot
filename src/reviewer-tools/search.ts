@@ -46,10 +46,10 @@ interface RgOutcome {
 	skippedLines: number;
 }
 
-const toolFailed = (message: string): ToolError => ({
-	error: "tool_failed",
-	message,
-});
+const toolFailed = (message: string, detail?: string): ToolError =>
+	detail === undefined
+		? { error: "tool_failed", message }
+		: { error: "tool_failed", message, detail };
 
 function cut(text: string): string {
 	return Array.from(text.slice(0, MAX_LINE_CHARS * 2))
@@ -279,7 +279,7 @@ export async function searchAll(
 		outcome = await runRipgrep(args, root, signal, env.signal, env.ws.excluded);
 	} catch (err) {
 		if (env.signal?.aborted) throw err;
-		return toolFailed(`could not run ripgrep: ${(err as Error).message}`);
+		return toolFailed("could not run ripgrep", (err as Error).message);
 	}
 	if (outcome.aborted) {
 		return { error: "timeout", message: "search timed out" };
@@ -305,11 +305,9 @@ export async function searchAll(
 		) {
 			return { error: "bad_args", message };
 		} else if (outcome.status === 2 && !noMatches) {
-			notes.push(
-				`ripgrep reported errors, results may be incomplete: ${message.split("\n")[0]}`,
-			);
+			notes.push("ripgrep reported errors, results may be incomplete");
 		} else {
-			return toolFailed(message);
+			return toolFailed("ripgrep failed", message);
 		}
 	}
 	if (outcome.skippedLines > 0) {

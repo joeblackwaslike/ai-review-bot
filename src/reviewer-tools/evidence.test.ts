@@ -282,13 +282,22 @@ describe("checkEvidence primary argument", () => {
 describe("checkEvidence tool-like lines", () => {
 	it.each([
 		"see read_file(a.ts, head): a.ts:3",
-		"Read_file(a.ts, head): a.ts:3",
-		"as shown by SEARCH(x, head): a.ts:3",
+		"as shown by read_file(a.ts, head): a.ts:3",
 	])("treats %j as unverified, not free text", (text) => {
 		expect(checkEvidence(text, "tc-1", ledgerWith())).toEqual({
 			evidence: UNVERIFIED,
 			verified: false,
 		});
+	});
+
+	it.each([
+		"re.search(r'foo', s) at utils.py:12",
+		"calls this.search(query) in a.ts",
+		"Search (case-insensitive) matched nothing",
+	])("leaves prose %j as free text", (text) => {
+		expect(checkEvidence(text, "tc-1", ledgerWith()).verified).toBe(
+			"free_text",
+		);
 	});
 
 	it("leaves a word that merely contains a tool name as free text", () => {

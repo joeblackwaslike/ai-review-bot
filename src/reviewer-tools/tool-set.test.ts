@@ -275,6 +275,22 @@ describe("timeouts", () => {
 		).rejects.toBeDefined();
 	});
 
+	it("does not spend a call or run the tool when the caller signal is already aborted", async () => {
+		const controller = new AbortController();
+		controller.abort();
+		const set = await setup({}, { maxCalls: 1 });
+		const t = set.tools.read_file as unknown as {
+			execute: (
+				i: unknown,
+				o: { toolCallId: string; abortSignal: AbortSignal },
+			) => Promise<string>;
+		};
+		await expect(
+			t.execute(readA, { toolCallId: "z", abortSignal: controller.signal }),
+		).rejects.toBeDefined();
+		expect(set.exhausted()).toBe(false);
+	});
+
 	it("rethrows promptly when the env signal aborts while a call is in flight", async () => {
 		const controller = new AbortController();
 		const set = await setup(
