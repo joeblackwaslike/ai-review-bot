@@ -199,7 +199,7 @@ export function hasEscapingWorkspaceMember(pyproject: string): boolean {
 	const workspace = asTable(uv?.workspace);
 	if (workspace === null || !("members" in workspace)) return false;
 	const members = workspace.members;
-	if (!Array.isArray(members)) return false;
+	if (!Array.isArray(members)) return true;
 	return members.some(
 		(member) => typeof member !== "string" || escapesProject(member),
 	);
@@ -368,6 +368,15 @@ async function ensureUnguarded(
 		return skipped(null, unsupported ? "unsupported-path" : reasonIfNone);
 	}
 
+	const inRoot = (name: string) =>
+		selection.pyroot === "." ? name : `${selection.pyroot}/${name}`;
+	const pythonVersion = tree.includes(inRoot(".python-version"))
+		? await gitShow(ctx, a.trustedSha, inRoot(".python-version"))
+		: Buffer.alloc(0);
+	if (selection.format !== "uv" && pinnedVersion(pythonVersion) === undefined) {
+		return skipped(selection.pyroot, "unsupported-python-version");
+	}
+
 	const uvEnvBase = {
 		...allowlistedEnv(ctx.env),
 		UV_CACHE_DIR: join(layout.root, "uv-cache"),
@@ -380,8 +389,6 @@ async function ensureUnguarded(
 		await runTool(uvBin, ["--version"], { env: uvEnvBase })
 	).stdout.trim();
 
-	const inRoot = (name: string) =>
-		selection.pyroot === "." ? name : `${selection.pyroot}/${name}`;
 	const checkedOutProjects =
 		selection.format === "uv"
 			? tree
@@ -402,9 +409,6 @@ async function ensureUnguarded(
 	if (selection.format === "uv" && hasEscapingWorkspaceMember(pyproject)) {
 		return skipped(selection.pyroot, "unsupported-workspace-member");
 	}
-	const pythonVersion = tree.includes(inRoot(".python-version"))
-		? await gitShow(ctx, a.trustedSha, inRoot(".python-version"))
-		: Buffer.alloc(0);
 	const flags = {
 		uv: UV_FLAGS,
 		requirements: PIP_FLAGS,

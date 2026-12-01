@@ -1160,7 +1160,11 @@ describe("hasEscapingWorkspaceMember", () => {
 		['[tool.uv.workspace]\nmembers = ["a]b", "c"] # ]\n', false],
 		['[tool.uv.workspace]\nmembers = ["a"]\n[broken\n', true],
 		["not toml at all [[[", true],
-		['[tool.uv.workspace]\nmembers = "../x"\n', false],
+		['[tool.uv.workspace]\nmembers = "../x"\n', true],
+		["[tool.uv.workspace]\nmembers = 3\n", true],
+		["[tool.uv.workspace]\nmembers = { a = 1 }\n", true],
+		['[tool.uv.workspace]\nmembers = ["a", 3]\n', true],
+		['[tool.uv.workspace]\nmembers = ["a", ["b"]]\n', true],
 	])("%j -> %s", (text, expected) => {
 		expect(hasEscapingWorkspaceMember(text)).toBe(expected);
 	});
@@ -1588,6 +1592,13 @@ ${extra}
 	});
 });
 
+const compilePyproject = `[project]
+name = "app"
+version = "0.1.0"
+requires-python = ">=3.9"
+dependencies = ["tinywheel==1.0.0"]
+`;
+
 describe("ensurePythonEnv .python-version on the pip paths", () => {
 	beforeEach(async () => {
 		const links = await scratch("wheels");
@@ -1602,10 +1613,15 @@ describe("ensurePythonEnv .python-version on the pip paths", () => {
 				".python-version": "3",
 			}),
 		);
-		const b = await run(await publish({ ".python-version": "3\n" }), {
-			runId: "run2",
-		});
+		const b = await run(
+			await publish({
+				"requirements.txt": "tinywheel==1.0.0\n",
+				".python-version": "3\n",
+			}),
+			{ runId: "run2" },
+		);
 		expect(a.status).toBe("ready");
+		expect(b.status).toBe("ready");
 		expect(b.envDir).not.toBe(a.envDir);
 	});
 
@@ -1624,30 +1640,53 @@ describe("ensurePythonEnv .python-version on the pip paths", () => {
 			"requirements.txt": "tinywheel==1.0.0\n",
 			".python-version": "/usr/bin/python3\n",
 		});
-		expect(await run(sha)).toMatchObject({
+		const shim = await countingShim();
+		expect(await run(sha, { uvBin: shim.bin })).toMatchObject({
 			status: "skipped",
 			reason: "unsupported-python-version",
 		});
+		expect(await shim.calls()).toEqual([]);
+		await expectNoStagingLeaks();
+	});
+
+	it("rejects a path-like pin before any uv call on the compile path too", async () => {
+		const sha = await publish({
+			"pyproject.toml": compilePyproject,
+			".python-version": "/usr/bin/python3\n",
+		});
+		const shim = await countingShim();
+		expect(await run(sha, { uvBin: shim.bin })).toMatchObject({
+			status: "skipped",
+			reason: "unsupported-python-version",
+		});
+		expect(await shim.calls()).toEqual([]);
 	});
 
 	it("honors the pin on the compile path and hashes it into the key", async () => {
-		const pyproject = `[project]
-name = "app"
-version = "0.1.0"
-requires-python = ">=3.9"
-dependencies = ["tinywheel==1.0.0"]
-`;
 		const a = await run(
-			await publish({ "pyproject.toml": pyproject, ".python-version": "3" }),
+			await publish({
+				"pyproject.toml": compilePyproject,
+				".python-version": "3",
+			}),
 		);
-		const b = await run(await publish({ ".python-version": "3\n" }), {
-			runId: "run2",
-		});
+		const b = await run(
+			await publish({
+				"pyproject.toml": compilePyproject,
+				".python-version": "3\n",
+			}),
+			{ runId: "run2" },
+		);
 		expect(a.status).toBe("ready");
+		expect(b.status).toBe("ready");
 		expect(b.envDir).not.toBe(a.envDir);
-		const pinned = await run(await publish({ ".python-version": "3.99\n" }), {
-			runId: "run3",
-		});
+		const pinned = await run(
+			await publish({
+				"pyproject.toml": compilePyproject,
+				".python-version": "3.99\n",
+			}),
+			{ runId: "run3" },
+		);
 		expect(pinned.status).toBe("skipped");
+		expect(pinned.reason).toMatch(/^uv-failed: /);
 	});
 });
