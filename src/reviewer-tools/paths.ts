@@ -1,6 +1,9 @@
 import type { ToolError } from "./types.js";
 
-const badPath = (message: string): ToolError => ({
+const MAX_GLOB_CHARS = 256;
+const MAX_GLOB_WILDCARDS = 16;
+
+const badPath =(message: string): ToolError => ({
 	error: "bad_path",
 	message,
 });
@@ -46,6 +49,18 @@ export function safeGlob(
 	}
 	if (hasControlCharacter(glob)) {
 		return { error: "bad_args", message: "control characters are not allowed" };
+	}
+	if (glob.length > MAX_GLOB_CHARS) {
+		return {
+			error: "bad_args",
+			message: `glob is longer than ${MAX_GLOB_CHARS} characters`,
+		};
+	}
+	if (glob.replace(/[^*?]/g, "").length > MAX_GLOB_WILDCARDS) {
+		return {
+			error: "bad_args",
+			message: `glob has more than ${MAX_GLOB_WILDCARDS} wildcards`,
+		};
 	}
 	return { ok: true, glob };
 }

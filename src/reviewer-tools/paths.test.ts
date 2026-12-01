@@ -72,6 +72,20 @@ describe("safeGlob", () => {
 		expect(safeGlob(glob)).toMatchObject({ error: "bad_args" });
 	});
 
+	it("rejects a glob longer than 256 characters", () => {
+		expect(safeGlob("a".repeat(257))).toMatchObject({ error: "bad_args" });
+		expect(safeGlob("a".repeat(256))).toEqual({
+			ok: true,
+			glob: "a".repeat(256),
+		});
+	});
+
+	it("rejects a glob with more than 16 wildcards", () => {
+		expect(safeGlob("*".repeat(17))).toMatchObject({ error: "bad_args" });
+		expect(safeGlob("**/".repeat(10))).toMatchObject({ error: "bad_args" });
+		expect(safeGlob("?*".repeat(8))).toEqual({ ok: true, glob: "?*".repeat(8) });
+	});
+
 	it("passes through a normal glob and undefined", () => {
 		expect(safeGlob("src/**/*.ts")).toEqual({ ok: true, glob: "src/**/*.ts" });
 		expect(safeGlob(undefined)).toEqual({ ok: true });
