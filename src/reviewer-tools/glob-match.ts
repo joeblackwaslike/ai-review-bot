@@ -1,4 +1,5 @@
-const MAX_EXPANSIONS = 64;
+const MAX_EXPANSIONS = 512;
+const MAX_WORK = 20_000;
 
 function closingBrace(glob: string, open: number): number {
 	let depth = 0;
@@ -27,23 +28,32 @@ function splitTopLevel(body: string): string[] {
 	return parts;
 }
 
-function expandBraces(glob: string): string[] {
+interface Budget {
+	work: number;
+}
+
+function expandBraces(glob: string, budget: Budget): string[] | undefined {
+	budget.work += glob.length;
+	if (budget.work > MAX_WORK) return undefined;
 	let results = [""];
 	let i = 0;
 	while (i < glob.length) {
 		const c = glob.charAt(i);
 		const close = c === "{" ? closingBrace(glob, i) : -1;
 		if (close > i) {
-			const options = splitTopLevel(glob.slice(i + 1, close)).flatMap(
-				expandBraces,
-			);
-			if (results.length * options.length <= MAX_EXPANSIONS) {
-				results = results.flatMap((prefix) =>
-					options.map((option) => prefix + option),
-				);
-				i = close + 1;
-				continue;
+			const options: string[] = [];
+			for (const part of splitTopLevel(glob.slice(i + 1, close))) {
+				const expanded = expandBraces(part, budget);
+				if (expanded === undefined) return undefined;
+				options.push(...expanded);
+				if (options.length > MAX_EXPANSIONS) return undefined;
 			}
+			if (results.length * options.length > MAX_EXPANSIONS) return undefined;
+			results = results.flatMap((prefix) =>
+				options.map((option) => prefix + option),
+			);
+			i = close + 1;
+			continue;
 		}
 		results = results.map((result) => result + c);
 		i++;
@@ -101,12 +111,29 @@ function segmentsMatch(pattern: string[], path: string[]): boolean {
 	return below[0] as boolean;
 }
 
-/** Gitignore-style glob match on a repo-relative path: no `/` matches the basename at any depth, otherwise anchored at the root. Supports `*`, `**` as a whole segment, `?` and nested `{a,b}`; runs in time proportional to pattern length times path length. */
-export function globMatches(path: string, glob: string): boolean {
+export type CompiledGlob =
+	| { matches: (path: string) => boolean }
+	| { overflow: true };
+
+/** Expand a glob's braces once and return a matcher for repo-relative paths, or an overflow result when it expands to more than 512 alternatives. Gitignore-style: no `/` matches the basename at any depth, otherwise anchored at the root. Supports `*`, `**` as a whole segment, `?` and nested `{a,b}`; matching takes time proportional to pattern length times path length. */
+export function compileGlob(glob: string): CompiledGlob {
 	const anchored = glob.includes("/");
-	const subject = anchored ? path : (path.split("/").pop() ?? path);
-	const pathSegments = subject.split("/");
-	return expandBraces(anchored ? glob.replace(/^\//, "") : glob).some(
-		(alternative) => segmentsMatch(alternative.split("/"), pathSegments),
-	);
+	const alternatives = expandBraces(anchored ? glob.replace(/^\//, "") : glob, {
+		work: 0,
+	});
+	if (alternatives === undefined) return { overflow: true };
+	const patterns = alternatives.map((alternative) => alternative.split("/"));
+	return {
+		matches: (path) => {
+			const subject = anchored ? path : (path.split("/").pop() ?? path);
+			const segments = subject.split("/");
+			return patterns.some((pattern) => segmentsMatch(pattern, segments));
+		},
+	};
+}
+
+/** Match one path against one glob; false when the glob overflows. Compile once with `compileGlob` to test many paths. */
+export function globMatches(path: string, glob: string): boolean {
+	const compiled = compileGlob(glob);
+	return "matches" in compiled && compiled.matches(path);
 }

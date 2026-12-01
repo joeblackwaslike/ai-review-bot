@@ -1029,3 +1029,45 @@ describe("lexical names with $ and new declaration forms", () => {
 		expect(page.notes.join(" ")).toContain("word matches");
 	});
 });
+
+describe("glob expansion limits", () => {
+	const wide = "{a,b,c,d,e,f,g,h}".repeat(4);
+
+	it("returns bad_args when a glob expands to too many alternatives", async () => {
+		const { env } = await setup(
+			{ "a.ts": "x\n" },
+			stub({ decls: [decl("a.ts", 1)] }),
+		);
+		const expected = {
+			error: "bad_args",
+			message: "glob expands to too many alternatives",
+		};
+		expect(
+			await findSymbol(env, { name: "target", ref: "head", glob: wide }),
+		).toEqual(expected);
+		expect(
+			await findReferences(env, { name: "target", ref: "head", glob: wide }),
+		).toEqual(expected);
+	});
+
+	it("filters semantic results with a large brace glob", async () => {
+		const { env } = await setup(
+			{ "src/a.ts": "x\n", "lib/b.md": "x\n", "other/c.ts": "x\n" },
+			stub({
+				decls: [
+					decl("src/a.ts", 1),
+					decl("lib/b.md", 1),
+					decl("other/c.ts", 1),
+				],
+			}),
+		);
+		const page = ok(
+			await findSymbol(env, {
+				name: "target",
+				ref: "head",
+				glob: "{src,lib,app,test,docs,scripts}/**/*.{ts,tsx,js,jsx,mjs,cjs,mts,cts,json,md,yml}",
+			}),
+		);
+		expect(page.items.map((i) => i.path)).toEqual(["lib/b.md", "src/a.ts"]);
+	});
+});

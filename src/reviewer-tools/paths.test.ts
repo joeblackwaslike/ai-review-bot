@@ -89,6 +89,25 @@ describe("safeGlob", () => {
 		});
 	});
 
+	it.each([
+		["deep nesting", `${"{a,".repeat(5)}x${"}".repeat(5)}`],
+		["too many groups", "{a,b}".repeat(9)],
+		["hostile empty", `${"{,,".repeat(50)}x${"}".repeat(50)}`],
+		["hostile repeated", `${"{a,a,".repeat(42)}x${"}".repeat(42)}`],
+	])("rejects a glob with %s", (_label, glob) => {
+		expect(safeGlob(glob)).toEqual({
+			error: "bad_args",
+			message: "glob has too many brace groups",
+		});
+	});
+
+	it("accepts nesting depth 4 and 8 brace groups", () => {
+		const nested = `${"{a,".repeat(4)}x${"}".repeat(4)}`;
+		expect(safeGlob(nested)).toEqual({ ok: true, glob: nested });
+		const flat = "{a,b}".repeat(8);
+		expect(safeGlob(flat)).toEqual({ ok: true, glob: flat });
+	});
+
 	it("passes through a normal glob and undefined", () => {
 		expect(safeGlob("src/**/*.ts")).toEqual({ ok: true, glob: "src/**/*.ts" });
 		expect(safeGlob(undefined)).toEqual({ ok: true });

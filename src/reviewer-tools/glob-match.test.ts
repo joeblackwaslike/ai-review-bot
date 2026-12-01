@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { globMatches } from "./glob-match.js";
+import { compileGlob, globMatches } from "./glob-match.js";
 
 describe("globMatches", () => {
 	it.each([
@@ -68,5 +68,35 @@ describe("globMatches", () => {
 		["x/y/w/z.ts", "x/*/z.ts", false],
 	])("matches %s against %s as %s (edge)", (path, glob, expected) => {
 		expect(globMatches(path, glob)).toBe(expected);
+	});
+
+	it.each([
+		["nested empty alternatives", `${"{,,".repeat(50)}x${"}".repeat(50)}`],
+		["nested repeated alternatives", `${"{a,a,".repeat(42)}x${"}".repeat(42)}`],
+	])("finishes fast on hostile brace nesting: %s", (_label, glob) => {
+		const start = performance.now();
+		globMatches("x", glob);
+		compileGlob(glob);
+		expect(performance.now() - start).toBeLessThan(200);
+	});
+
+	it("matches a glob with up to 512 brace combinations", () => {
+		const glob =
+			"{src,lib,app,test,docs,scripts}/**/*.{ts,tsx,js,jsx,mjs,cjs,mts,cts,json,md,yml}";
+		expect(globMatches("src/a/b.ts", glob)).toBe(true);
+		expect(globMatches("scripts/x/y.yml", glob)).toBe(true);
+		expect(globMatches("other/a/b.ts", glob)).toBe(false);
+	});
+
+	it("reports overflow for a glob that expands past 512 alternatives", () => {
+		const glob = "{a,b,c,d,e,f,g,h}".repeat(4);
+		expect(compileGlob(glob)).toEqual({ overflow: true });
+	});
+
+	it("compiles once and matches many paths", () => {
+		const compiled = compileGlob("src/**/*.{ts,tsx}");
+		if (!("matches" in compiled)) throw new Error("unexpected overflow");
+		expect(compiled.matches("src/a/b.tsx")).toBe(true);
+		expect(compiled.matches("src/a/b.py")).toBe(false);
 	});
 });

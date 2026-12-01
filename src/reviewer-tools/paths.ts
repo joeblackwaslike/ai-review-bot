@@ -2,6 +2,23 @@ import type { ToolError } from "./types.js";
 
 const MAX_GLOB_CHARS = 256;
 const MAX_GLOB_WILDCARDS = 16;
+const MAX_BRACE_DEPTH = 4;
+const MAX_BRACE_GROUPS = 8;
+
+function braceShape(glob: string): { depth: number; groups: number } {
+	let current = 0;
+	let depth = 0;
+	let groups = 0;
+	for (const c of glob) {
+		if (c === "{") {
+			groups++;
+			depth = Math.max(depth, ++current);
+		} else if (c === "}" && current > 0) {
+			current--;
+		}
+	}
+	return { depth, groups };
+}
 
 const badPath = (message: string): ToolError => ({
 	error: "bad_path",
@@ -61,6 +78,10 @@ export function safeGlob(
 			error: "bad_args",
 			message: `glob has more than ${MAX_GLOB_WILDCARDS} wildcards`,
 		};
+	}
+	const braces = braceShape(glob);
+	if (braces.depth > MAX_BRACE_DEPTH || braces.groups > MAX_BRACE_GROUPS) {
+		return { error: "bad_args", message: "glob has too many brace groups" };
 	}
 	return { ok: true, glob };
 }

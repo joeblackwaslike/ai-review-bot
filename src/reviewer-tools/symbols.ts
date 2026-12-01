@@ -1,6 +1,6 @@
 import { realpath } from "node:fs/promises";
 import { join, sep } from "node:path";
-import { globMatches } from "./glob-match.js";
+import { compileGlob } from "./glob-match.js";
 import {
 	declarationPattern,
 	declaredName,
@@ -115,6 +115,16 @@ async function attempt<T>(
 		if (env.signal?.aborted) throw err;
 		return fail("tool_failed", `${label}: ${errorMessage(err)}`);
 	}
+}
+
+function globFilter(
+	glob: string | undefined,
+): { matches?: (path: string) => boolean } | ToolError {
+	if (glob === undefined) return {};
+	const compiled = compileGlob(glob);
+	return "matches" in compiled
+		? compiled
+		: fail("bad_args", "glob expands to too many alternatives");
 }
 
 function badName(name: string): ToolError | undefined {
@@ -358,6 +368,8 @@ export async function findSymbol(
 	const glob = safeGlob(input.glob);
 	if (!("ok" in glob)) return glob;
 	const globPattern = glob.glob;
+	const filter = globFilter(globPattern);
+	if (isToolError(filter)) return filter;
 	const lang = globPattern === undefined ? undefined : languageOf(globPattern);
 	const reason = await attempt(env, BACKEND_FAILED, () =>
 		lexicalReason(env, input.ref, lang),
@@ -369,10 +381,9 @@ export async function findSymbol(
 			env.backend.find(input.name, {}),
 		);
 		if (isToolError(raw)) return raw;
+		const matches = filter.matches;
 		const globbed =
-			globPattern === undefined
-				? raw
-				: raw.filter((d) => globMatches(d.path, globPattern));
+			matches === undefined ? raw : raw.filter((d) => matches(d.path));
 		const kept = await attempt(env, PATHS_FAILED, () =>
 			insideHead(env, globbed),
 		);
@@ -438,6 +449,8 @@ export async function findReferences(
 	const glob = safeGlob(input.glob);
 	if (!("ok" in glob)) return glob;
 	const globPattern = glob.glob;
+	const filter = globFilter(globPattern);
+	if (isToolError(filter)) return filter;
 	let declPath: string | undefined;
 	if (input.path !== undefined) {
 		const norm = normalizeRepoPath(input.path);
@@ -486,10 +499,9 @@ export async function findReferences(
 						env.backend.references(only),
 					);
 		if (isToolError(sites)) return sites;
+		const matches = filter.matches;
 		const globbed =
-			globPattern === undefined
-				? sites
-				: sites.filter((s) => globMatches(s.path, globPattern));
+			matches === undefined ? sites : sites.filter((s) => matches(s.path));
 		const keptSites = await attempt(env, PATHS_FAILED, () =>
 			insideHead(env, globbed),
 		);
