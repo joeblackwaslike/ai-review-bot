@@ -710,7 +710,7 @@ describe("abort and backend failures", () => {
 		).rejects.toThrow();
 	});
 
-	it("reports a thrown non-Error value in the message", async () => {
+	it("reports a thrown non-Error value in the detail only", async () => {
 		const backend: SymbolBackend = {
 			...stub(),
 			find: async () => {
@@ -720,7 +720,8 @@ describe("abort and backend failures", () => {
 		const { env } = await setup({ "a.ts": "x\n" }, backend);
 		const r = await findSymbol(env, { name: "target", ref: "head" });
 		expect(r).toMatchObject({ error: "tool_failed" });
-		expect((r as ToolError).message).toContain("plain string");
+		expect((r as ToolError).message).not.toContain("plain string");
+		expect((r as ToolError).detail).toBe("plain string");
 	});
 
 	it.each([
@@ -743,7 +744,8 @@ describe("abort and backend failures", () => {
 					? await findSymbol(env, { name: "target", ref: "head" })
 					: await findReferences(env, { name: "target", ref: "head" });
 		expect(r).toMatchObject({ error: "tool_failed" });
-		expect((r as ToolError).message).toContain("backend down");
+		expect((r as ToolError).message).not.toContain("backend down");
+		expect((r as ToolError).detail).toBe("backend down");
 	});
 
 	it("returns tool_failed when available() throws", async () => {
@@ -775,7 +777,8 @@ describe("abort and backend failures", () => {
 		const r = await findSymbol(env, { name: "target", ref: "head" });
 		expect(r).toMatchObject({ error: "tool_failed" });
 		expect((r as ToolError).message).not.toContain("symbol backend failed");
-		expect((r as ToolError).message).toContain("blob boom");
+		expect((r as ToolError).message).not.toContain("blob boom");
+		expect((r as ToolError).detail).toBe("blob boom");
 	});
 
 	it("passes the signal to the blob reader", async () => {

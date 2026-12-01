@@ -316,9 +316,10 @@ describe("search", () => {
 			"echo 'permission denied reading /home/x/.globrc' >&2\nexit 2",
 		);
 		const r = await search(env, { pattern: "x", ref: "head" });
-		expect(r).toMatchObject({
+		expect(r).toEqual({
 			error: "tool_failed",
-			message: "permission denied reading /home/x/.globrc",
+			message: "ripgrep failed",
+			detail: "permission denied reading /home/x/.globrc",
 		});
 	});
 
@@ -334,7 +335,7 @@ describe("search", () => {
 		await stubRg("head -c 100000 /dev/zero | tr '\\0' 'e' >&2\nexit 2");
 		const r = await search(env, { pattern: "x", ref: "head" });
 		expect(r).toMatchObject({ error: "tool_failed" });
-		expect((r as { message: string }).message).toHaveLength(8192);
+		expect((r as { detail: string }).detail).toHaveLength(8192);
 	});
 
 	it("skips a ripgrep line longer than 1 MiB and notes it", async () => {
@@ -436,9 +437,9 @@ describe("search", () => {
 		vi.stubEnv("PATH", "");
 		const r = await search(env, { pattern: "needle", ref: "head" });
 		expect(r).toMatchObject({ error: "tool_failed" });
-		expect((r as { message: string }).message).toContain(
-			"could not run ripgrep",
-		);
+		const failed = r as { message: string; detail?: string };
+		expect(failed.message).toBe("could not run ripgrep");
+		expect(failed.detail).toContain("ENOENT");
 	});
 
 	it("returns an empty page with a note when the glob matches no files", async () => {
@@ -461,7 +462,11 @@ describe("search", () => {
 			try {
 				const page = await ok(search(env, { pattern: "needle", ref: "head" }));
 				expect(page.items.map((i) => i.path)).toEqual(["a.txt"]);
-				expect(page.notes.join(" ")).toContain("incomplete");
+				expect(page.notes).toContain(
+					"ripgrep reported errors, results may be incomplete",
+				);
+				expect(page.notes.join(" ")).not.toContain(repo.dir);
+				expect(page.notes.join(" ")).not.toContain("Permission denied");
 			} finally {
 				await chmod(join(repo.dir, "b.txt"), 0o644);
 			}
