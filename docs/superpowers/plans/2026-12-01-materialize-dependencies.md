@@ -94,8 +94,9 @@ Then `/self-review`, open PR A, `/pr-loop`, merge, update the spec's Verify item
 **Interfaces:**
 - Consumes: Task 1 (`runTool`, `selectNodeRoots`), Task 2 (`TOOL_VERSIONS`), `Layout`, `buildEnv`.
 - Produces:
-  - `export function pnpmInstallArgs(a: { root: string; storeDir: string; import?: boolean }): string[]` (the exact argv from the Global Constraints plus the spike's additions; drops `--frozen-lockfile` when `import`).
-  - `export async function installNodeRoot(root: NodeRoot, a: { worktree: string; layout: Layout; env: Record<string,string>; pnpmBin: string; timeoutMs?: number }): Promise<{ status: "installed" | "cached" | "skipped" | "failed"; nodekey?: string; reason?: string }>` (marker `<root>/node_modules/.bot-nodekey`, written only after exit 0 via temp+rename and deleted on failure; `package-lock.json` and yarn v1 run `pnpm import` first; skipped kinds return `skipped`).
+  - `export function pnpmInstallArgs(a: { root: string; storeDir: string; cacheDir: string; import?: boolean; registry?: string }): string[]` (the exact argv from the Global Constraints plus the spike's additions and the pinned write dirs `--config.virtual-store-dir`, `--config.modules-dir`, `--config.cache-dir`; drops `--frozen-lockfile` when `import`; `--registry` appended when `registry` is set).
+  - `export type NodeInstallResult = { status: "installed" | "cached"; nodekey: string } | { status: "skipped" | "failed"; reason: string }`.
+  - `export async function installNodeRoot(root: NodeRoot, a: { worktree: string; layout: Layout; env: Record<string,string>; pnpmBin: string; registry?: string; timeoutMs?: number; maxBuffer?: number }): Promise<NodeInstallResult>` (never throws except for a non-absolute `worktree`; the marker lives outside the worktree at `<layout.root>/node-keys/<sha256(worktree + "\0" + root.dir) first 32 hex>`, written only after exit 0 via a unique temp name and rename and deleted before an install and on failure; `cached` also needs `<root>/node_modules` to be a real directory; the nodekey covers the lockfile, pnpm version, install and import argv including the registry, and the kind; `package-lock.json` and yarn v1 run `pnpm import` first; import and install share one `timeoutMs` budget; failure reasons name the phase: `pnpm-import-failed: ...`, `pnpm-install-failed: ...`, `pnpm-<phase>-timeout`, `pnpm-<phase>-killed`, `pnpm-<phase>-output-overflow`, plus `pnpm-not-found`, `lockfile-missing`, `install-error: ...`; skipped kinds return `skipped`).
   - `export const DEPS_DONE_PHASE = "deps_done"`.
 
 - [ ] **Step 1: failing tests** with a real pnpm 12.25.1 from the scratch install and tiny local packages (a `file:`/workspace dependency so no network is needed): first install writes the marker, second is `cached` with no pnpm spawn (shim counter), changing the lockfile changes the nodekey, failure (nonzero exit) removes a stale marker and returns `failed`, `pnpmInstallArgs` equals the pinned argv (snapshot of the array), yarn Berry/bun skipped, `package-lock.json` goes through `pnpm import`.
@@ -148,3 +149,24 @@ Defenses that failed: none with the final argv. Observations that affect Task 4/
 - A lockfile that omits a `devEngines.runtime` the manifest declares fails `ERR_PNPM_OUTDATED_LOCKFILE` even with `--no-runtime` (nonzero, no execution); treat as `failed`.
 - Spawn pnpm with a neutral cwd (`<ROOT>/tmp`). From a worktree whose `package.json` pins `packageManager`, the unflagged binary re-dispatches to the pinned version (observed 12.25.1 -> 11.0.8); `--pm-on-fail=ignore` stops it (verified from inside the hostile repo too).
 - A hostile project `.npmrc` (registry redirect, `ignore-scripts=false`) was NOT tested: the sandbox hook blocked writing that fixture. Task 5 must add it.
+
+## Task 5 hostile-vector results (pnpm 12.25.1, production argv, real pnpm, local canary server)
+
+Every vector below was run with the production argv against a hostile repo; the test names are in `pnpm-hardening.hardening.test.ts`.
+
+| Vector | Result | Closed by / residual |
+|---|---|---|
+| Hostile project `.npmrc` (`registry=`, `ignore-scripts=false`, `script-shell`, `node-options`, `node-gyp`) | Held: installs, no canary file or request, registry reached | `--registry` and `--ignore-scripts`. Without `--registry` the `.npmrc` redirects fetches to the canary (control). Without `--ignore-scripts` the root and dependency lifecycle canaries fire; `script-shell` and `node-options` never fired a canary of their own. |
+| Scoped dependency `@evil/pkg` with `@evil:registry=<canary>` in `.npmrc` | Fired: metadata and tarball requests hit the canary | Residual. `--registry` does not cover scopes. `--config.@evil:registry=<registry>` on the command line closes it (control test), but scopes cannot be enumerated statically. Egress belongs to bead gm2e / spec section 9. |
+| Scoped registry via `registries` in `pnpm-workspace.yaml` | Fired, same as above | Residual, same reason. A workspace-file `registry` and `registries.default` are overridden by `--registry` (held). |
+| Lockfile `resolution.tarball` on the canary host | Fired: pnpm requests the URL as written | Residual, no flag exists. Egress belongs to gm2e. |
+| `package-lock.json` `resolved` URL on the canary host (`kind: npm`, through `pnpm import`) | Held: import drops the URL and fetches from the registry | Nothing needed. |
+| Hostile `virtualStoreDir`, `modulesDir`, `cacheDir` (absolute and `../`, in `.npmrc` and `pnpm-workspace.yaml`; pnpm and npm lockfiles) | Fired: package contents, `.modules.yaml` and the metadata cache were written outside the repo | Closed by `--config.virtual-store-dir=<root>/node_modules/.pnpm`, `--config.modules-dir=node_modules` and `--config.cache-dir=<ROOT>/pnpm-cache`; each has a negative control that writes outside without it. A hostile `stateDir` was never observed to be written and is not pinned. |
+
+Negative controls added for the flags themselves: dropping `--pm-on-fail=ignore` requests `/registry/pnpm`; dropping `--no-runtime` requests the Node runtime download (lockfile runtime URLs are rewritten to the test server); with `--config.virtual-store-dir` pinned, `--config.enable-global-virtual-store=false` is redundant, so its control drops both and project packages land under the store `links/` directory.
+
+## Review-round notes
+
+- The nodekey marker moved out of the worktree because the worktree is attacker-controlled and the key is public. A committed `node_modules` symlink is already neutralized by `core.symlinks=false` in `src/materialize/cache.ts`.
+- `scripts/fetch-pnpm.ts` keeps `npm install` without `--ignore-scripts` (pnpm's postinstall swaps in the native binary) and instead verifies the installed binary reports `TOOL_VERSIONS.pnpm`.
+- CI sets `REQUIRE_PNPM_BIN=1` for the real-pnpm install test; the general test job has `CI` set without a pinned pnpm, so `CI` alone cannot be the signal.
