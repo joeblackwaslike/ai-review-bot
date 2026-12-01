@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { join, posix } from "node:path";
+import { parse } from "smol-toml";
 import { assertSha, type CacheContext } from "./cache.js";
 import { GitError, runGit } from "./git.js";
 import { isErrno, LockTimeoutError, withLock } from "./lock.js";
@@ -104,25 +105,32 @@ async function gitShow(
 const withCacheLock = <T>(ctx: CacheContext, fn: () => Promise<T>) =>
 	withLock(ctx.layout.lockDir, `${ctx.repoId}.git`, fn);
 
+type Toml = Record<string, unknown>;
+
+function parseToml(text: string): Toml | null {
+	try {
+		return parse(text);
+	} catch {
+		return null;
+	}
+}
+
+const asTable = (value: unknown): Toml | null =>
+	typeof value === "object" && value !== null && !Array.isArray(value)
+		? (value as Toml)
+		: null;
+
 /**
  * True when the `[project]` table declares `dependencies` statically, that is
- * the key exists and `dynamic` does not list it.
+ * the key exists as an array and `dynamic` does not list it. Unparseable TOML
+ * is not static.
  */
 export function hasStaticDependencies(pyproject: string): boolean {
-	const lines = pyproject.split("\n");
-	const start = lines.findIndex((l) => /^\s*\[project\]\s*(?:#.*)?$/.test(l));
-	if (start === -1) return false;
-	const end = lines.findIndex(
-		(l, i) => i > start && /^\s*\[/.test(l) && !/^\s*\[\s*$/.test(l),
+	const project = asTable(parseToml(pyproject)?.project);
+	if (project === null || !Array.isArray(project.dependencies)) return false;
+	return !(
+		Array.isArray(project.dynamic) && project.dynamic.includes("dependencies")
 	);
-	const table = lines.slice(start + 1, end === -1 ? undefined : end);
-	const dynamic = table
-		.join("\n")
-		.match(/^\s*dynamic\s*=\s*\[([^\]]*)\]/m)?.[1];
-	if (dynamic !== undefined && /["']dependencies["']/.test(dynamic)) {
-		return false;
-	}
-	return table.some((l) => /^\s*dependencies\s*=/.test(l));
 }
 
 function escapeSparse(path: string): string {
@@ -139,57 +147,6 @@ function envkeyOf(parts: (string | Buffer)[]): string {
 	return hash.digest("hex").slice(0, 16);
 }
 
-interface Scanned<T> {
-	value: T;
-	end: number;
-}
-
-function readString(text: string, start: number): Scanned<string> | null {
-	const quote = text[start] as string;
-	const triple = text.startsWith(quote.repeat(3), start);
-	const open = triple ? 3 : 1;
-	let i = start + open;
-	while (i < text.length) {
-		if (quote === '"' && text[i] === "\\") {
-			i += 2;
-			continue;
-		}
-		if (triple ? text.startsWith(quote.repeat(3), i) : text[i] === quote) {
-			return { value: text.slice(start + open, i), end: i + open };
-		}
-		if (!triple && text[i] === "\n") return null;
-		i += 1;
-	}
-	return null;
-}
-
-function readStringArray(
-	text: string,
-	start: number,
-): Scanned<string[]> | null {
-	const literals: string[] = [];
-	let depth = 1;
-	let i = start;
-	while (i < text.length) {
-		const ch = text[i];
-		if (ch === "#") {
-			const eol = text.indexOf("\n", i);
-			i = eol === -1 ? text.length : eol;
-		} else if (ch === '"' || ch === "'") {
-			const str = readString(text, i);
-			if (str === null) return null;
-			literals.push(str.value);
-			i = str.end;
-		} else {
-			if (ch === "[") depth += 1;
-			if (ch === "]") depth -= 1;
-			i += 1;
-			if (depth === 0) return { value: literals, end: i };
-		}
-	}
-	return null;
-}
-
 function escapesProject(literal: string): boolean {
 	if (/\\u|\\U/.test(literal)) return true;
 	const path = literal.trim().replaceAll("\\", "/");
@@ -202,52 +159,21 @@ function escapesProject(literal: string): boolean {
 
 /**
  * True when a uv workspace `members` entry could reach outside the project:
- * absolute, drive-lettered, containing a `..` segment, or not parseable. It
- * scans the document string by string and comment by comment, so `]` inside a
- * literal or comment, dotted keys (`workspace.members`) and inline tables are
- * all seen. An unterminated or unreadable members array counts as escaping.
+ * absolute, drive-lettered or containing a `..` segment. TOML that does not
+ * parse, or a members value that is not an array of strings, counts as
+ * escaping, so the env is skipped.
  */
 export function hasEscapingWorkspaceMember(pyproject: string): boolean {
-	let header = "";
-	let lineStart = 0;
-	let i = 0;
-	while (i < pyproject.length) {
-		const ch = pyproject[i];
-		if (ch === "\n") {
-			i += 1;
-			lineStart = i;
-		} else if (ch === "#") {
-			const eol = pyproject.indexOf("\n", i);
-			i = eol === -1 ? pyproject.length : eol;
-		} else if (ch === '"' || ch === "'") {
-			const str = readString(pyproject, i);
-			if (str === null) return true;
-			i = str.end;
-		} else if (ch === "[" && pyproject.slice(lineStart, i).trim() === "") {
-			const match = /^\[\[?([^\]\n]*)\]/.exec(pyproject.slice(i));
-			header = (match?.[1] ?? "").replace(/["'\s]/g, "");
-			i += match?.[0].length ?? 1;
-		} else if (
-			pyproject.startsWith("members", i) &&
-			!/[\w-]/.test(pyproject[i - 1] ?? " ")
-		) {
-			const open = /^members\s*=\s*\[/.exec(pyproject.slice(i));
-			if (open === null) {
-				i += "members".length;
-				continue;
-			}
-			const relevant =
-				header === "tool.uv.workspace" ||
-				pyproject.slice(lineStart, i).includes("workspace");
-			const array = readStringArray(pyproject, i + open[0].length);
-			if (array === null) return true;
-			if (relevant && array.value.some(escapesProject)) return true;
-			i = array.end;
-		} else {
-			i += 1;
-		}
-	}
-	return false;
+	const doc = parseToml(pyproject);
+	if (doc === null) return true;
+	const uv = asTable(asTable(doc.tool)?.uv);
+	const workspace = asTable(uv?.workspace);
+	if (workspace === null || !("members" in workspace)) return false;
+	const members = workspace.members;
+	if (!Array.isArray(members)) return false;
+	return members.some(
+		(member) => typeof member !== "string" || escapesProject(member),
+	);
 }
 
 function allowlistedEnv(env: Record<string, string>): Record<string, string> {

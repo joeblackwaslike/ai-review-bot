@@ -1106,6 +1106,12 @@ describe("hasStaticDependencies", () => {
 		["[tool.x]\ndependencies = ['x']\n", false],
 		["[build-system]\nrequires = []\n", false],
 		["", false],
+		["[project]\n\"dependencies\" = ['x']\n", true],
+		["[project]\n'dynamic' = ['dependencies']\ndependencies = ['x']\n", false],
+		["[project]\nx = [\n[1],\n]\ndependencies = ['x']\n", true],
+		["[project]\ndependencies = ['x'\n", false],
+		["[project]\ndependencies = 'not-an-array'\n", false],
+		["project.dependencies = ['x']\n", true],
 	])("%j -> %s", (text, expected) => {
 		expect(hasStaticDependencies(text)).toBe(expected);
 	});
@@ -1145,6 +1151,16 @@ describe("hasEscapingWorkspaceMember", () => {
 		["[tool.uv.workspace]\nmembers = ['\\..\\x']\n", true],
 		['[tool.uv.workspace]\nmembers = ["C:/x"]\n', true],
 		["[tool.uv.workspace]\nmembers = ['''\n../x\n''']\n", true],
+		['[tool.uv.workspace]\n"members" = ["../x"]\n', true],
+		["[tool.uv.workspace]\n'members' = ['../x']\n", true],
+		['[tool.uv]\nworkspace."members" = ["../x"]\n', true],
+		['[tool.uv.workspace]\n"memb\\u0065rs" = ["../x"]\n', true],
+		['[tool.uv.workspace]\nx = [\n[1],\n]\nmembers = ["../x"]\n', true],
+		['[tool.uv.workspace]\nx = [\n[1],\n]\nmembers = ["a"]\n', false],
+		['[tool.uv.workspace]\nmembers = ["a]b", "c"] # ]\n', false],
+		['[tool.uv.workspace]\nmembers = ["a"]\n[broken\n', true],
+		["not toml at all [[[", true],
+		['[tool.uv.workspace]\nmembers = "../x"\n', false],
 	])("%j -> %s", (text, expected) => {
 		expect(hasEscapingWorkspaceMember(text)).toBe(expected);
 	});
