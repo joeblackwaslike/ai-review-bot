@@ -59,6 +59,8 @@ export interface StrategyResult {
 	agentRuns?: AgentRunEvent[];
 	/** True when the round's abort signal had fired by the end of the run, so tool calls may have been cut off. */
 	toolsAborted?: boolean;
+	/** The model the round was routed to, so saved runs can be checked for a model mismatch between arms. */
+	model?: string;
 	/** Set by spend-matched strategies (a0): what they aimed for and hit. */
 	spend?: {
 		targetUsd: number | null;

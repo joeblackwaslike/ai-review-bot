@@ -1,15 +1,28 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import {
+	chmod,
+	mkdir,
+	mkdtemp,
+	readdir,
+	readFile,
+	rm,
+	stat,
+	writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
 	type GateContext,
+	type GateRound,
 	type GateRun,
 	gateVerdict,
 	isCrossFile,
 	labelFinding,
+	MIN_PAIRED_ROUNDS,
 	pairRuns,
 	runGate,
+	saveGateRun,
+	saveRunProblem,
 	scoreRun,
 } from "./tool-loop-gate.js";
 import type { PostedClaim } from "./types.js";
@@ -174,8 +187,7 @@ const ctx: GateContext = {
 
 const run = (
 	findings: { title: string; line: number; body?: string }[],
-): GateRun => ({
-	strategy: "x",
+): { rounds: GateRound[] } => ({
 	rounds: [
 		{
 			fixtureId: "f",
@@ -244,6 +256,25 @@ describe("gateVerdict", () => {
 		expect(gateVerdict(score(2, 1), score(4, 4)).pass).toBe(false);
 	});
 
+	it("passes when the rejected shares are equal because only a higher share fails", () => {
+		const v = gateVerdict(score(1, 1), score(2, 2));
+		expect(v.baselineRejectedShare).toBe(0.5);
+		expect(v.toolLoopRejectedShare).toBe(0.5);
+		expect(v.pass).toBe(true);
+	});
+
+	it("reports both reasons when fixed is not higher and the share is higher", () => {
+		const v = gateVerdict(score(2, 0), score(1, 1));
+		expect(v.pass).toBe(false);
+		expect(v.reasons).toHaveLength(2);
+		expect(v.reasons[0]).toContain(
+			"cross-file fixed 1 is not above baseline 2",
+		);
+		expect(v.reasons[1]).toContain(
+			"rejected share 0.500 is above baseline 0.000",
+		);
+	});
+
 	it("fails with no evidence when either arm has no labeled cross-file findings", () => {
 		const none = gateVerdict(score(0, 0), score(3, 0));
 		expect(none.pass).toBe(false);
@@ -254,8 +285,7 @@ describe("gateVerdict", () => {
 
 describe("pairRuns", () => {
 	it("keeps only the rounds both arms completed", () => {
-		const mk = (rounds: [string, number][]): GateRun => ({
-			strategy: "s",
+		const mk = (rounds: [string, number][]) => ({
 			rounds: rounds.map(([fixtureId, round]) => ({
 				fixtureId,
 				round,
@@ -282,67 +312,6 @@ describe("pairRuns", () => {
 			"f1",
 			"g0",
 		]);
-	});
-});
-
-describe("runGate", () => {
-	it("scores two saved runs against fixtures and exits 1 on a failed gate", async () => {
-		const dir = await mkdtemp(join(tmpdir(), "gate-"));
-		try {
-			const round = {
-				index: 0,
-				headSha: "h",
-				claims: [
-					claim("c1", "src/a.ts", 10, "missing null check on user lookup"),
-				],
-			};
-			await writeFile(
-				join(dir, "o__r__1__anthropic.json"),
-				JSON.stringify({ owner: "o", repo: "r", rounds: [round] }),
-			);
-			await writeFile(
-				join(dir, "o__r__1__anthropic.labels.json"),
-				JSON.stringify({ labels: [{ claimId: "c1", label: "fixed" }] }),
-			);
-			const finding = {
-				title: "missing null check on user lookup",
-				path: "src/a.ts",
-				line: 10,
-				body: "see src/b.ts",
-			};
-			const save = async (
-				name: string,
-				findings: unknown[],
-				strategy = name,
-			) => {
-				const path = join(dir, name);
-				await writeFile(
-					path,
-					JSON.stringify({
-						strategy,
-						rounds: [{ fixtureId: "o__r__1__anthropic", round: 0, findings }],
-					}),
-				);
-				return path;
-			};
-			const lines: string[] = [];
-			const code = await runGate(
-				await save("baseline", [finding], "a"),
-				await save("tool-loop", [finding]),
-				{
-					fixturesDir: dir,
-					listHeadTree: async () => ["src/a.ts", "src/b.ts"],
-					out: (l) => lines.push(l),
-				},
-			);
-			expect(code).toBe(1);
-			expect(lines).toContain("gate FAIL");
-			expect(lines.join("\n")).toContain("cross-file fixed 1, rejected 0");
-			expect(lines.join("\n")).toContain("1 cross-file");
-			expect(lines.join("\n")).toContain("lexical symbols only");
-		} finally {
-			await rm(dir, { recursive: true, force: true });
-		}
 	});
 });
 
@@ -385,8 +354,7 @@ describe("scoreRun credit", () => {
 		path: "src/a.ts",
 		line: 10,
 	};
-	const twoRounds: GateRun = {
-		strategy: "x",
+	const twoRounds: { rounds: GateRound[] } = {
 		rounds: [
 			{ fixtureId: "f", round: 0, findings: [finding, finding] },
 			{ fixtureId: "f", round: 1, findings: [finding] },
@@ -400,8 +368,11 @@ describe("scoreRun credit", () => {
 	});
 
 	it("credits the same claim again in a separate arm", () => {
+		const otherArm = {
+			rounds: [{ fixtureId: "f", round: 0, findings: [finding] }],
+		};
 		expect(scoreRun(twoRounds, both).fixed).toBe(1);
-		expect(scoreRun(twoRounds, both).fixed).toBe(1);
+		expect(scoreRun(otherArm, both).fixed).toBe(1);
 	});
 
 	it("credits a finding that restates two claims to the first only", () => {
@@ -417,10 +388,7 @@ describe("scoreRun credit", () => {
 			]),
 		};
 		const score = scoreRun(
-			{
-				strategy: "x",
-				rounds: [{ fixtureId: "f", round: 0, findings: [finding] }],
-			},
+			{ rounds: [{ fixtureId: "f", round: 0, findings: [finding] }] },
 			() => twin,
 		);
 		expect(score).toMatchObject({ fixed: 1, rejected: 0 });
@@ -429,7 +397,6 @@ describe("scoreRun credit", () => {
 	it("counts rounds and rounds whose tools were cut off", () => {
 		const score = scoreRun(
 			{
-				strategy: "x",
 				rounds: [
 					{ fixtureId: "f", round: 0, findings: [], toolsAborted: true },
 					{ fixtureId: "f", round: 1, findings: [] },
@@ -441,15 +408,54 @@ describe("scoreRun credit", () => {
 	});
 });
 
-describe("runGate inputs", () => {
-	const setup = async (rounds: number) => {
+const XF_CLAIMS = [
+	{
+		id: "c1",
+		line: 10,
+		title: "missing null check on user lookup",
+		label: "fixed",
+	},
+	{
+		id: "c2",
+		line: 200,
+		title: "off by one in pagination loop",
+		label: "fixed",
+	},
+	{
+		id: "c3",
+		line: 400,
+		title: "race condition in cache invalidation handler",
+		label: "rejected",
+	},
+	{
+		id: "c4",
+		line: 600,
+		title: "unbounded retry loop swallows timeout errors",
+		label: "rejected",
+	},
+];
+
+const xfFinding = (n: number) => {
+	const c = XF_CLAIMS[n - 1] as (typeof XF_CLAIMS)[number];
+	return {
+		title: c.title,
+		path: "src/a.ts",
+		line: c.line,
+		body: "see src/b.ts",
+	};
+};
+
+describe("runGate", () => {
+	const ROUNDS = MIN_PAIRED_ROUNDS + 2;
+
+	const setup = async (rounds = ROUNDS) => {
 		const dir = await mkdtemp(join(tmpdir(), "gate-"));
 		const fixtureRounds = Array.from({ length: rounds }, (_, index) => ({
 			index,
 			headSha: `h${index}`,
 			claims:
 				index === 0
-					? [claim("c1", "src/a.ts", 10, "missing null check on user lookup")]
+					? XF_CLAIMS.map((c) => claim(c.id, "src/a.ts", c.line, c.title))
 					: [],
 		}));
 		await writeFile(
@@ -458,94 +464,472 @@ describe("runGate inputs", () => {
 		);
 		await writeFile(
 			join(dir, "f.labels.json"),
-			JSON.stringify({ labels: [{ claimId: "c1", label: "fixed" }] }),
+			JSON.stringify({
+				labels: XF_CLAIMS.map((c) => ({ claimId: c.id, label: c.label })),
+			}),
 		);
 		const save = async (
 			name: string,
-			strategy: string,
-			ids: [string, number][],
+			over: Partial<GateRun> & {
+				findingsByRound?: Record<number, unknown[]>;
+			} = {},
+			ids: [string, number][] = fixtureRounds.map((r) => ["f", r.index]),
 		) => {
+			const { findingsByRound = {}, ...rest } = over;
 			const path = join(dir, name);
 			await writeFile(
 				path,
 				JSON.stringify({
-					strategy,
+					strategy: name === "a.json" ? "a" : "tool-loop",
+					complete: true,
+					meta: { strategy: "x", model: ["m"], as: null },
+					checkoutUnavailable: [],
+					...rest,
 					rounds: ids.map(([fixtureId, round]) => ({
 						fixtureId,
 						round,
-						findings: [],
+						model: "m",
+						findings: findingsByRound[round] ?? [],
 					})),
 				}),
 			);
 			return path;
 		};
-		return { dir, save };
-	};
-
-	it("lists only the head trees of rounds present in the paired runs", async () => {
-		const { dir, save } = await setup(3);
-		try {
-			const asked: string[] = [];
-			const a = await save("a.json", "a", [
-				["f", 1],
-				["f", 2],
-			]);
-			const b = await save("b.json", "tool-loop", [
-				["f", 1],
-				["f", 2],
-			]);
-			await runGate(a, b, {
-				fixturesDir: dir,
-				listHeadTree: async (_o, _r, sha) => {
-					asked.push(sha);
-					if (sha === "h0") throw new Error("unfetched");
-					return [];
-				},
-				out: () => {},
-			});
-			expect(asked.sort()).toEqual(["h1", "h2"]);
-		} finally {
-			await rm(dir, { recursive: true, force: true });
-		}
-	});
-
-	it("rejects runs labeled as the wrong strategies", async () => {
-		const { dir, save } = await setup(1);
-		try {
+		const gate = async (
+			a: string,
+			b: string,
+			listHeadTree: (
+				o: string,
+				r: string,
+				sha: string,
+			) => Promise<string[]> = async () => ["src/a.ts", "src/b.ts"],
+		) => {
 			const lines: string[] = [];
-			const a = await save("a.json", "a-dm", [["f", 0]]);
-			const b = await save("b.json", "tool-loop", [["f", 0]]);
 			const code = await runGate(a, b, {
 				fixturesDir: dir,
-				listHeadTree: async () => [],
+				listHeadTree,
 				out: (l) => lines.push(l),
 			});
-			expect(code).toBe(2);
-			expect(lines.join("\n")).toContain("gate INVALID");
+			return { code, text: lines.join("\n"), lines };
+		};
+		return { dir, save, gate };
+	};
+
+	const withDir = async (
+		rounds: number,
+		body: (ctx: Awaited<ReturnType<typeof setup>>) => Promise<void>,
+	) => {
+		const ctx = await setup(rounds);
+		try {
+			await body(ctx);
 		} finally {
-			await rm(dir, { recursive: true, force: true });
+			await rm(ctx.dir, { recursive: true, force: true });
 		}
+	};
+
+	it("exits 1 and prints the counts when the tool arm does not fix more", async () => {
+		await withDir(ROUNDS, async ({ save, gate }) => {
+			const same = { 0: [xfFinding(1)] };
+			const { code, lines, text } = await gate(
+				await save("a.json", { findingsByRound: same }),
+				await save("t.json", { findingsByRound: same }),
+			);
+			expect(code).toBe(1);
+			expect(lines).toContain("gate FAIL");
+			expect(text).toContain("cross-file fixed 1, rejected 0");
+			expect(text).toContain("1 cross-file");
+			expect(text).toContain("lexical symbols only");
+		});
 	});
 
-	it("rejects runs over different fixtures", async () => {
-		const { dir, save } = await setup(1);
-		try {
-			const lines: string[] = [];
-			const a = await save("a.json", "a", [["f", 0]]);
-			const b = await save("b.json", "tool-loop", [
-				["f", 0],
-				["g", 0],
-			]);
-			expect(
-				await runGate(a, b, {
-					fixturesDir: dir,
-					listHeadTree: async () => [],
-					out: (l) => lines.push(l),
+	it("exits 0 and prints gate PASS when the tool arm fixes more cross-file findings with a lower rejected share", async () => {
+		await withDir(ROUNDS, async ({ save, gate }) => {
+			const { code, lines } = await gate(
+				await save("a.json", {
+					findingsByRound: { 0: [xfFinding(1), xfFinding(3)] },
 				}),
-			).toBe(2);
-			expect(lines.join("\n")).toContain("only one arm has g");
+				await save("t.json", {
+					findingsByRound: { 0: [xfFinding(1), xfFinding(2), xfFinding(3)] },
+				}),
+			);
+			expect(code).toBe(0);
+			expect(lines).toContain("gate PASS");
+		});
+	});
+
+	it("exits 0 when the rejected shares are equal", async () => {
+		await withDir(ROUNDS, async ({ save, gate }) => {
+			const { code, lines } = await gate(
+				await save("a.json", {
+					findingsByRound: { 0: [xfFinding(1), xfFinding(3)] },
+				}),
+				await save("t.json", {
+					findingsByRound: {
+						0: [xfFinding(1), xfFinding(2), xfFinding(3), xfFinding(4)],
+					},
+				}),
+			);
+			expect(code).toBe(0);
+			expect(lines).toContain("gate PASS");
+		});
+	});
+
+	it("exits 1 and lists both reasons when fixed is not higher and the rejected share is higher", async () => {
+		await withDir(ROUNDS, async ({ save, gate }) => {
+			const { code, text } = await gate(
+				await save("a.json", {
+					findingsByRound: { 0: [xfFinding(1), xfFinding(2)] },
+				}),
+				await save("t.json", {
+					findingsByRound: { 0: [xfFinding(1), xfFinding(3)] },
+				}),
+			);
+			expect(code).toBe(1);
+			expect(text).toContain("is not above baseline");
+			expect(text).toContain("is above baseline");
+		});
+	});
+
+	it("lists only the head trees of rounds present in the paired runs", async () => {
+		await withDir(ROUNDS, async ({ save, gate }) => {
+			const asked: string[] = [];
+			const ids = (from: number): [string, number][] =>
+				Array.from({ length: ROUNDS - from }, (_, i) => ["f", i + from]);
+			const a = await save("a.json", {}, ids(1));
+			const b = await save("t.json", {}, ids(1));
+			await gate(a, b, async (_o, _r, sha) => {
+				asked.push(sha);
+				if (sha === "h0") throw new Error("unfetched");
+				return [];
+			});
+			expect(asked).not.toContain("h0");
+			expect(asked).toHaveLength(ROUNDS - 1);
+		});
+	});
+
+	it("exits 2 for runs labeled as the wrong strategies", async () => {
+		await withDir(ROUNDS, async ({ save, gate }) => {
+			const { code, text } = await gate(
+				await save("a.json", { strategy: "a-dm" }),
+				await save("t.json"),
+			);
+			expect(code).toBe(2);
+			expect(text).toContain("gate INVALID");
+		});
+	});
+
+	it("exits 2 for runs over different fixtures", async () => {
+		await withDir(ROUNDS, async ({ save, gate }) => {
+			const base = Array.from({ length: ROUNDS }, (_, i): [string, number] => [
+				"f",
+				i,
+			]);
+			const { code, text } = await gate(
+				await save("a.json", {}, base),
+				await save("t.json", {}, [...base, ["g", 0]]),
+			);
+			expect(code).toBe(2);
+			expect(text).toContain("only one arm has g");
+		});
+	});
+
+	it("exits 2 when an arm is incomplete and names the reason", async () => {
+		await withDir(ROUNDS, async ({ save, gate }) => {
+			const { code, text } = await gate(
+				await save("a.json"),
+				await save("t.json", {
+					complete: false,
+					stopped: "the cost cap was reached at f",
+				}),
+			);
+			expect(code).toBe(2);
+			expect(text).toContain(
+				"gate INVALID: tool-loop run is incomplete: the cost cap was reached at f",
+			);
+		});
+	});
+
+	it("exits 2 when the baseline arm is incomplete", async () => {
+		await withDir(ROUNDS, async ({ save, gate }) => {
+			const { code, text } = await gate(
+				await save("a.json", {
+					complete: false,
+					stopped: "a round could not be priced",
+				}),
+				await save("t.json"),
+			);
+			expect(code).toBe(2);
+			expect(text).toContain(
+				"gate INVALID: a run is incomplete: a round could not be priced",
+			);
+		});
+	});
+
+	it("exits 2 when the arms ran as different reviewers", async () => {
+		await withDir(ROUNDS, async ({ save, gate }) => {
+			const { code, text } = await gate(
+				await save("a.json", {
+					meta: { strategy: "a", model: ["m"], as: "claude" },
+				}),
+				await save("t.json", {
+					meta: { strategy: "tool-loop", model: ["m"], as: "codex" },
+				}),
+			);
+			expect(code).toBe(2);
+			expect(text).toContain("different reviewers");
+		});
+	});
+
+	it("exits 2 when a paired round used different models in the two arms", async () => {
+		await withDir(ROUNDS, async ({ save, gate }) => {
+			const a = await save("a.json");
+			const t = await save("t.json");
+			const saved = JSON.parse(await readFile(t, "utf8"));
+			saved.rounds[3].model = "other";
+			await writeFile(t, JSON.stringify(saved));
+			const { code, text } = await gate(a, t);
+			expect(code).toBe(2);
+			expect(text).toContain("different models at f#3");
+		});
+	});
+
+	it("exits 2 with fewer than the minimum paired rounds", async () => {
+		await withDir(MIN_PAIRED_ROUNDS - 1, async ({ save, gate }) => {
+			const { code, text } = await gate(
+				await save("a.json"),
+				await save("t.json"),
+			);
+			expect(code).toBe(2);
+			expect(text).toContain(
+				`only ${MIN_PAIRED_ROUNDS - 1} paired rounds, at least ${MIN_PAIRED_ROUNDS} are needed`,
+			);
+		});
+	});
+
+	it("accepts exactly the minimum paired rounds", async () => {
+		await withDir(MIN_PAIRED_ROUNDS, async ({ save, gate }) => {
+			const { code } = await gate(await save("a.json"), await save("t.json"));
+			expect(code).not.toBe(2);
+		});
+	});
+
+	describe("unreadable input", () => {
+		it("exits 2 for a missing run file", async () => {
+			await withDir(ROUNDS, async ({ dir, save, gate }) => {
+				const { code, text } = await gate(
+					join(dir, "missing.json"),
+					await save("t.json"),
+				);
+				expect(code).toBe(2);
+				expect(text).toContain("gate INVALID: cannot read run file");
+			});
+		});
+
+		it("exits 2 for malformed JSON", async () => {
+			await withDir(ROUNDS, async ({ dir, save, gate }) => {
+				const bad = join(dir, "a.json");
+				await writeFile(bad, "{not json");
+				const { code, text } = await gate(bad, await save("t.json"));
+				expect(code).toBe(2);
+				expect(text).toContain("is not valid JSON");
+			});
+		});
+
+		it("exits 2 when rounds is missing", async () => {
+			await withDir(ROUNDS, async ({ dir, save, gate }) => {
+				const bad = join(dir, "a.json");
+				await writeFile(
+					bad,
+					JSON.stringify({
+						strategy: "a",
+						complete: true,
+						meta: { strategy: "a", model: [], as: null },
+						checkoutUnavailable: [],
+					}),
+				);
+				const { code, text } = await gate(bad, await save("t.json"));
+				expect(code).toBe(2);
+				expect(text).toContain("has the wrong shape: rounds");
+			});
+		});
+
+		it("exits 2 when a round lacks fields the gate uses", async () => {
+			await withDir(ROUNDS, async ({ save, gate }) => {
+				const a = await save("a.json");
+				const saved = JSON.parse(await readFile(a, "utf8"));
+				delete saved.rounds[2].findings;
+				await writeFile(a, JSON.stringify(saved));
+				const { code, text } = await gate(a, await save("t.json"));
+				expect(code).toBe(2);
+				expect(text).toContain("has the wrong shape: rounds.2.findings");
+			});
+		});
+
+		it("exits 2 for a fixture id that could leave the fixtures directory", async () => {
+			await withDir(ROUNDS, async ({ save, gate }) => {
+				const a = await save("a.json");
+				const saved = JSON.parse(await readFile(a, "utf8"));
+				saved.rounds[0].fixtureId = "../etc/passwd";
+				await writeFile(a, JSON.stringify(saved));
+				const { code, text } = await gate(a, await save("t.json"));
+				expect(code).toBe(2);
+				expect(text).toContain("rounds.0.fixtureId");
+			});
+		});
+
+		it("exits 2 when the labels file is missing", async () => {
+			await withDir(ROUNDS, async ({ dir, save, gate }) => {
+				await rm(join(dir, "f.labels.json"));
+				const { code, text } = await gate(
+					await save("a.json"),
+					await save("t.json"),
+				);
+				expect(code).toBe(2);
+				expect(text).toContain("gate INVALID: cannot read labels file");
+			});
+		});
+
+		it("exits 2 when the fixture file is missing", async () => {
+			await withDir(ROUNDS, async ({ dir, save, gate }) => {
+				await rm(join(dir, "f.json"));
+				const { code, text } = await gate(
+					await save("a.json"),
+					await save("t.json"),
+				);
+				expect(code).toBe(2);
+				expect(text).toContain("gate INVALID: cannot read fixture");
+			});
+		});
+
+		it("exits 2 when listing the head tree throws", async () => {
+			await withDir(ROUNDS, async ({ save, gate }) => {
+				const { code, text } = await gate(
+					await save("a.json"),
+					await save("t.json"),
+					async () => {
+						throw new Error("could not list o/r at h1: no clone");
+					},
+				);
+				expect(code).toBe(2);
+				expect(text).toContain(
+					"gate INVALID: could not list o/r at h1: no clone",
+				);
+			});
+		});
+	});
+});
+
+describe("saving a run", () => {
+	const run = (complete: boolean, stopped?: string): GateRun => ({
+		strategy: "a",
+		complete,
+		stopped,
+		meta: { strategy: "a", model: ["m"], as: null },
+		checkoutUnavailable: [],
+		rounds: [],
+	});
+
+	const inTmp = async (body: (dir: string) => Promise<void>) => {
+		const dir = await mkdtemp(join(tmpdir(), "saverun-"));
+		try {
+			await body(dir);
 		} finally {
 			await rm(dir, { recursive: true, force: true });
 		}
+	};
+
+	it("writes a complete run to the path", async () => {
+		await inTmp(async (dir) => {
+			const path = join(dir, "run.json");
+			expect(await saveGateRun(path, run(true))).toBe(path);
+			expect(JSON.parse(await readFile(path, "utf8")).complete).toBe(true);
+		});
+	});
+
+	it("does not replace a complete file with an incomplete run and writes a .partial file instead", async () => {
+		await inTmp(async (dir) => {
+			const path = join(dir, "run.json");
+			await saveGateRun(path, run(true));
+			const written = await saveGateRun(
+				path,
+				run(false, "the cost cap was reached"),
+			);
+			expect(written).toBe(`${path}.partial`);
+			expect(JSON.parse(await readFile(path, "utf8")).complete).toBe(true);
+			expect(JSON.parse(await readFile(written, "utf8")).stopped).toBe(
+				"the cost cap was reached",
+			);
+		});
+	});
+
+	it("replaces an incomplete file and an unreadable file with an incomplete run", async () => {
+		await inTmp(async (dir) => {
+			const path = join(dir, "run.json");
+			await writeFile(path, "{broken");
+			expect(await saveGateRun(path, run(false, "x"))).toBe(path);
+			expect(await saveGateRun(path, run(false, "y"))).toBe(path);
+			expect(JSON.parse(await readFile(path, "utf8")).stopped).toBe("y");
+		});
+	});
+
+	it("lets a complete run replace a complete file", async () => {
+		await inTmp(async (dir) => {
+			const path = join(dir, "run.json");
+			await saveGateRun(path, run(true));
+			expect(await saveGateRun(path, { ...run(true), strategy: "b" })).toBe(
+				path,
+			);
+			expect(JSON.parse(await readFile(path, "utf8")).strategy).toBe("b");
+		});
+	});
+
+	it("writes the file with mode 0600 through a uniquely named temp file that is gone afterwards", async () => {
+		await inTmp(async (dir) => {
+			const path = join(dir, "run.json");
+			await saveGateRun(path, run(true));
+			expect((await stat(path)).mode & 0o777).toBe(0o600);
+			expect(await readdir(dir)).toEqual(["run.json"]);
+		});
+	});
+
+	describe("saveRunProblem", () => {
+		it("is undefined for a writable existing directory", async () => {
+			await inTmp(async (dir) => {
+				expect(await saveRunProblem(join(dir, "run.json"))).toBeUndefined();
+			});
+		});
+
+		it("names a directory that does not exist", async () => {
+			await inTmp(async (dir) => {
+				expect(await saveRunProblem(join(dir, "nope", "run.json"))).toContain(
+					"is not writable",
+				);
+			});
+		});
+
+		it("names a directory that is not writable", async () => {
+			await inTmp(async (dir) => {
+				const locked = join(dir, "locked");
+				await mkdir(locked);
+				await chmod(locked, 0o500);
+				try {
+					expect(await saveRunProblem(join(locked, "run.json"))).toContain(
+						"is not writable",
+					);
+				} finally {
+					await chmod(locked, 0o700);
+				}
+			});
+		});
+
+		it("names a parent that is a file", async () => {
+			await inTmp(async (dir) => {
+				const file = join(dir, "file");
+				await writeFile(file, "x");
+				expect(await saveRunProblem(join(file, "run.json"))).toContain(
+					"--save-run directory",
+				);
+			});
+		});
 	});
 });

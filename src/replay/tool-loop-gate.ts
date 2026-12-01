@@ -1,22 +1,84 @@
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { constants } from "node:fs";
+import {
+	access,
+	readFile,
+	rename,
+	rm,
+	stat,
+	writeFile,
+} from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { z } from "zod";
 import { isSameClaim } from "../claim-dedupe.js";
 import type { LiveFinding } from "./live.js";
-import type { LabelFile, PostedClaim, ReplayFixture } from "./types.js";
+import type { PostedClaim } from "./types.js";
 
-export interface GateRound {
-	fixtureId: string;
-	round: number;
-	findings: LiveFinding[];
+export const MIN_PAIRED_ROUNDS = 10;
+
+const SAFE_NAME = /^[\w.-]+$/;
+
+const findingSchema = z.object({
+	title: z.string(),
+	path: z.string().nullable(),
+	line: z.number().nullable(),
+	body: z.string().optional(),
+	severity: z.string().optional(),
+	suppressible: z.boolean().optional(),
+});
+
+const roundSchema = z.object({
+	fixtureId: z.string().regex(SAFE_NAME),
+	round: z.number().int().nonnegative(),
+	model: z.string().optional(),
+	findings: z.array(findingSchema),
 	/** True when the round signal had fired by the end of that round, so tool calls may have been cut off. */
-	toolsAborted?: boolean;
-}
+	toolsAborted: z.boolean().optional(),
+});
 
-/** What one `replay --live --save-run` wrote: the raw findings of one arm. */
-export interface GateRun {
-	strategy: string;
-	rounds: GateRound[];
-}
+const gateRunSchema = z.object({
+	strategy: z.string(),
+	/** True only when the whole run finished: no cap or unpriced stop, no failure, no skipped round. */
+	complete: z.boolean(),
+	stopped: z.string().optional(),
+	meta: z.object({
+		strategy: z.string(),
+		model: z.array(z.string()),
+		as: z.string().nullable(),
+	}),
+	checkoutUnavailable: z.array(
+		z.object({ fixtureId: z.string(), round: z.number().int() }),
+	),
+	rounds: z.array(roundSchema),
+});
+
+const gateFixtureSchema = z.object({
+	owner: z.string(),
+	repo: z.string(),
+	rounds: z.array(
+		z.object({
+			index: z.number().int(),
+			headSha: z.string(),
+			claims: z.array(
+				z.custom<PostedClaim>(
+					(v) =>
+						typeof v === "object" &&
+						v !== null &&
+						typeof (v as { id?: unknown }).id === "string",
+				),
+			),
+		}),
+	),
+});
+
+const gateLabelsSchema = z.object({
+	labels: z.array(z.object({ claimId: z.string(), label: z.string() })),
+});
+
+export type GateRound = z.infer<typeof roundSchema>;
+
+/** What one `replay --live --save-run` wrote: the raw findings of one arm and whether the run finished. */
+export type GateRun = z.infer<typeof gateRunSchema>;
 
 export interface GateContext {
 	claims: PostedClaim[];
@@ -93,7 +155,7 @@ export function labelFinding(
  * duplicate and adds to no outcome.
  */
 export function scoreRun(
-	run: GateRun,
+	run: { rounds: GateRound[] },
 	contextFor: (fixtureId: string, round: number) => GateContext | undefined,
 ): GateScore {
 	const score: GateScore = {
@@ -185,7 +247,10 @@ export function gateVerdict(
 }
 
 /** Keeps only the rounds both arms completed. */
-export function pairRuns(a: GateRun, b: GateRun): [GateRun, GateRun] {
+export function pairRuns<T extends { rounds: GateRound[] }>(
+	a: T,
+	b: T,
+): [T, T] {
 	const key = (r: GateRound) => `${r.fixtureId}#${r.round}`;
 	const inA = new Set(a.rounds.map(key));
 	const inB = new Set(b.rounds.map(key));
@@ -193,6 +258,53 @@ export function pairRuns(a: GateRun, b: GateRun): [GateRun, GateRun] {
 		{ ...a, rounds: a.rounds.filter((r) => inB.has(key(r))) },
 		{ ...b, rounds: b.rounds.filter((r) => inA.has(key(r))) },
 	];
+}
+
+/**
+ * Why a `--save-run` path cannot be written, or `undefined` when its directory exists and is
+ * writable. Checked before the first paid call so a typo does not cost a whole run.
+ */
+export async function saveRunProblem(
+	path: string,
+): Promise<string | undefined> {
+	const dir = dirname(path);
+	try {
+		if (!(await stat(dir)).isDirectory())
+			return `--save-run directory ${dir} is not a directory`;
+		await access(dir, constants.W_OK);
+		return undefined;
+	} catch (err) {
+		return `--save-run directory ${dir} is not writable: ${err instanceof Error ? err.message : String(err)}`;
+	}
+}
+
+async function holdsCompleteRun(path: string): Promise<boolean> {
+	try {
+		const saved = JSON.parse(await readFile(path, "utf8")) as {
+			complete?: unknown;
+		};
+		return saved.complete === true;
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Writes a run through a uniquely named 0600 temp file and a rename. An incomplete run never
+ * replaces a complete one: it goes to `<path>.partial` instead. Returns the path written.
+ */
+export async function saveGateRun(path: string, run: GateRun): Promise<string> {
+	const target =
+		!run.complete && (await holdsCompleteRun(path)) ? `${path}.partial` : path;
+	const tmp = `${target}.${randomUUID()}.tmp`;
+	try {
+		await writeFile(tmp, `${JSON.stringify(run, null, 2)}\n`, { mode: 0o600 });
+		await rename(tmp, target);
+	} catch (err) {
+		await rm(tmp, { force: true });
+		throw err;
+	}
+	return target;
 }
 
 export interface GateDeps {
@@ -203,6 +315,37 @@ export interface GateDeps {
 		headSha: string,
 	) => Promise<string[]>;
 	out: (line: string) => void;
+}
+
+class GateInputError extends Error {}
+
+async function readJson<T>(
+	path: string,
+	schema: z.ZodType<T>,
+	what: string,
+): Promise<T> {
+	let text: string;
+	try {
+		text = await readFile(path, "utf8");
+	} catch (err) {
+		throw new GateInputError(
+			`cannot read ${what} ${path}: ${err instanceof Error ? err.message : String(err)}`,
+		);
+	}
+	let json: unknown;
+	try {
+		json = JSON.parse(text);
+	} catch {
+		throw new GateInputError(`${what} ${path} is not valid JSON`);
+	}
+	const parsed = schema.safeParse(json);
+	if (!parsed.success) {
+		const issue = parsed.error.issues[0];
+		throw new GateInputError(
+			`${what} ${path} has the wrong shape: ${issue?.path.join(".") || "(root)"} ${issue?.message ?? ""}`.trim(),
+		);
+	}
+	return parsed.data;
 }
 
 async function loadContexts(
@@ -217,12 +360,16 @@ async function loadContexts(
 	);
 	const contexts = new Map<string, GateContext>();
 	for (const id of fixtureIds) {
-		const fixture = JSON.parse(
-			await readFile(join(deps.fixturesDir, `${id}.json`), "utf8"),
-		) as ReplayFixture;
-		const labels = JSON.parse(
-			await readFile(join(deps.fixturesDir, `${id}.labels.json`), "utf8"),
-		) as LabelFile;
+		const fixture = await readJson(
+			join(deps.fixturesDir, `${id}.json`),
+			gateFixtureSchema,
+			"fixture",
+		);
+		const labels = await readJson(
+			join(deps.fixturesDir, `${id}.labels.json`),
+			gateLabelsSchema,
+			"labels file",
+		);
 		const claims = fixture.rounds.flatMap((r) => r.claims);
 		const labelOf = new Map(labels.labels.map((l) => [l.claimId, l.label]));
 		for (const round of fixture.rounds) {
@@ -248,60 +395,90 @@ const line = (name: string, s: GateScore): string =>
 const fixtureSet = (run: GateRun): Set<string> =>
 	new Set(run.rounds.map((r) => r.fixtureId));
 
+function armProblem(baseline: GateRun, toolLoop: GateRun): string | undefined {
+	for (const run of [baseline, toolLoop])
+		if (!run.complete)
+			return `${run.strategy} run is incomplete: ${run.stopped ?? "the run did not finish"}`;
+	const inBaseline = fixtureSet(baseline);
+	const inToolLoop = fixtureSet(toolLoop);
+	const onlyOne = [...inBaseline, ...inToolLoop].filter(
+		(id) => inBaseline.has(id) !== inToolLoop.has(id),
+	);
+	if (onlyOne.length > 0)
+		return `the runs cover different fixtures; only one arm has ${[...new Set(onlyOne)].join(", ")}`;
+	if (baseline.meta.as !== toolLoop.meta.as)
+		return `the arms ran as different reviewers (--as): baseline ${baseline.meta.as ?? "none"}, tool loop ${toolLoop.meta.as ?? "none"}`;
+	return undefined;
+}
+
+function modelMismatch(a: GateRun, b: GateRun): string | undefined {
+	const modelOf = new Map(
+		b.rounds.map((r) => [`${r.fixtureId}#${r.round}`, r.model]),
+	);
+	for (const r of a.rounds) {
+		const key = `${r.fixtureId}#${r.round}`;
+		if (modelOf.get(key) !== r.model)
+			return `the arms used different models at ${key}: baseline ${r.model ?? "unrecorded"}, tool loop ${modelOf.get(key) ?? "unrecorded"}`;
+	}
+	return undefined;
+}
+
 /**
  * Reads two saved runs (a baseline run of strategy `a` and a `tool-loop` run), checks they
- * are the expected strategies over the same fixtures, pairs them, scores both against the
- * fixtures' labels and prints the verdict. Returns 0 on pass, 1 on fail and 2 when the
- * inputs are not a valid pair.
+ * are complete runs of the expected strategies over the same fixtures with the same
+ * reviewer and models and at least `MIN_PAIRED_ROUNDS` paired rounds, scores both against
+ * the fixtures' labels and prints the verdict. Returns 0 on pass, 1 on fail and 2 when the
+ * inputs are not a valid pair or cannot be read.
  */
 export async function runGate(
 	baselinePath: string,
 	toolLoopPath: string,
 	deps: GateDeps,
 ): Promise<number> {
-	const read = async (path: string) =>
-		JSON.parse(await readFile(path, "utf8")) as GateRun;
-	const rawBaseline = await read(baselinePath);
-	const rawToolLoop = await read(toolLoopPath);
-	if (rawBaseline.strategy !== "a" || rawToolLoop.strategy !== "tool-loop") {
-		deps.out(
-			`gate INVALID: expected a baseline run of strategy "a" and a tool loop run of strategy "tool-loop", got "${rawBaseline.strategy}" and "${rawToolLoop.strategy}"`,
-		);
+	const invalid = (cause: string) => {
+		deps.out(`gate INVALID: ${cause}`);
 		return 2;
-	}
-	const inBaseline = fixtureSet(rawBaseline);
-	const inToolLoop = fixtureSet(rawToolLoop);
-	const onlyOne = [...inBaseline, ...inToolLoop].filter(
-		(id) => inBaseline.has(id) !== inToolLoop.has(id),
-	);
-	if (onlyOne.length > 0) {
+	};
+	try {
+		const rawBaseline = await readJson(baselinePath, gateRunSchema, "run file");
+		const rawToolLoop = await readJson(toolLoopPath, gateRunSchema, "run file");
+		if (rawBaseline.strategy !== "a" || rawToolLoop.strategy !== "tool-loop")
+			return invalid(
+				`expected a baseline run of strategy "a" and a tool loop run of strategy "tool-loop", got "${rawBaseline.strategy}" and "${rawToolLoop.strategy}"`,
+			);
+		const problem = armProblem(rawBaseline, rawToolLoop);
+		if (problem) return invalid(problem);
+		const [baseline, toolLoop] = pairRuns(rawBaseline, rawToolLoop);
+		const mismatch = modelMismatch(baseline, toolLoop);
+		if (mismatch) return invalid(mismatch);
+		if (baseline.rounds.length < MIN_PAIRED_ROUNDS)
+			return invalid(
+				`only ${baseline.rounds.length} paired rounds, at least ${MIN_PAIRED_ROUNDS} are needed`,
+			);
+		const dropped =
+			rawBaseline.rounds.length -
+			baseline.rounds.length +
+			(rawToolLoop.rounds.length - toolLoop.rounds.length);
+		const contextFor = await loadContexts([baseline, toolLoop], deps);
+		const a = scoreRun(baseline, contextFor);
+		const b = scoreRun(toolLoop, contextFor);
+		const verdict = gateVerdict(a, b);
 		deps.out(
-			`gate INVALID: the runs cover different fixtures; only one arm has ${[...new Set(onlyOne)].join(", ")}`,
+			"note: replay uses lexical symbols only (no Serena), so a pass is not a result for the production tool set. `replay --live` labels findings by v1 repeat-pair matching; this gate uses v2 matching, so the numbers differ.",
 		);
-		return 2;
-	}
-	const [baseline, toolLoop] = pairRuns(rawBaseline, rawToolLoop);
-	const dropped =
-		rawBaseline.rounds.length -
-		baseline.rounds.length +
-		(rawToolLoop.rounds.length - toolLoop.rounds.length);
-	const contextFor = await loadContexts([baseline, toolLoop], deps);
-	const a = scoreRun(baseline, contextFor);
-	const b = scoreRun(toolLoop, contextFor);
-	const verdict = gateVerdict(a, b);
-	deps.out(
-		"note: replay uses lexical symbols only (no Serena), so a pass is not a result for the production tool set. `replay --live` labels findings by v1 repeat-pair matching; this gate uses v2 matching, so the numbers differ.",
-	);
-	deps.out(
-		`gate: ${baseline.rounds.length} paired rounds over ${fixtureSet(baseline).size} fixtures (${dropped} unpaired rounds dropped)`,
-	);
-	deps.out(line(baseline.strategy, a));
-	deps.out(line(toolLoop.strategy, b));
-	if (b.toolsAbortedRounds > 0)
 		deps.out(
-			`WARNING: the tool arm lost tools in ${b.toolsAbortedRounds} rounds, so it partly ran diff-only`,
+			`gate: ${baseline.rounds.length} paired rounds over ${fixtureSet(baseline).size} fixtures (${dropped} unpaired rounds dropped)`,
 		);
-	deps.out(verdict.pass ? "gate PASS" : "gate FAIL");
-	for (const reason of verdict.reasons) deps.out(`  ${reason}`);
-	return verdict.pass ? 0 : 1;
+		deps.out(line(baseline.strategy, a));
+		deps.out(line(toolLoop.strategy, b));
+		if (b.toolsAbortedRounds > 0)
+			deps.out(
+				`WARNING: the tool arm lost tools in ${b.toolsAbortedRounds} rounds, so it partly ran diff-only`,
+			);
+		deps.out(verdict.pass ? "gate PASS" : "gate FAIL");
+		for (const reason of verdict.reasons) deps.out(`  ${reason}`);
+		return verdict.pass ? 0 : 1;
+	} catch (err) {
+		return invalid(err instanceof Error ? err.message : String(err));
+	}
 }

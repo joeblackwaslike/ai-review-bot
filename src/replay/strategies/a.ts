@@ -75,6 +75,7 @@ export async function runAuditStrategy(
 		agentReviews: result.agentReviews,
 		toolCalls: [],
 		agentRuns: result.agentRuns,
+		model: selection.model,
 		wallMs: Date.now() - started,
 	};
 }

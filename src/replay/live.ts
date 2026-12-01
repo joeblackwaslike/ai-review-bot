@@ -62,6 +62,8 @@ export interface LiveRoundReport {
 	findings: LiveFinding[];
 	agentRuns: AgentRunEvent[];
 	toolsAborted: boolean;
+	/** The model the strategy routed this round to, when it reports one. */
+	model?: string;
 	trace: RoundTrace;
 }
 
@@ -77,7 +79,7 @@ export interface LiveReport {
 	stopped?: "cap" | "unpriced";
 }
 
-/** A strategy run that threw. `partial.spentUsd` includes the failing round's estimate, an upper bound since the strategy reported no usage; `partial.rounds` holds only finished rounds. */
+/** A strategy run that threw. `partial.spentUsd` counts the failing round at its estimate. That is an estimate, not an upper bound: the strategy reported no usage, so what the round really cost is unknown and can be higher. `partial.rounds` holds only finished rounds. */
 export class LiveRunError extends Error {
 	constructor(
 		message: string,
@@ -246,6 +248,7 @@ export async function runLiveTier(opts: LiveOptions): Promise<LiveReport> {
 			findings,
 			agentRuns: result.agentRuns ?? [],
 			toolsAborted: result.toolsAborted ?? false,
+			...(result.model ? { model: result.model } : {}),
 			trace: { candidates, posted, usage },
 		};
 		for (const f of findings) {
