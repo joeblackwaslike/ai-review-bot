@@ -142,6 +142,15 @@ async function runLoop(
 	return { result, tools };
 }
 
+const overloaded = () =>
+	new APICallError({
+		message: "overloaded",
+		url: "x",
+		requestBodyValues: {},
+		statusCode: 529,
+		isRetryable: true,
+	});
+
 const until = async (done: () => boolean) => {
 	while (!done()) await new Promise((r) => setImmediate(r));
 };
@@ -398,6 +407,7 @@ describe("runToolAgent", () => {
 			const pending = runLoop(model, {
 				deadlineAtMs: FINAL_RESERVE_MS + 200_000,
 				now: () => t,
+				sleep: async () => {},
 			});
 			const settled = pending.catch(() => undefined);
 			await until(() => calls.length >= 2);
@@ -430,6 +440,7 @@ describe("runToolAgent", () => {
 			});
 			const pending = runLoop(model, {
 				deadlineAtMs: FINAL_RESERVE_MS + 200_000,
+				sleep: async () => {},
 			});
 			await until(() => calls.length >= 4);
 			await vi.advanceTimersByTimeAsync(200_000);
@@ -491,6 +502,179 @@ describe("runToolAgent", () => {
 			});
 		});
 
+		it("waits 1500ms before the single retry", async () => {
+			const sleep = vi.fn(async (_ms: number) => {});
+			const { model, calls } = scripted((i) => {
+				if (i === 0) throw overloaded();
+				return answerStep(finalText("free text"));
+			});
+			const { result } = await runLoop(model, { sleep });
+			expect(sleep).toHaveBeenCalledTimes(1);
+			expect(sleep.mock.calls[0]?.[0]).toBe(1_500);
+			expect(calls).toHaveLength(2);
+			expect(result.run.retries).toBe(1);
+		});
+
+		it("never waits past the time left before the reserve", async () => {
+			const sleep = vi.fn(async (_ms: number) => {});
+			const { model } = scripted((i) => {
+				if (i === 0) throw overloaded();
+				return answerStep(finalText("free text"));
+			});
+			await runLoop(model, { sleep, deadlineAtMs: FINAL_RESERVE_MS + 700 });
+			expect(sleep.mock.calls[0]?.[0]).toBe(700);
+		});
+
+		it("reports zero retries when nothing was retried", async () => {
+			const { model } = scripted(() => answerStep(finalText("free text")));
+			const { result } = await runLoop(model);
+			expect(result.run.retries).toBe(0);
+		});
+
+		it("does not retry a second retryable failure at the same step", async () => {
+			const sleep = vi.fn(async (_ms: number) => {});
+			const { model, calls } = scripted((i) => {
+				if (i < 2) throw overloaded();
+				return answerStep(finalText("free text"));
+			});
+			await expect(runLoop(model, { sleep })).rejects.toThrow("overloaded");
+			expect(calls).toHaveLength(2);
+		});
+
+		it("skips the retry when the time left is within the reserve", async () => {
+			const sleep = vi.fn(async (_ms: number) => {});
+			const { model, calls } = scripted((i) => {
+				if (i === 0) throw overloaded();
+				return answerStep(finalText("free text"));
+			});
+			await expect(
+				runLoop(model, { sleep, deadlineAtMs: FINAL_RESERVE_MS }),
+			).rejects.toThrow("overloaded");
+			expect(calls).toHaveLength(1);
+			expect(sleep).not.toHaveBeenCalled();
+		});
+
+		it("stops waiting for the retry when the run is aborted", async () => {
+			const controller = new AbortController();
+			const { model } = scripted(() => {
+				throw overloaded();
+			});
+			vi.useFakeTimers();
+			const pending = runLoop(model, { signal: controller.signal });
+			const settled = pending.catch((e: unknown) => e);
+			await vi.advanceTimersByTimeAsync(100);
+			controller.abort();
+			const err = await settled;
+			expect(err).toMatchObject({ name: "AbortError" });
+			expect(vi.getTimerCount()).toBe(0);
+		});
+
+		it("counts a failing tool call per tool in the run event", async () => {
+			const { model } = scripted((i) =>
+				i === 0
+					? toolStep(
+							["read_file", { path: "missing-1.ts", ref: "head" }],
+							["read_file", { path: "missing-2.ts", ref: "head" }],
+						)
+					: answerStep(finalText("free text")),
+			);
+			const { result } = await runLoop(model);
+			expect(result.run.calls.read_file?.n).toBe(2);
+			expect(result.run.calls.read_file?.errors).toBe(2);
+		});
+
+		it("does not count a successful tool call as an error", async () => {
+			const { model } = scripted((i) =>
+				i === 0
+					? toolStep(["read_file", { path: "a.ts", ref: "head" }])
+					: answerStep(finalText("free text")),
+			);
+			const { result } = await runLoop(model);
+			expect(result.run.calls.read_file).toMatchObject({ n: 1, errors: 0 });
+		});
+
+		it("turns tools off when the time before the reserve is 14_999ms", async () => {
+			let t = 0;
+			const { model, calls } = scripted((i) => {
+				if (i === 0) {
+					t = 1_000_000 - FINAL_RESERVE_MS - 14_999;
+					return toolStep(["read_file", { path: "a.ts", ref: "head" }]);
+				}
+				return answerStep(finalText("free text"));
+			});
+			await runLoop(model, { deadlineAtMs: 1_000_000, now: () => t });
+			expect(calls[1]?.toolNames).toEqual([]);
+		});
+
+		it("keeps tools on when the time before the reserve is 15_000ms", async () => {
+			let t = 0;
+			const { model, calls } = scripted((i) => {
+				if (i === 0) {
+					t = 1_000_000 - FINAL_RESERVE_MS - 15_000;
+					return toolStep(["read_file", { path: "a.ts", ref: "head" }]);
+				}
+				return answerStep(finalText("free text"));
+			});
+			await runLoop(model, { deadlineAtMs: 1_000_000, now: () => t });
+			expect(calls[1]?.toolNames).toContain("read_file");
+		});
+
+		it("sums cache and reasoning tokens across steps, one of which omits the details", async () => {
+			const { model } = scripted((i) =>
+				i === 0
+					? {
+							...toolStep(["read_file", { path: "a.ts", ref: "head" }]),
+							usage: {
+								inputTokens: {
+									total: 10,
+									noCache: 6,
+									cacheRead: 4,
+									cacheWrite: 2,
+								},
+								outputTokens: { total: 5, text: 3, reasoning: 2 },
+							},
+						}
+					: {
+							...answerStep(finalText("free text")),
+							usage: {
+								inputTokens: { total: 7 },
+								outputTokens: { total: 4 },
+							},
+						},
+			);
+			const { result } = await runLoop(model);
+			expect(result.usage.inputTokens).toBe(17);
+			expect(result.usage.inputTokenDetails.cacheReadTokens).toBe(4);
+			expect(result.usage.inputTokenDetails.cacheWriteTokens).toBe(2);
+			expect(result.usage.outputTokenDetails.reasoningTokens).toBe(2);
+		});
+
+		it("marks a citation-shaped line unverified when no tool was called", async () => {
+			const { model } = scripted(() =>
+				answerStep(finalText('read_file("a.ts", head): a.ts:1-3')),
+			);
+			const { result } = await runLoop(model);
+			expect(result.run.unverified).toBe(1);
+			expect(result.run.cited).toBe(0);
+			expect(result.review.general_findings[0]?.evidence).toMatch(
+				/^unverified:/,
+			);
+		});
+
+		it("leaves no timer behind after a rejected run", async () => {
+			const { model } = scripted(() => {
+				throw new APICallError({
+					message: "bad request",
+					url: "x",
+					requestBodyValues: {},
+					statusCode: 400,
+					isRetryable: false,
+				});
+			});
+			await expect(runLoop(model)).rejects.toThrow("bad request");
+			expect(vi.getTimerCount()).toBe(0);
+		});
+
 		it("leaves no timer behind after a successful run", async () => {
 			const { model } = scripted(() => answerStep(finalText("free text")));
 			await runLoop(model);
@@ -516,6 +700,7 @@ describe("runToolAgent", () => {
 			expect(calls[2]?.toolNames).toEqual([]);
 			expect(result.exhausted).toBe("deadline");
 			expect(result.steps).toBe(2);
+			expect(vi.getTimerCount()).toBe(0);
 		});
 	});
 });
@@ -646,6 +831,31 @@ describe("runAgent with the tool loop", () => {
 			abortSignal: controller.signal,
 		});
 		expect(out).toEqual({ status: "skipped", skillPath: "code-reviewer.md" });
+	});
+
+	it("keeps the usage of finished steps on the skipped outcome when aborted mid-run", async () => {
+		REVIEWER_TUNING.toolLoop = true;
+		const flush = new AbortController();
+		const { model } = scripted((i, signal) => {
+			if (i === 0) {
+				return toolStep(["read_file", { path: "a.ts", ref: "head" }]);
+			}
+			return new Promise((_resolve, reject) => {
+				signal?.addEventListener("abort", () =>
+					reject(new DOMException("aborted", "AbortError")),
+				);
+				flush.abort();
+			});
+		});
+		modelRef.current = model;
+		const out = await runAgent("code-reviewer.md", "SHARED", selection, "", {
+			tools: await toolEnv(),
+			deadline: { atMs: Date.now() + 600_000 },
+			flush: flush.signal,
+		});
+		expect(out).toMatchObject({ status: "skipped" });
+		if (out.status !== "skipped") return;
+		expect(out.usage?.promptTokens).toBeGreaterThan(0);
 	});
 
 	it.each([

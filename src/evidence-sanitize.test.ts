@@ -113,3 +113,21 @@ describe("neutralizeEvidenceMarkup", () => {
 		expect(() => clean("[".repeat(100_000))).not.toThrow();
 	});
 });
+
+describe("neutralizeEvidenceMarkup issue references and format characters", () => {
+	it("breaks a bare issue reference with a zero-width space", () => {
+		expect(clean("see #123 now")).toBe("see #\u200b123 now");
+	});
+
+	it("breaks a cross-repo issue reference", () => {
+		expect(clean("see owner/repo#5")).toBe("see owner/repo#\u200b5");
+	});
+
+	it("leaves a hash not followed by a digit alone", () => {
+		expect(clean("C# and #foo")).toBe("C# and #foo");
+	});
+
+	it("strips bidi overrides and other format characters", () => {
+		expect(clean("a\u202eb\u200dc\u2066d\ufeffe")).toBe("abcde");
+	});
+});

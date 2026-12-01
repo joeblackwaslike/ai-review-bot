@@ -482,16 +482,25 @@ describe("buildReviewComments", () => {
 			);
 		});
 
-		it("caps an over-long line at 200 code points with an ellipsis, without cutting a surrogate pair", () => {
+		it("caps an over-long unverified line at 80 code points with an ellipsis, without cutting a surrogate pair", () => {
 			const long = `unverified: ${"😀".repeat(300)}`;
 			const body = render(long);
 			const line = body.split("\n\n").find((p) => p.startsWith("*unverified"));
 			const inner = Array.from(line ?? "").slice(1, -1);
 			expect(inner.at(-1)).toBe("…");
-			expect(inner).toHaveLength(201);
+			expect(inner).toHaveLength(81);
 			expect(inner.slice(0, -1).join("")).toBe(
-				Array.from(long).slice(0, 200).join(""),
+				Array.from(long).slice(0, 80).join(""),
 			);
+		});
+
+		it("keeps the 200 code point cap for grammar-parsed evidence", () => {
+			const path = `${"x".repeat(150)}.ts`;
+			const long = `read_file("${path}", head): ${path}:1-2`;
+			const line = render(long)
+				.split("\n\n")
+				.find((p) => p.startsWith("*read_file"));
+			expect(Array.from(line ?? "").slice(1, -1)).toHaveLength(201);
 		});
 
 		it("leaves free-text evidence out of the comment, as before", () => {
@@ -11420,14 +11429,18 @@ describe("classified agent failures with usage", () => {
 		expect((out as { usage?: unknown }).usage).toBeUndefined();
 	});
 
-	it("keeps a deadline abort as skipped with no usage", async () => {
+	it("keeps a deadline abort as skipped and carries the usage the failure reported", async () => {
 		const c = new AbortController();
 		c.abort();
 		mockGenerateObject.mockRejectedValue(noObject("length", "{"));
 		const out = await runAgent("code-reviewer.md", "S", sel, "", {
 			abortSignal: c.signal,
 		});
-		expect(out).toEqual({ status: "skipped", skillPath: "code-reviewer.md" });
+		expect(out).toEqual({
+			status: "skipped",
+			skillPath: "code-reviewer.md",
+			usage: { promptTokens: 700, completionTokens: 30 },
+		});
 	});
 
 	it("bills usage under the provider-qualified model id", async () => {

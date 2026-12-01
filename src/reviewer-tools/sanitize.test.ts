@@ -90,7 +90,7 @@ describe("evidence line sanitizing", () => {
 
 	it("renders an unverified note with an image or external link without live markup", () => {
 		const body = render(
-			"unverified: ![x](https://evil.example/p.png) [a](https://evil.example/a) https://evil.example/b <b>x</b> https://github.com/o/r",
+			"unverified: https://github.com/o/r ![x](https://evil.example/p.png) [a](https://evil.example/a) https://evil.example/b <b>x</b>",
 		);
 		const line = evidenceLineOf(body);
 		expect(line).not.toContain("evil.example");

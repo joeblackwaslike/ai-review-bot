@@ -23,6 +23,7 @@ export interface CheckedEvidence {
 
 const MAX_LINE_LENGTH = 500;
 const UNVERIFIED = "unverified: citation not found in call";
+export const UNVERIFIED_LEAD = /^\s*unverified:/i;
 const TOOL_CALL = new RegExp(`(?<![.\\w])(${TOOL_NAMES.join("|")})\\s*\\(`);
 const CITATION_TAIL = /\)\s*:\s*[^\s:]+:\d/;
 const PRIMARY_ARG: Record<string, string> = {

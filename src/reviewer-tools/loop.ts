@@ -10,7 +10,7 @@ import {
 } from "ai";
 import { attachFinishedUsage } from "../agent-failure.js";
 import type { ModelReview, ModelReviewSchema } from "../review.js";
-import { checkEvidence } from "./evidence.js";
+import { checkEvidence, UNVERIFIED_LEAD } from "./evidence.js";
 import type { CallLedger } from "./ledger.js";
 import type { createReviewerTools, Readiness } from "./tool-set.js";
 
@@ -20,6 +20,7 @@ const MIN_FINAL_STEP_MS = 15_000;
 export const MAX_STEPS = 12;
 const MIN_TOOL_WINDOW_MS = 30_000;
 const MIN_TOOL_STEP_MS = 15_000;
+const RETRY_DELAY_MS = 1_500;
 
 export type ExhaustedReason = "deadline" | "steps" | "calls";
 
@@ -28,7 +29,11 @@ export interface AgentRunEvent {
 	steps: number;
 	modelMs: number[];
 	toolMs: number[];
-	calls: Record<string, { n: number; ms: number; bytes: number }>;
+	calls: Record<
+		string,
+		{ n: number; ms: number; bytes: number; errors: number }
+	>;
+	retries: number;
 	exhausted?: ExhaustedReason;
 	findings: number;
 	cited: number;
@@ -58,6 +63,7 @@ export interface ToolAgentArgs {
 	deadlineAtMs: number;
 	schema: typeof ModelReviewSchema;
 	now?: () => number;
+	sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
 	signal?: AbortSignal;
 	maxOutputTokens?: number;
 	providerOptions?: Parameters<typeof generateText>[0]["providerOptions"];
@@ -114,6 +120,39 @@ function raceAbort<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
 	});
 }
 
+function sleepMs(ms: number, signal?: AbortSignal): Promise<void> {
+	return new Promise<void>((resolve, reject) => {
+		const abort = () => {
+			clearTimeout(timer);
+			reject(new DOMException("aborted", "AbortError"));
+		};
+		const timer = setTimeout(() => {
+			signal?.removeEventListener("abort", abort);
+			resolve();
+		}, ms);
+		if (signal?.aborted) return abort();
+		signal?.addEventListener("abort", abort, { once: true });
+	});
+}
+
+function isToolErrorResult(out: unknown): boolean {
+	if (typeof out !== "string") return false;
+	const start = out.indexOf("\n");
+	const end = out.lastIndexOf("\n");
+	if (start < 0 || end <= start) return false;
+	try {
+		const parsed: unknown = JSON.parse(out.slice(start + 1, end));
+		return (
+			typeof parsed === "object" &&
+			parsed !== null &&
+			typeof (parsed as { error?: unknown }).error === "string" &&
+			typeof (parsed as { message?: unknown }).message === "string"
+		);
+	} catch {
+		return false;
+	}
+}
+
 const retryable = (err: unknown) =>
 	APICallError.isInstance(err) && err.isRetryable;
 
@@ -134,7 +173,7 @@ function checkFindings(
 			.find((checked) => checked.verified === true);
 		const checked = verified ?? checkEvidence(evidence, undefined, ledger);
 		if (checked.verified === true) cited += 1;
-		else if (checked.verified === false || /^\s*unverified:/i.test(evidence)) {
+		else if (checked.verified === false || UNVERIFIED_LEAD.test(evidence)) {
 			unverified += 1;
 		}
 		return checked.evidence;
@@ -159,15 +198,18 @@ function checkFindings(
  * Run one agent through the tool loop: `generateText` with structured output, tools offered only
  * while their head capability is ready, and tools switched off once the time before the reserve
  * is short, the 12-step ceiling is reached on its last step, or the call cap is spent. The
- * final step always runs tool-free, with the time left before the deadline (at least 15s, at most the reserve) as its model timeout. An agent that starts
- * with less than the reserve plus 30s makes one tool-free call. A tool step that outlives the time
- * left before the reserve is cut off and answered tool-free from the steps that finished. Each
- * finding's evidence line is checked against the call ledger.
+ *final step always runs tool-free, with the time left before the deadline (at least 15s, at most the reserve) as its model timeout. An agent that starts
+ * with less than the reserve plus 30s makes one tool-free call. The step timer bounds the model
+ * call only, not the tools: each tool has its own 30s timeout. A model call that outlives the time
+ * left before the reserve is cut off and answered tool-free from the steps that finished. A
+ * retryable API failure is retried once, after a short delay that never runs past the reserve.
+ * Each finding's evidence line is checked against the call ledger.
  */
 export async function runToolAgent(
 	args: ToolAgentArgs,
 ): Promise<ToolAgentResult> {
 	const now = args.now ?? Date.now;
+	const sleep = args.sleep ?? sleepMs;
 	const { tools, deadlineAtMs } = args;
 	const startedLate =
 		deadlineAtMs - now() < FINAL_RESERVE_MS + MIN_TOOL_WINDOW_MS;
@@ -201,6 +243,7 @@ export async function runToolAgent(
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let accumulated: ModelMessage[] = [];
 	let closed = false;
+	let retries = 0;
 
 	const model = wrapLanguageModel({
 		model: args.model,
@@ -230,16 +273,19 @@ export async function runToolAgent(
 				execute: async (input: never, options: never) => {
 					const start = now();
 					let bytes = 0;
+					let failed = false;
 					try {
 						const out = await def.execute?.(input, options);
 						if (typeof out === "string") bytes = Buffer.byteLength(out);
+						failed = isToolErrorResult(out);
 						return out;
 					} finally {
 						const end = now();
 						spans.push({ start, end });
-						const entry = calls[name] ?? { n: 0, ms: 0, bytes: 0 };
+						const entry = calls[name] ?? { n: 0, ms: 0, bytes: 0, errors: 0 };
 						calls[name] = entry;
 						entry.n += 1;
+						if (failed) entry.errors += 1;
 						entry.ms += end - start;
 						entry.bytes += bytes;
 					}
@@ -312,6 +358,7 @@ export async function runToolAgent(
 		modelMs,
 		toolMs,
 		calls,
+		retries,
 		...(exhausted && { exhausted }),
 		findings: checked
 			? checked.review.general_findings.length +
@@ -340,6 +387,11 @@ export async function runToolAgent(
 					deadlineAtMs - now() > FINAL_RESERVE_MS
 				) {
 					retriedAt = completed;
+					retries = 1;
+					await sleep(
+						Math.min(RETRY_DELAY_MS, deadlineAtMs - now() - FINAL_RESERVE_MS),
+						args.signal,
+					);
 				} else {
 					throw err;
 				}

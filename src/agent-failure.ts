@@ -160,8 +160,8 @@ export function attachFinishedUsage(
 		cacheReadTokens?: number;
 	},
 ): void {
-	if (typeof err === "object" && err !== null) {
-		(err as Record<symbol, unknown>)[FINISHED_USAGE] = usage;
+	if (typeof err === "object" && err !== null && Object.isExtensible(err)) {
+		Reflect.set(err, FINISHED_USAGE, usage);
 	}
 }
 
@@ -189,7 +189,7 @@ function finishedUsageOf(err: unknown): ErrorUsage | undefined {
 	};
 }
 
-/** Tokens the SDK attached to a failed generation or, when a tool loop attached its finished steps (which already include the failing step), those alone, mapped to the app's names. */
+/** Tokens the SDK attached to a failed generation or, when a tool loop attached its finished steps, those alone (they already include the failing step only when its output failed to parse), mapped to the app's names. */
 export function usageFromError(err: unknown): ErrorUsage | undefined {
 	return finishedUsageOf(err) ?? sdkUsageFromError(err);
 }

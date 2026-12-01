@@ -104,7 +104,7 @@ import {
 	type ReviewerId,
 	reviewerFromLegacy,
 } from "./reviewer-id.js";
-import { parseEvidence } from "./reviewer-tools/evidence.js";
+import { parseEvidence, UNVERIFIED_LEAD } from "./reviewer-tools/evidence.js";
 import {
 	AGENT_DEADLINE_MS,
 	type AgentRunEvent,
@@ -375,7 +375,7 @@ export type AgentOutcome =
 			stack?: string;
 	  }
 	/** Never started: the run was out of wall-clock before its turn came up. */
-	| { status: "skipped"; skillPath: string };
+	| { status: "skipped"; skillPath: string; usage?: TokenUsage };
 
 /** One run of one agent; `attempt` 2 is the single retry. */
 export interface AgentAttempt {
@@ -800,7 +800,11 @@ export async function runAgent(
 			console.warn("agent aborted: review time budget exhausted", {
 				skillPath,
 			});
-			return { status: "skipped", skillPath };
+			const spent = usageFromError(err);
+			if (spent) {
+				console.warn("aborted agent used tokens", { skillPath, ...spent });
+			}
+			return { status: "skipped", skillPath, ...(spent && { usage: spent }) };
 		}
 		const refusal = classifyRefusal(err);
 		if (refusal === "quota_exhausted") {
@@ -1588,8 +1592,8 @@ function withFingerprints<T extends ModelInlineComment>(
 	}));
 }
 
-const UNVERIFIED_LEAD = /^\s*unverified:/i;
 const MAX_EVIDENCE_CODE_POINTS = 200;
+const MAX_UNVERIFIED_CODE_POINTS = 80;
 
 function evidenceLine(comment: ModelInlineComment): string {
 	const { evidence } = comment;
@@ -1599,13 +1603,17 @@ function evidenceLine(comment: ModelInlineComment): string {
 	) {
 		return "";
 	}
+	const limit =
+		parseEvidence(evidence) === undefined
+			? MAX_UNVERIFIED_CODE_POINTS
+			: MAX_EVIDENCE_CODE_POINTS;
 	const flat = neutralizeEvidenceMarkup(
 		stripForgedFpMarkers(evidence).replace(/\s+/g, " ").trim(),
 	);
 	const points = Array.from(flat);
 	const capped =
-		points.length > MAX_EVIDENCE_CODE_POINTS
-			? `${points.slice(0, MAX_EVIDENCE_CODE_POINTS).join("").trimEnd()}…`
+		points.length > limit
+			? `${points.slice(0, limit).join("").trimEnd()}…`
 			: flat;
 	const escaped = capped.replace(/[\\*`[\]]/g, "\\$&").replace(/@/g, "@\u200b");
 	return escaped ? `\n\n*${escaped}*` : "";
@@ -3039,7 +3047,10 @@ async function buildReviewInner(
 	// Every attempt is billed to its own agent's model, including a failed
 	// first attempt whose retry then succeeded.
 	for (const { skill, outcome: o } of attempts) {
-		if ((o.status === "ok" || o.status === "error") && o.usage) {
+		if (
+			(o.status === "ok" || o.status === "error" || o.status === "skipped") &&
+			o.usage
+		) {
 			bill(billedModelOfSkill(skill), o.usage);
 		}
 	}
