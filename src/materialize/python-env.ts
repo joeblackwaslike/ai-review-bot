@@ -23,6 +23,7 @@ const INDEX_OPTION_RE =
 	/^(?:--(?:index-url|extra-index-url|find-links|no-index)\b|-[if])/;
 /** Default wait for an env build lock: longer than 7 sequential 10 minute uv runs. */
 export const ENV_LOCK_TIMEOUT_MS = 90 * 60 * 1000;
+const PYTHON_VERSION_RE = /^[A-Za-z]*[0-9][A-Za-z0-9._+-]*$/;
 const DEGRADED_UNREADABLE = "degraded-unreadable";
 const VCS_RE = /(?:^|[\s@])(?:git|hg|svn|bzr)\+/;
 const DIRECT_REFERENCE_RE = /^\S+\s*@\s*(\S+)/;
@@ -131,6 +132,16 @@ export function hasStaticDependencies(pyproject: string): boolean {
 	return !(
 		Array.isArray(project.dynamic) && project.dynamic.includes("dependencies")
 	);
+}
+
+function pinnedVersion(bytes: Buffer): string | null | undefined {
+	const first = bytes
+		.toString("utf8")
+		.split("\n")
+		.map((line) => line.replace(/#.*$/, "").trim())
+		.find((line) => line !== "");
+	if (first === undefined) return null;
+	return PYTHON_VERSION_RE.test(first) ? first : undefined;
 }
 
 function compileDependenciesAreSafe(pyproject: string): boolean {
@@ -391,10 +402,9 @@ async function ensureUnguarded(
 	if (selection.format === "uv" && hasEscapingWorkspaceMember(pyproject)) {
 		return skipped(selection.pyroot, "unsupported-workspace-member");
 	}
-	const pythonVersion =
-		selection.format === "uv" && tree.includes(inRoot(".python-version"))
-			? await gitShow(ctx, a.trustedSha, inRoot(".python-version"))
-			: Buffer.alloc(0);
+	const pythonVersion = tree.includes(inRoot(".python-version"))
+		? await gitShow(ctx, a.trustedSha, inRoot(".python-version"))
+		: Buffer.alloc(0);
 	const flags = {
 		uv: UV_FLAGS,
 		requirements: PIP_FLAGS,
@@ -440,6 +450,7 @@ async function ensureUnguarded(
 					env,
 					envDir,
 					stage,
+					pythonVersion,
 				});
 			} finally {
 				cleanup = await removeStage(ctx, stage, selection.format === "uv");
@@ -531,6 +542,7 @@ interface BuildArgs {
 	env: Record<string, string>;
 	envDir: string;
 	stage: string;
+	pythonVersion: Buffer;
 }
 
 async function buildPythonEnv(
@@ -636,6 +648,9 @@ async function buildPip(
 		await writeFile(join(b.stage, file), bytes);
 		staged.set(file, bytes.toString("utf8"));
 	}
+	if (b.pythonVersion.length > 0) {
+		await writeFile(join(b.stage, ".python-version"), b.pythonVersion);
+	}
 	let requirements = [...staged.keys()];
 	if (selection.format === "compile") {
 		if (!compileDependenciesAreSafe(staged.get("pyproject.toml") ?? "")) {
@@ -664,7 +679,14 @@ async function buildPip(
 		const reason = classifyRequirements(staged);
 		if (reason !== null) return { ok: false, reason };
 	}
-	await runTool(b.uvBin, ["venv", b.envDir], { cwd: b.stage, env: b.env });
+	const pin = pinnedVersion(b.pythonVersion);
+	if (pin === undefined)
+		return { ok: false, reason: "unsupported-python-version" };
+	await runTool(
+		b.uvBin,
+		["venv", ...(pin === null ? [] : ["--python", pin]), b.envDir],
+		{ cwd: b.stage, env: b.env },
+	);
 	try {
 		await runTool(
 			b.uvBin,

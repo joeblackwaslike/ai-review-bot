@@ -1587,3 +1587,67 @@ ${extra}
 		);
 	});
 });
+
+describe("ensurePythonEnv .python-version on the pip paths", () => {
+	beforeEach(async () => {
+		const links = await scratch("wheels");
+		await buildDist("wheel", "tinywheel", links);
+		useLocalIndex(links);
+	});
+
+	it("hashes a root .python-version into the requirements key", async () => {
+		const a = await run(
+			await publish({
+				"requirements.txt": "tinywheel==1.0.0\n",
+				".python-version": "3",
+			}),
+		);
+		const b = await run(await publish({ ".python-version": "3\n" }), {
+			runId: "run2",
+		});
+		expect(a.status).toBe("ready");
+		expect(b.envDir).not.toBe(a.envDir);
+	});
+
+	it("builds the requirements env with the pinned interpreter, so an unsatisfiable pin skips", async () => {
+		const sha = await publish({
+			"requirements.txt": "tinywheel==1.0.0\n",
+			".python-version": "3.99\n",
+		});
+		const result = await run(sha);
+		expect(result.status).toBe("skipped");
+		expect(result.reason).toMatch(/^uv-failed: /);
+	});
+
+	it("rejects a .python-version that names a path instead of a version", async () => {
+		const sha = await publish({
+			"requirements.txt": "tinywheel==1.0.0\n",
+			".python-version": "/usr/bin/python3\n",
+		});
+		expect(await run(sha)).toMatchObject({
+			status: "skipped",
+			reason: "unsupported-python-version",
+		});
+	});
+
+	it("honors the pin on the compile path and hashes it into the key", async () => {
+		const pyproject = `[project]
+name = "app"
+version = "0.1.0"
+requires-python = ">=3.9"
+dependencies = ["tinywheel==1.0.0"]
+`;
+		const a = await run(
+			await publish({ "pyproject.toml": pyproject, ".python-version": "3" }),
+		);
+		const b = await run(await publish({ ".python-version": "3\n" }), {
+			runId: "run2",
+		});
+		expect(a.status).toBe("ready");
+		expect(b.envDir).not.toBe(a.envDir);
+		const pinned = await run(await publish({ ".python-version": "3.99\n" }), {
+			runId: "run3",
+		});
+		expect(pinned.status).toBe("skipped");
+	});
+});
