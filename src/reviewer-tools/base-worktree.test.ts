@@ -140,14 +140,19 @@ describe("createBaseWorktree", () => {
 	it("reports a build failure no caller observed through onBuildError", async () => {
 		vi.useFakeTimers();
 		const gate = deferred<string>();
+		const started = deferred<void>();
 		const onBuildError = vi.fn();
 		const wt = createBaseWorktree({
-			build: () => gate.promise,
+			build: () => {
+				started.resolve();
+				return gate.promise;
+			},
 			markerPath,
 			waitMs: 20_000,
 			onBuildError,
 		});
 		const first = wt.get();
+		await started.promise;
 		await vi.advanceTimersByTimeAsync(20_000);
 		expect(await first).toBe("warming_up");
 		const error = new Error("late failure");
@@ -159,10 +164,14 @@ describe("createBaseWorktree", () => {
 	it("does not let a throwing onBuildError escape as an unhandled rejection", async () => {
 		vi.useFakeTimers();
 		const gate = deferred<string>();
+		const started = deferred<void>();
 		const unhandled = vi.fn();
 		process.on("unhandledRejection", unhandled);
 		const wt = createBaseWorktree({
-			build: () => gate.promise,
+			build: () => {
+				started.resolve();
+				return gate.promise;
+			},
 			markerPath,
 			waitMs: 20_000,
 			onBuildError: () => {
@@ -170,6 +179,7 @@ describe("createBaseWorktree", () => {
 			},
 		});
 		const first = wt.get();
+		await started.promise;
 		await vi.advanceTimersByTimeAsync(20_000);
 		await first;
 		gate.reject(new Error("late failure"));
