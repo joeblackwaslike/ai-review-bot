@@ -647,6 +647,7 @@ async function buildUv(
 			"--frozen",
 			"--no-install-local",
 			"--no-build",
+			"--all-packages",
 			"--all-groups",
 			...(allExtras ? ["--all-extras"] : []),
 			...skip.flatMap((pkg) => ["--no-install-package", pkg]),

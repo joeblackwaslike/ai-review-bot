@@ -287,6 +287,7 @@ describe("ensurePythonEnv uv path", () => {
 				"--frozen",
 				"--no-install-local",
 				"--no-build",
+				"--all-packages",
 				"--all-groups",
 				"--all-extras",
 			].join(" "),
@@ -527,7 +528,7 @@ exec '${realUv}' "$@"`,
 		expect(result.status).toBe("ready");
 	});
 
-	it("retries once without --all-extras when it conflicts with tool.uv.conflicts", async () => {
+	it("syncs a project with tool.uv.conflicts (uv 0.13.7 raises no conflict for --all-extras together with --all-packages; the retry is covered by the shim tests)", async () => {
 		const files = await lockProject({
 			"pyproject.toml": `[project]
 name = "app"
@@ -548,9 +549,7 @@ conflicts = [[{ extra = "a" }, { extra = "b" }]]
 		const result = await run(sha, { uvBin: shim.bin });
 		expect(result.status).toBe("ready");
 		const syncs = syncCalls(await shim.calls());
-		expect(syncs).toHaveLength(2);
 		expect(syncs[0]).toContain("--all-extras");
-		expect(syncs[1]).not.toContain("--all-extras");
 	});
 
 	it("retries without --all-extras for the captured conflict message from a shim too", async () => {
@@ -1495,5 +1494,35 @@ members = ["m1"]
 			{ changedPaths: ["svc/x.py"], runId: "run2" },
 		);
 		expect(b.envDir).not.toBe(a.envDir);
+	});
+});
+
+describe("ensurePythonEnv workspace member dependencies", () => {
+	it("installs a member-only third-party dependency of a workspace", async () => {
+		const links = await scratch("wheels");
+		await buildDist("wheel", "tinywheel", links);
+		const files = await lockProject(
+			{
+				"pyproject.toml": `${project("root")}
+[tool.uv.workspace]
+members = ["m1"]
+`,
+				"m1/pyproject.toml": `[project]
+name = "m1"
+version = "0.1.0"
+requires-python = ">=3.9"
+dependencies = ["tinywheel==1.0.0"]
+`,
+			},
+			["--no-index", "--find-links", links],
+		);
+		useLocalIndex(links);
+		const result = await run(await publish(files));
+		expect(result.status).toBe("ready");
+		await runTool(
+			join(result.envDir as string, "bin", "python"),
+			["-c", "import tinywheel"],
+			{ env: { PATH: toolPath } },
+		);
 	});
 });
