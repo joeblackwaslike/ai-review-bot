@@ -64,6 +64,14 @@ describe("safeGlob", () => {
 		expect(safeGlob("!x")).toMatchObject({ error: "bad_args" });
 	});
 
+	it.each([
+		"a\0b",
+		"a\nb",
+		"a\x7fb",
+	])("rejects a glob with a control character %j", (glob) => {
+		expect(safeGlob(glob)).toMatchObject({ error: "bad_args" });
+	});
+
 	it("passes through a normal glob and undefined", () => {
 		expect(safeGlob("src/**/*.ts")).toEqual({ ok: true, glob: "src/**/*.ts" });
 		expect(safeGlob(undefined)).toEqual({ ok: true });
@@ -73,26 +81,31 @@ describe("safeGlob", () => {
 describe("escapeGlobPath", () => {
 	it("escapes every glob metacharacter so the path matches only itself", () => {
 		expect(escapeGlobPath("a*b?c[d]e{f}.ts")).toBe(
-			"a\\*b\\?c\\[d\\]e\\{f\\}.ts",
+			"/a\\*b\\?c\\[d\\]e\\{f\\}.ts",
 		);
 	});
 
 	it.each([
-		["!neg.ts", "\\!neg.ts"],
-		["#comment.ts", "\\#comment.ts"],
+		["!neg.ts", "/\\!neg.ts"],
+		["#comment.ts", "/\\#comment.ts"],
 	])("escapes a leading %j", (input, expected) => {
 		expect(escapeGlobPath(input)).toBe(expected);
 	});
 
 	it("leaves ! and # alone when they are not leading", () => {
-		expect(escapeGlobPath("a!b#c.ts")).toBe("a!b#c.ts");
+		expect(escapeGlobPath("a!b#c.ts")).toBe("/a!b#c.ts");
 	});
 
 	it("escapes a backslash", () => {
-		expect(escapeGlobPath("a\\b")).toBe("a\\\\b");
+		expect(escapeGlobPath("a\\b")).toBe("/a\\\\b");
 	});
 
-	it("leaves an ordinary path unchanged", () => {
+	it("leaves a nested ordinary path unchanged", () => {
 		expect(escapeGlobPath("src/a-b_c.test.ts")).toBe("src/a-b_c.test.ts");
+	});
+
+	it("anchors a root-level path so it does not match at any depth", () => {
+		expect(escapeGlobPath("README.md")).toBe("/README.md");
+		expect(escapeGlobPath("x/!neg.ts")).toBe("x/!neg.ts");
 	});
 });

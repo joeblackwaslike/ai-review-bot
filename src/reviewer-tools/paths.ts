@@ -44,10 +44,14 @@ export function safeGlob(
 	if (glob.startsWith("!")) {
 		return { error: "bad_args", message: "negated globs are not allowed" };
 	}
+	if (hasControlCharacter(glob)) {
+		return { error: "bad_args", message: "control characters are not allowed" };
+	}
 	return { ok: true, glob };
 }
 
-/** Escape glob metacharacters so a literal repo path matches only itself as a ripgrep glob. */
+/** Escape glob metacharacters so a literal repo path matches only itself as a ripgrep glob; a slashless path is anchored with a leading slash because ripgrep matches it at any depth otherwise. */
 export function escapeGlobPath(path: string): string {
-	return path.replace(/[\\*?[\]{}]/g, "\\$&").replace(/^[!#]/, "\\$&");
+	const escaped = path.replace(/[\\*?[\]{}]/g, "\\$&").replace(/^[!#]/, "\\$&");
+	return escaped.includes("/") ? escaped : `/${escaped}`;
 }

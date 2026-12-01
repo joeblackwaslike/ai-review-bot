@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { paginate } from "./paging.js";
+import { describe, expect, it, vi } from "vitest";
+import { paginate, paginateWindow } from "./paging.js";
 import type { Page } from "./types.js";
 
 const all = Array.from({ length: 10 }, (_, i) => i);
@@ -90,5 +90,27 @@ describe("paginate", () => {
 		const page = paginate(all, { ...opts, limit: 100, notes });
 		expect(notes).toEqual(["n"]);
 		expect(page.notes).not.toBe(notes);
+	});
+});
+
+describe("paginateWindow", () => {
+	it("fetches only the requested range", () => {
+		const fetch = vi.fn((start: number, end: number) =>
+			Array.from({ length: end - start }, (_, i) => start + i),
+		);
+		const page = paginateWindow(1_000_000, fetch, { ...opts, offset: 20 });
+		expect(fetch).toHaveBeenCalledExactlyOnceWith(20, 24);
+		expect(page).toMatchObject({
+			total: 1_000_000,
+			offset: 20,
+			limit: 4,
+			next_offset: 24,
+		});
+	});
+
+	it("does not fetch past the total", () => {
+		const fetch = vi.fn((start: number, end: number) => all.slice(start, end));
+		paginateWindow(10, fetch, { ...opts, offset: 8 });
+		expect(fetch).toHaveBeenCalledExactlyOnceWith(8, 10);
 	});
 });

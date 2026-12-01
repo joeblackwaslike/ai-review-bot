@@ -1,4 +1,4 @@
-import { paginate } from "./paging.js";
+import { paginateWindow } from "./paging.js";
 import { normalizeRepoPath } from "./paths.js";
 import type {
 	BlobReader,
@@ -43,17 +43,37 @@ const badArgs = (message: string): ToolError => ({
 const isInt = (v: number | undefined, min: number): boolean =>
 	v === undefined || (Number.isInteger(v) && v >= min);
 
-function splitLines(text: string): { lines: string[]; cut: Set<number> } {
-	if (text === "") return { lines: [], cut: new Set() };
-	const raw = text.split("\n");
-	if (raw[raw.length - 1] === "") raw.pop();
-	const cut = new Set<number>();
-	const lines = raw.map((line, i) => {
-		const clean = line.endsWith("\r") ? line.slice(0, -1) : line;
-		if (clean.length > MAX_LINE_CHARS) cut.add(i + 1);
-		return clean.slice(0, MAX_LINE_CHARS);
-	});
-	return { lines, cut };
+function countLines(text: string): number {
+	let count = 0;
+	let at = text.indexOf("\n");
+	while (at !== -1) {
+		count++;
+		at = text.indexOf("\n", at + 1);
+	}
+	return text !== "" && !text.endsWith("\n") ? count + 1 : count;
+}
+
+function readLines(
+	text: string,
+	start: number,
+	end: number,
+	cut: Set<number>,
+): Array<{ n: number; text: string }> {
+	const out: Array<{ n: number; text: string }> = [];
+	let pos = 0;
+	for (let i = 0; i < end; i++) {
+		const nl = text.indexOf("\n", pos);
+		const stop = nl === -1 ? text.length : nl;
+		if (i >= start) {
+			const raw = text.slice(pos, stop);
+			const clean = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+			if (clean.length > MAX_LINE_CHARS) cut.add(i + 1);
+			out.push({ n: i + 1, text: clean.slice(0, MAX_LINE_CHARS) });
+		}
+		if (nl === -1) break;
+		pos = nl + 1;
+	}
+	return out;
 }
 
 function fileError(blob: Exclude<BlobResult, { kind: "text" }>): ToolError {
@@ -149,6 +169,8 @@ export async function readFile(
 				if (oldBlob.kind === "text") {
 					blob = oldBlob;
 					renamedFrom = old;
+				} else if (oldBlob.kind === "too_large") {
+					blob = oldBlob;
 				}
 			}
 		}
@@ -165,8 +187,7 @@ export async function readFile(
 	}
 	if (blob.kind !== "text") return fileError(blob);
 
-	const split = splitLines(blob.text);
-	const lines = split.lines.map((text, i) => ({ n: i + 1, text }));
+	const cut = new Set<number>();
 	let offset = input.offset;
 	let limit = input.limit;
 	const notes: string[] =
@@ -181,15 +202,20 @@ export async function readFile(
 		offset = Math.max(0, input.around_line - 1 - window);
 		limit = input.around_line - 1 + window - offset + 1;
 	}
-	const page = paginate(lines, {
-		offset,
-		limit,
-		defaultLimit: DEFAULT_LIMIT,
-		maxLimit: MAX_LIMIT,
-		notes,
-	});
+	const text = blob.text;
+	const page = paginateWindow(
+		countLines(text),
+		(start, end) => readLines(text, start, end, cut),
+		{
+			offset,
+			limit,
+			defaultLimit: DEFAULT_LIMIT,
+			maxLimit: MAX_LIMIT,
+			notes,
+		},
+	);
 	const capped = capPageBytes(page);
-	const cutCount = capped.items.filter((item) => split.cut.has(item.n)).length;
+	const cutCount = capped.items.filter((item) => cut.has(item.n)).length;
 	if (cutCount > 0) {
 		capped.notes = [
 			...capped.notes,

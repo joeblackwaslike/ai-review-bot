@@ -37,6 +37,7 @@ async function put(
 ): Promise<void> {
 	const full = join(dir, rel);
 	await mkdir(dirname(full), { recursive: true });
+	await rm(full, { force: true });
 	await writeFile(full, content);
 }
 

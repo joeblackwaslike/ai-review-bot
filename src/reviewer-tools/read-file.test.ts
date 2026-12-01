@@ -253,6 +253,25 @@ describe("readFile content", () => {
 });
 
 describe("readFile renames", () => {
+	it("reports the real reason when the renamed-from path is too large", async () => {
+		const blobs: BlobReader = {
+			read: async (_ref, path) =>
+				path === "old.ts"
+					? { kind: "too_large", bytes: 3_000_000 }
+					: { kind: "missing" },
+		};
+		const result = await readFile(
+			{
+				blobs,
+				ws: workspace({
+					renamedFrom: (p) => (p === "new.ts" ? "old.ts" : undefined),
+				}),
+			},
+			{ path: "new.ts", ref: "base" },
+		);
+		expect(result).toMatchObject({ error: "too_large" });
+	});
+
 	it("reads the old path on base when the new path is absent there", async () => {
 		const { env } = await setup(
 			{ "old.ts": "content\n" },
@@ -667,5 +686,28 @@ describe("readFile byte cap", () => {
 		if ("error" in page) throw new Error(page.message);
 		expect(page.returned).toBe(65);
 		expect(page.next_offset).toBe(65);
+	});
+});
+
+describe("readFile on newline-heavy files", () => {
+	it("pages a 2 MiB file of newlines without returning more than one page", async () => {
+		const blobs: BlobReader = {
+			read: async () => ({
+				kind: "text",
+				text: "\n".repeat(2_097_152),
+				bytes: 2_097_152,
+			}),
+		};
+		const page = await readFile(
+			{ blobs, ws: workspace() },
+			{ path: "n.txt", ref: "head", offset: 1_000_000 },
+		);
+		expect(page).toMatchObject({
+			total: 2_097_152,
+			offset: 1_000_000,
+			returned: 120,
+			next_offset: 1_000_120,
+		});
+		expect((page as { items: { n: number }[] }).items[0]?.n).toBe(1_000_001);
 	});
 });

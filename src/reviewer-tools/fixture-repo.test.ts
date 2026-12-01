@@ -1,17 +1,10 @@
 import { execFile } from "node:child_process";
-import {
-	access,
-	chmod,
-	mkdtemp,
-	readlink,
-	rm,
-	writeFile,
-} from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readlink, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { makeFixtureRepo } from "./fixture-repo.js";
+import { isolatedEnv } from "./git-env.js";
 import { gitShowReader } from "./git-show-reader.js";
 
 const run = promisify(execFile);
@@ -65,22 +58,21 @@ describe("makeFixtureRepo", () => {
 		expect(result).toMatchObject({ kind: "text", text: "x\n" });
 	});
 
-	it("ignores a global core.hooksPath and signing config", async () => {
-		const hooks = await mkdtemp(join(tmpdir(), "hooks-"));
-		dirs.push(hooks);
-		const marker = join(hooks, "ran");
-		const hook = join(hooks, "pre-commit");
-		await writeFile(hook, `#!/bin/sh\ntouch ${marker}\nexit 1\n`);
-		await chmod(hook, 0o755);
-		const globalCfg = join(hooks, "gitconfig");
-		await writeFile(
-			globalCfg,
-			`[core]\n\thooksPath = ${hooks}\n[commit]\n\tgpgsign = true\n`,
+	it("replaces a symlink with a regular file when the second commit rewrites its path", async () => {
+		const repo = await makeFixtureRepo(
+			{ "real.ts": "real\n" },
+			{ symlinks: { "link.ts": "real.ts" }, second: { "link.ts": "new\n" } },
 		);
-		vi.stubEnv("GIT_CONFIG_GLOBAL", globalCfg);
-		const repo = await makeFixtureRepo({ "a.ts": "x\n" });
 		dirs.push(repo.dir);
-		await expect(access(marker)).rejects.toThrow();
-		expect(repo.headSha).toMatch(/^[0-9a-f]{40}$/);
+		const result = await gitShowReader(repo.dir, repo).read("head", "link.ts");
+		expect(result).toMatchObject({ kind: "text", text: "new\n" });
+		const real = await gitShowReader(repo.dir, repo).read("head", "real.ts");
+		expect(real).toMatchObject({ kind: "text", text: "real\n" });
+	});
+
+	it("isolates git from a global config pointed at by GIT_CONFIG_GLOBAL", () => {
+		vi.stubEnv("GIT_CONFIG_GLOBAL", "/some/user/gitconfig");
+		expect(isolatedEnv().GIT_CONFIG_GLOBAL).toBe("/dev/null");
+		expect(isolatedEnv().GIT_CONFIG_NOSYSTEM).toBe("1");
 	});
 });
