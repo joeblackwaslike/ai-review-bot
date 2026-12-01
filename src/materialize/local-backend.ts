@@ -1,0 +1,349 @@
+import { randomBytes } from "node:crypto";
+import type { Dirent } from "node:fs";
+import {
+	mkdir,
+	readdir,
+	realpath,
+	rename,
+	rm,
+	writeFile,
+} from "node:fs/promises";
+import { homedir } from "node:os";
+import {
+	basename,
+	delimiter,
+	dirname,
+	isAbsolute,
+	join,
+	resolve,
+	sep,
+} from "node:path";
+import { buildEnv } from "./env.js";
+import { runGit } from "./git.js";
+import { clearLockDir, isErrno, releaseOrRetire, tryLock } from "./lock.js";
+import { type Layout, layoutFor } from "./paths.js";
+
+const BOT_GITCONFIG = [
+	"[core]",
+	"\thooksPath = /dev/null",
+	"\tfsmonitor = false",
+	"[credential]",
+	"\thelper =",
+	'[protocol "ext"]',
+	"\tallow = never",
+	"",
+].join("\n");
+
+/** How a PR is materialized for review in local watch mode. */
+export type LocalReviewMode = "worktree" | "vercel" | "blob-only";
+
+function shellQuote(value: string): string {
+	return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
+/**
+ * macOS settings worth applying to the materialization root. `tmutil` changes
+ * are a user action, so the backend only lists them.
+ */
+export function recommendedMacosSettings(root: string): string[] {
+	return [
+		`tmutil addexclusion ${shellQuote(root)}`,
+		`keep ${root} out of iCloud Drive and other synced folders`,
+	];
+}
+
+/** Trusted PRs get a worktree; untrusted ones go to Vercel when configured, else blob reads only. */
+export function localReviewMode(
+	trust: "trusted" | "untrusted",
+	vercelConfigured: boolean,
+): LocalReviewMode {
+	if (trust === "trusted") return "worktree";
+	return vercelConfigured ? "vercel" : "blob-only";
+}
+
+/** Running local backend; `stop` releases the watch lock and is idempotent. */
+export interface LocalBackend {
+	layout: Layout;
+	env: Record<string, string>;
+	stop(): Promise<void>;
+}
+
+async function listDir(path: string): Promise<string[]> {
+	try {
+		return await readdir(path);
+	} catch (err) {
+		if (isErrno(err, "ENOENT")) return [];
+		throw err;
+	}
+}
+
+async function listEntries(path: string): Promise<Dirent[]> {
+	try {
+		return await readdir(path, { withFileTypes: true });
+	} catch (err) {
+		if (isErrno(err, "ENOENT")) return [];
+		throw err;
+	}
+}
+
+class Failures {
+	readonly causes: Error[] = [];
+
+	async attempt(what: string, fn: () => Promise<unknown>): Promise<void> {
+		try {
+			await fn();
+		} catch (err) {
+			const reason = err instanceof Error ? err.message : String(err);
+			this.causes.push(new Error(`${what}: ${reason}`, { cause: err }));
+		}
+	}
+
+	throwIfAny(): void {
+		if (this.causes.length === 0) return;
+		throw new AggregateError(
+			this.causes,
+			`resume cleanup failed: ${this.causes.map((e) => e.message).join("; ")}`,
+		);
+	}
+}
+
+async function emptyDir(path: string, failures: Failures): Promise<void> {
+	await failures.attempt(`list ${path}`, async () => {
+		await Promise.all(
+			(await listDir(path)).map((f) =>
+				failures.attempt(`remove ${join(path, f)}`, () =>
+					rm(join(path, f), { recursive: true, force: true }),
+				),
+			),
+		);
+	});
+}
+
+async function removeGitLocks(
+	dir: string,
+	recursive: boolean,
+	failures: Failures,
+): Promise<void> {
+	await failures.attempt(`clean git locks in ${dir}`, async () => {
+		for (const entry of await listEntries(dir)) {
+			const path = join(dir, entry.name);
+			if (entry.isFile() && entry.name.endsWith(".lock")) {
+				await failures.attempt(`remove ${path}`, () =>
+					rm(path, { force: true }),
+				);
+			} else if (
+				recursive &&
+				entry.isDirectory() &&
+				!entry.name.endsWith(".lock")
+			) {
+				await removeGitLocks(path, true, failures);
+			}
+		}
+	});
+}
+
+async function cleanCache(
+	cacheDir: string,
+	env: Record<string, string>,
+	failures: Failures,
+): Promise<void> {
+	const worktreesDir = join(cacheDir, "worktrees");
+	await failures.attempt(`cache ${cacheDir}`, async () => {
+		const linked = (await listEntries(worktreesDir))
+			.filter((e) => e.isDirectory())
+			.map((e) => join(worktreesDir, e.name));
+		await removeGitLocks(cacheDir, false, failures);
+		for (const d of linked) await removeGitLocks(d, false, failures);
+		for (const sub of ["refs", "logs", "objects/info", "objects/pack"]) {
+			await removeGitLocks(join(cacheDir, sub), true, failures);
+		}
+		await runGit(["worktree", "prune"], { gitDir: cacheDir, env });
+	});
+}
+
+async function resumeCleanup(
+	layout: Layout,
+	env: Record<string, string>,
+): Promise<void> {
+	const failures = new Failures();
+	await failures.attempt(`clear locks in ${layout.lockDir}`, () =>
+		clearLockDir(layout.lockDir, { keep: ["watch"] }),
+	);
+	const gitDir = join(layout.root, "git");
+	let caches: string[] = [];
+	await failures.attempt(`list ${gitDir}`, async () => {
+		caches = (await listDir(gitDir)).filter((f) => f.endsWith(".git"));
+	});
+	await Promise.all(
+		caches.map((c) => cleanCache(join(gitDir, c), env, failures)),
+	);
+	await emptyDir(join(layout.root, "jobs"), failures);
+	await emptyDir(layout.tmpDir, failures);
+	failures.throwIfAny();
+}
+
+const ROOT_MARKER = ".ai-review-bot-root";
+const KNOWN_ROOT_ENTRIES: ReadonlySet<string> = new Set([
+	"git",
+	"wt",
+	"meta",
+	"locks",
+	"jobs",
+	"tmp",
+	"py-envs",
+	"serena-home",
+	"uv-cache",
+	"pnpm-store",
+	".metadata_never_index",
+]);
+
+function resolveAbsolute(label: string, value: string): string {
+	if (!isAbsolute(value)) {
+		throw new Error(`${label} must be an absolute path: ${value}`);
+	}
+	return resolve(value);
+}
+
+function contains(parent: string, child: string): boolean {
+	const prefix = parent.endsWith(sep) ? parent : `${parent}${sep}`;
+	return child === parent || child.startsWith(prefix);
+}
+
+async function canonicalize(path: string): Promise<string> {
+	const rest: string[] = [];
+	let current = path;
+	for (;;) {
+		try {
+			return join(await realpath(current), ...rest.reverse());
+		} catch (err) {
+			if (!isErrno(err, "ENOENT") && !isErrno(err, "ENOTDIR")) throw err;
+			const parent = dirname(current);
+			if (parent === current) return path;
+			rest.push(basename(current));
+			current = parent;
+		}
+	}
+}
+
+function assertSafeRoot(root: string, home: string, realHome: string): void {
+	const unsafe = (why: string) => new Error(`unsafe root ${root}: ${why}`);
+	if (root === sep) throw unsafe("it is the filesystem root");
+	if (root === home) throw unsafe("it equals the home argument");
+	if (contains(root, home)) throw unsafe("it contains the home argument");
+	if (contains(root, realHome)) {
+		throw unsafe("it equals or contains the real home directory");
+	}
+}
+
+async function writeBotGitconfig(path: string): Promise<void> {
+	await mkdir(dirname(path), { recursive: true });
+	const tmp = `${path}.${randomBytes(6).toString("hex")}.tmp`;
+	try {
+		await writeFile(tmp, BOT_GITCONFIG, { mode: 0o600 });
+		await rename(tmp, path);
+	} catch (err) {
+		await rm(tmp, { force: true });
+		throw err;
+	}
+}
+
+async function hasBotEvidence(
+	root: string,
+	entries: string[],
+): Promise<boolean> {
+	if (entries.includes(".metadata_never_index")) return true;
+	return (await listDir(join(root, "git"))).some((f) => f.endsWith(".git"));
+}
+
+async function claimRoot(root: string): Promise<void> {
+	const entries = await listDir(root);
+	if (entries.length > 0 && !entries.includes(ROOT_MARKER)) {
+		const unknown = entries.filter((e) => !KNOWN_ROOT_ENTRIES.has(e));
+		if (unknown.length > 0 || !(await hasBotEvidence(root, entries))) {
+			const detail =
+				unknown.length > 0
+					? `contains unrecognized entries (${unknown.slice(0, 5).join(", ")})`
+					: "shows no sign of being a bot root";
+			throw new Error(
+				`refusing to use root ${root}: it has no ${ROOT_MARKER} marker and ${detail}. If you really mean it, run: touch ${join(root, ROOT_MARKER)}`,
+			);
+		}
+	}
+	await mkdir(root, { recursive: true });
+	await writeFile(join(root, ROOT_MARKER), "");
+}
+
+function absolutePath(): string {
+	const entries = (process.env.PATH ?? "")
+		.split(delimiter)
+		.filter((entry) => entry !== "" && isAbsolute(entry));
+	if (entries.length === 0) {
+		throw new Error("PATH has no absolute entries, so git cannot be found");
+	}
+	return entries.join(delimiter);
+}
+
+/**
+ * Starts the single-instance local watch backend: takes the `watch` lock
+ * (throws "already running" for a second instance), cleans up after a crash,
+ * writes the bot-owned gitconfig and marks the root as non-indexable.
+ *
+ * The gitconfig at `GIT_CONFIG_GLOBAL` is bot-owned and rewritten on every
+ * start; nothing from the user's own git config applies. The root must be
+ * local to one host and used by one watcher at a time: sharing it across hosts
+ * or pid namespaces is unsupported. Leftover `wt-N` directories without
+ * `.ready` are discarded by the next worktree lease.
+ */
+export async function startLocalBackend(opts: {
+	root: string;
+	home: string;
+}): Promise<LocalBackend> {
+	const root = await canonicalize(resolveAbsolute("root", opts.root));
+	const home = await canonicalize(resolveAbsolute("home", opts.home));
+	assertSafeRoot(root, home, await canonicalize(resolve(homedir())));
+	const layout = layoutFor(root);
+	const env = buildEnv({ home, root, extra: { PATH: absolutePath() } });
+	await claimRoot(root);
+	const lock = await tryLock(layout.lockDir, "watch");
+	if (lock === null) {
+		throw new Error(`local backend already running for ${root}`);
+	}
+	try {
+		const gitconfig = env.GIT_CONFIG_GLOBAL;
+		if (!gitconfig) throw new Error("buildEnv did not set GIT_CONFIG_GLOBAL");
+		await writeBotGitconfig(gitconfig);
+		await resumeCleanup(layout, env);
+		await writeFile(join(root, ".metadata_never_index"), "");
+	} catch (err) {
+		try {
+			await releaseOrRetire(lock);
+		} catch (releaseErr) {
+			const reason = (e: unknown) =>
+				e instanceof Error ? e.message : String(e);
+			throw new AggregateError(
+				[err, releaseErr],
+				`${reason(err)}; releasing the watch lock also failed: ${reason(releaseErr)}; the lock file at ${join(layout.lockDir, "watch.lock")} will be taken over by the next start`,
+			);
+		}
+		throw err;
+	}
+	let released = false;
+	let releasing: Promise<void> | null = null;
+	return {
+		layout,
+		env,
+		async stop() {
+			if (released) return;
+			releasing ??= lock.release().then(
+				() => {
+					released = true;
+				},
+				(err) => {
+					releasing = null;
+					throw err;
+				},
+			);
+			await releasing;
+		},
+	};
+}

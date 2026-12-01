@@ -1,5 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import {
+	chmod,
 	mkdir,
 	mkdtemp,
 	readdir,
@@ -12,7 +13,13 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { clearLockDir, LockTimeoutError, tryLock, withLock } from "./lock.js";
+import {
+	clearLockDir,
+	LockTimeoutError,
+	releaseOrRetire,
+	tryLock,
+	withLock,
+} from "./lock.js";
 
 let base: string;
 let lockDir: string;
@@ -331,6 +338,67 @@ describe("tryLock", () => {
 	});
 });
 
+const isRoot = process.getuid?.() === 0;
+
+describe.skipIf(isRoot)(
+	"release (read-only lock dir needs a non-root user)",
+	() => {
+		it("withLock retires a lock whose release keeps failing so a later tryLock takes it over", async () => {
+			await mkdir(lockDir, { recursive: true });
+			await expect(
+				withLock(lockDir, "w", async () => {
+					await chmod(lockDir, 0o500);
+					return "done";
+				}),
+			).rejects.toThrow();
+			await chmod(lockDir, 0o700);
+			const again = await tryLock(lockDir, "w");
+			expect(again).not.toBeNull();
+			await again?.release();
+		});
+
+		it("withLock surfaces the fn error, not the release error", async () => {
+			await mkdir(lockDir, { recursive: true });
+			await expect(
+				withLock(lockDir, "w2", async () => {
+					await chmod(lockDir, 0o500);
+					throw new Error("fn failed");
+				}),
+			).rejects.toThrow("fn failed");
+			await chmod(lockDir, 0o700);
+			expect(await tryLock(lockDir, "w2")).not.toBeNull();
+		});
+
+		it("releaseOrRetire retires the owner when release keeps failing", async () => {
+			await mkdir(lockDir, { recursive: true });
+			const handle = await tryLock(lockDir, "r2");
+			if (handle === null) throw new Error("expected a lock");
+			await chmod(lockDir, 0o500);
+			await expect(releaseOrRetire(handle)).rejects.toThrow();
+			await chmod(lockDir, 0o700);
+			const again = await tryLock(lockDir, "r2");
+			expect(again).not.toBeNull();
+			await again?.release();
+		});
+
+		it("a failed release keeps the lock held in-process until a retry succeeds", async () => {
+			await mkdir(lockDir, { recursive: true });
+			const handle = await tryLock(lockDir, "r");
+			await chmod(lockDir, 0o500);
+			try {
+				await expect(handle?.release()).rejects.toThrow();
+			} finally {
+				await chmod(lockDir, 0o700);
+			}
+			expect(await tryLock(lockDir, "r")).toBeNull();
+			await handle?.release();
+			const again = await tryLock(lockDir, "r");
+			expect(again).not.toBeNull();
+			await again?.release();
+		});
+	},
+);
+
 describe("clearLockDir", () => {
 	it("removes lock, tmp and takeover files and leaves others", async () => {
 		await mkdir(lockDir, { recursive: true });
@@ -344,6 +412,45 @@ describe("clearLockDir", () => {
 		}
 		await clearLockDir(lockDir);
 		expect(await readdir(lockDir)).toEqual(["keep.txt"]);
+	});
+
+	it("preserves exactly the lock and takeover files named in keep", async () => {
+		await mkdir(lockDir, { recursive: true });
+		for (const f of [
+			"watch.lock",
+			"watch.lock.takeover",
+			"watch.lock.xyz.tmp",
+			"watcher.lock",
+			"a.lock",
+		]) {
+			await writeFile(join(lockDir, f), "x");
+		}
+		await clearLockDir(lockDir, { keep: ["watch"] });
+		expect((await readdir(lockDir)).sort()).toEqual([
+			"watch.lock",
+			"watch.lock.takeover",
+		]);
+	});
+
+	it("keeps in-flight temp files of kept names but removes unrelated ones", async () => {
+		await mkdir(lockDir, { recursive: true });
+		for (const f of [
+			"watch.lock.0a1b2c.tmp",
+			"watch.lock.zzz.tmp",
+			"other.lock.0a1b2c.tmp",
+		]) {
+			await writeFile(join(lockDir, f), "x");
+		}
+		await clearLockDir(lockDir, { keep: ["watch"] });
+		expect(await readdir(lockDir)).toEqual(["watch.lock.0a1b2c.tmp"]);
+	});
+
+	it("does not touch a live foreign lock named in keep", async () => {
+		const handle = await tryLock(lockDir, "watch");
+		expect(handle).not.toBeNull();
+		await clearLockDir(lockDir, { keep: ["watch"] });
+		expect(await tryLock(lockDir, "watch")).toBeNull();
+		await handle?.release();
 	});
 
 	it("is fine when the directory does not exist", async () => {

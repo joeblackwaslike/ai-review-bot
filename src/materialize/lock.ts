@@ -19,9 +19,10 @@ const DEFAULT_TIMEOUT_MS = 20 * 60 * 1000;
 const NAME_RE = /^[A-Za-z0-9._-]+$/;
 const heldOwners = new Set<string>();
 
-/** A held lock; `release` frees it. */
+/** A held lock; `release` frees it, `retire` abandons it after release failed. */
 export interface LockHandle {
 	release(): Promise<void>;
+	retire(): void;
 }
 
 /** Thrown by `withLock` when the lock is not acquired in time. */
@@ -85,13 +86,31 @@ function ownerIsLive(content: string): boolean {
 function handleFor(path: string, owner: string): LockHandle {
 	return {
 		async release() {
-			try {
-				if ((await readOwner(path)) === owner) await rm(path, { force: true });
-			} finally {
-				heldOwners.delete(owner);
-			}
+			if ((await readOwner(path)) === owner) await rm(path, { force: true });
+			heldOwners.delete(owner);
+		},
+		retire() {
+			heldOwners.delete(owner);
 		},
 	};
+}
+
+/**
+ * Releases `handle`, retrying once. If the retry also fails the owner is
+ * retired, so a later same-process `tryLock` takes the leftover file over like
+ * any stale lock, and the release error is thrown.
+ */
+export async function releaseOrRetire(handle: LockHandle): Promise<void> {
+	try {
+		await handle.release();
+	} catch {
+		try {
+			await handle.release();
+		} catch (err) {
+			handle.retire();
+			throw err;
+		}
+	}
 }
 
 async function createExclusive(path: string, owner: string): Promise<boolean> {
@@ -205,8 +224,21 @@ export async function tryLock(
 /**
  * Removes every lock, temp and takeover file in `lockDir`. Call at startup or
  * after a snapshot restore, where pids restart and old owners look alive.
+ * Locks named in `keep` (without the `.lock` suffix) and their `.lock.takeover`
+ * files and in-flight `<k>.lock.<hex>.tmp` files are preserved; other temp files
+ * are removed.
  */
-export async function clearLockDir(lockDir: string): Promise<void> {
+export async function clearLockDir(
+	lockDir: string,
+	opts: { keep?: string[] } = {},
+): Promise<void> {
+	const keep = opts.keep ?? [];
+	const keepTmp = keep.map(
+		(k) =>
+			new RegExp(
+				`^${k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\.lock\\.[0-9a-f]+\\.tmp$`,
+			),
+	);
 	let entries: string[];
 	try {
 		entries = await readdir(lockDir);
@@ -217,6 +249,11 @@ export async function clearLockDir(lockDir: string): Promise<void> {
 	await Promise.all(
 		entries
 			.filter((f) => /\.(lock|tmp|takeover)$/.test(f))
+			.filter(
+				(f) =>
+					!keep.some((k) => f === `${k}.lock` || f === `${k}.lock.takeover`) &&
+					!keepTmp.some((re) => re.test(f)),
+			)
 			.map((f) => rm(join(lockDir, f), { force: true })),
 	);
 }
@@ -249,9 +286,9 @@ export async function withLock<T>(
 	try {
 		result = await fn();
 	} catch (err) {
-		await handle.release().catch(() => {});
+		await releaseOrRetire(handle).catch(() => {});
 		throw err;
 	}
-	await handle.release();
+	await releaseOrRetire(handle);
 	return result;
 }
