@@ -22,6 +22,7 @@ const INDEX_OPTION_RE =
 	/^(?:--(?:index-url|extra-index-url|find-links|no-index)\b|-[if])/;
 /** Default wait for an env build lock: longer than 7 sequential 10 minute uv runs. */
 export const ENV_LOCK_TIMEOUT_MS = 90 * 60 * 1000;
+const DEGRADED_UNREADABLE = "degraded-unreadable";
 const VCS_RE = /(?:^|[\s@])(?:git|hg|svn|bzr)\+/;
 const DIRECT_REFERENCE_RE = /^\S+\s*@\s*(\S+)/;
 const PASSTHROUGH_ENV = new Set([
@@ -292,7 +293,7 @@ export function classifyRequirements(
  * section 10a): the uv path for a `uv.lock`, else the requirements path, else
  * the compile path for a static `pyproject.toml`. Concurrent calls for one
  * envkey build once. Failed builds, unsupported repo shapes, git failures, lock
- * timeouts and a missing uv return `status: "skipped"` with a `reason`; only
+ * timeouts, filesystem errors (`fs-failed`) and a missing uv return `status: "skipped"` with a `reason`; only
  * invalid arguments throw. `degraded` lists what a ready env is missing
  * (skipped no-wheel packages, a dropped `--all-extras`).
  */
@@ -321,8 +322,20 @@ export async function ensurePythonEnv(
 		if (err instanceof ToolError) {
 			return skipped(null, toolFailureReason(err, "uv-failed"));
 		}
+		if (isFsError(err)) {
+			return skipped(null, `fs-failed: ${err.code} ${err.message}`);
+		}
 		throw err;
 	}
+}
+
+function isFsError(err: unknown): err is NodeJS.ErrnoException {
+	return (
+		err instanceof Error &&
+		"code" in err &&
+		typeof err.code === "string" &&
+		/^E[A-Z0-9]+$/.test(err.code)
+	);
 }
 
 function assertRunId(ctx: CacheContext, runId: string): void {
@@ -510,11 +523,12 @@ async function readDegraded(envDir: string): Promise<string[]> {
 		const parsed: unknown = JSON.parse(
 			await readFile(join(envDir, ".degraded"), "utf8"),
 		);
-		return Array.isArray(parsed)
-			? parsed.filter((v): v is string => typeof v === "string")
-			: [];
+		return Array.isArray(parsed) && parsed.every((v) => typeof v === "string")
+			? parsed
+			: [DEGRADED_UNREADABLE];
 	} catch (err) {
 		if (isErrno(err, "ENOENT")) return [];
+		if (err instanceof SyntaxError) return [DEGRADED_UNREADABLE];
 		throw err;
 	}
 }

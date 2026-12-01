@@ -1428,3 +1428,32 @@ exec '${realUv}' "$@"`,
 		}
 	});
 });
+
+describe("ensurePythonEnv filesystem failures", () => {
+	const lockSha = async () =>
+		publish(await lockProject({ "pyproject.toml": project("app") }));
+
+	it("maps an fs error to an fs-failed skip instead of throwing", async () => {
+		const sha = await lockSha();
+		await writeFile(join(ctx.layout.root, "py-envs"), "not a directory");
+		const result = await run(sha);
+		expect(result).toMatchObject({ status: "skipped", envDir: null });
+		expect(result.reason).toMatch(/^fs-failed: E[A-Z]+ /);
+	});
+
+	it("treats a corrupt .degraded as degraded-unreadable and still returns the ready env", async () => {
+		const sha = await lockSha();
+		const built = await run(sha);
+		await writeFile(join(built.envDir as string, ".degraded"), "{not json");
+		const hit = await run(sha, { runId: "run2" });
+		expect(hit).toMatchObject({
+			status: "ready",
+			hit: true,
+			degraded: ["degraded-unreadable"],
+		});
+		await writeFile(join(built.envDir as string, ".degraded"), '{"a":1}');
+		expect((await run(sha, { runId: "run3" })).degraded).toEqual([
+			"degraded-unreadable",
+		]);
+	});
+});
