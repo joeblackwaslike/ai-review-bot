@@ -132,7 +132,7 @@ export function pnpmImportArgs(a: {
 function nodekeyOf(
 	kind: NodeRoot["kind"],
 	lockfile: Buffer,
-	manifests: Buffer[],
+	manifests: (Buffer | null)[],
 	registry: string | undefined,
 ): string {
 	const imports = kind !== "pnpm";
@@ -140,7 +140,7 @@ function nodekeyOf(
 	const hash = createHash("sha256");
 	for (const part of [
 		lockfile,
-		...manifests,
+		...manifests.flatMap((m) => [m === null ? "0" : "1", m ?? ""]),
 		TOOL_VERSIONS.pnpm,
 		pnpmInstallArgs({ ...argv, import: imports }).join(" "),
 		imports ? pnpmImportArgs(argv).join(" ") : "",
@@ -264,10 +264,7 @@ async function install(
 		}
 
 		const manifests = await Promise.all(
-			MANIFEST_FILES.map(
-				async (name) =>
-					(await readOptional(join(dir, name))) ?? Buffer.alloc(0),
-			),
+			MANIFEST_FILES.map((name) => readOptional(join(dir, name))),
 		);
 		const nodekey = nodekeyOf(root.kind, lockfile, manifests, a.registry);
 		const current = await readOptional(marker);

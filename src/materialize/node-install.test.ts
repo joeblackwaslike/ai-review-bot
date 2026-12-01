@@ -354,6 +354,17 @@ describe("installNodeRoot with a shim", () => {
 		expect(await markerFiles()).toEqual([]);
 	});
 
+	it("distinguishes a missing package.json from an empty one in the nodekey", async () => {
+		await writeProject(".", { "pnpm-lock.yaml": "lock" });
+		const missing = await run(PNPM_ROOT);
+		await writeProject(".", { "package.json": "" });
+		const empty = await run(PNPM_ROOT);
+		if (missing.status !== "installed" || empty.status !== "installed") {
+			throw new Error(JSON.stringify({ missing, empty }));
+		}
+		expect(empty.nodekey).not.toBe(missing.nodekey);
+	});
+
 	it("changes the nodekey when the registry changes", async () => {
 		await writeProject(".", { "pnpm-lock.yaml": "lock" });
 		const a = await run(PNPM_ROOT, { registry: "https://one.example/" });
