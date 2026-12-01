@@ -347,6 +347,26 @@ describe("search", () => {
 		expect(page.notes).toContain("1 lines skipped: longer than 1 MiB");
 	});
 
+	it("skips a 32 MiB ripgrep line without buffering it and keeps the other matches", async () => {
+		const { env } = await setup({
+			"a-huge.txt": `needle${"x".repeat(32 * 1024 * 1024)}\n`,
+			"b.txt": "needle\n",
+			"c.txt": "needle",
+		});
+		const page = await ok(search(env, { pattern: "needle", ref: "head" }));
+		expect(page.items.map((i) => i.path)).toEqual(["b.txt", "c.txt"]);
+		expect(page.notes).toContain("1 lines skipped: longer than 1 MiB");
+	});
+
+	it("rejects a ref other than head or base", async () => {
+		const { env } = await setup({ "a.txt": "needle\n" });
+		const r = await search(env, {
+			pattern: "needle",
+			ref: "main" as unknown as "head",
+		});
+		expect(r).toMatchObject({ error: "bad_args" });
+	});
+
 	it("does not follow a symlink to a file or a directory", async () => {
 		const outside = await mkdtemp(join(tmpdir(), "outside-"));
 		dirs.push(outside);

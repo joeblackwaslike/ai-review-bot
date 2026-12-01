@@ -66,9 +66,9 @@ describe("createBaseWorktree", () => {
 		vi.useFakeTimers();
 		const gate = deferred<string>();
 		const build = vi.fn(() => gate.promise);
-		const wt = createBaseWorktree({ build, markerPath, waitMs: 30_000 });
+		const wt = createBaseWorktree({ build, markerPath, waitMs: 20_000 });
 		const first = wt.get();
-		await vi.advanceTimersByTimeAsync(30_000);
+		await vi.advanceTimersByTimeAsync(20_000);
 		expect(await first).toBe("warming_up");
 		expect(existsSync(markerPath)).toBe(false);
 		gate.resolve(dir);
@@ -84,7 +84,9 @@ describe("createBaseWorktree", () => {
 		});
 		expect(await wt.get()).toBe(dir);
 		expect(await readFile(markerPath, "utf8")).toBe(dir);
-		expect(existsSync(`${markerPath}.tmp`)).toBe(false);
+		expect(
+			(await readdir(dir)).filter((name) => name.endsWith(".tmp")),
+		).toEqual([]);
 	});
 
 	it("rejects without returning the root when the marker write fails, then rebuilds on the next get", async () => {
@@ -124,15 +126,49 @@ describe("createBaseWorktree", () => {
 			.fn<() => Promise<string>>()
 			.mockReturnValueOnce(gate.promise)
 			.mockResolvedValueOnce(dir);
-		const wt = createBaseWorktree({ build, markerPath, waitMs: 30_000 });
+		const wt = createBaseWorktree({ build, markerPath, waitMs: 20_000 });
 		const first = wt.get();
-		await vi.advanceTimersByTimeAsync(30_000);
+		await vi.advanceTimersByTimeAsync(20_000);
 		expect(await first).toBe("warming_up");
 		await vi.waitFor(() => expect(build).toHaveBeenCalledTimes(1));
 		gate.reject(new Error("late failure"));
 		await vi.advanceTimersByTimeAsync(0);
 		expect(await wt.get()).toBe(dir);
 		expect(build).toHaveBeenCalledTimes(2);
+	});
+
+	it("reports a build failure no caller observed through onBuildError", async () => {
+		vi.useFakeTimers();
+		const gate = deferred<string>();
+		const onBuildError = vi.fn();
+		const wt = createBaseWorktree({
+			build: () => gate.promise,
+			markerPath,
+			waitMs: 20_000,
+			onBuildError,
+		});
+		const first = wt.get();
+		await vi.advanceTimersByTimeAsync(20_000);
+		expect(await first).toBe("warming_up");
+		const error = new Error("late failure");
+		gate.reject(error);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(onBuildError).toHaveBeenCalledExactlyOnceWith(error);
+	});
+
+	it("does not call onBuildError when a caller awaited the failing build", async () => {
+		const onBuildError = vi.fn();
+		const wt = createBaseWorktree({
+			build: async () => {
+				throw new Error("clone failed");
+			},
+			markerPath,
+			waitMs: 1000,
+			onBuildError,
+		});
+		await expect(wt.get()).rejects.toThrow("clone failed");
+		await new Promise((resolve) => setImmediate(resolve));
+		expect(onBuildError).not.toHaveBeenCalled();
 	});
 
 	it("reuses a marker from a previous process when its root still exists", async () => {
@@ -158,13 +194,13 @@ describe("createBaseWorktree", () => {
 		const wt = createBaseWorktree({
 			build: async () => dir,
 			markerPath,
-			waitMs: 30_000,
+			waitMs: 20_000,
 		});
 		expect(await wt.get()).toBe(dir);
 		expect(vi.getTimerCount()).toBe(0);
 	});
 
-	it("defaults the wait to 30 seconds", async () => {
+	it("defaults the wait to 20 seconds", async () => {
 		vi.useFakeTimers();
 		const wt = createBaseWorktree({
 			build: () => new Promise<string>(() => {}),
@@ -175,7 +211,7 @@ describe("createBaseWorktree", () => {
 			settled = true;
 			return v;
 		});
-		await vi.advanceTimersByTimeAsync(29_999);
+		await vi.advanceTimersByTimeAsync(19_999);
 		expect(settled).toBe(false);
 		await vi.advanceTimersByTimeAsync(1);
 		expect(await p).toBe("warming_up");

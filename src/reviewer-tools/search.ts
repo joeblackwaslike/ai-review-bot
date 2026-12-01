@@ -1,5 +1,4 @@
 import { spawn } from "node:child_process";
-import { createInterface } from "node:readline";
 import { isolatedEnv } from "./git-env.js";
 import { paginate } from "./paging.js";
 import { safeGlob } from "./paths.js";
@@ -86,6 +85,41 @@ function parseMatch(raw: string): Site | "skipped" | undefined {
 	return { path: path.text, line, context: cut(text) };
 }
 
+function splitLines(
+	onLine: (line: string) => void,
+	onOversized: () => void,
+): { write: (chunk: string) => void; end: () => void } {
+	let current = "";
+	let discarding = false;
+	const write = (chunk: string): void => {
+		let start = 0;
+		for (;;) {
+			const newline = chunk.indexOf("\n", start);
+			const end = newline === -1 ? chunk.length : newline;
+			const piece = chunk.slice(start, end);
+			if (!discarding) {
+				if (current.length + piece.length > MAX_JSON_LINE_CHARS) {
+					discarding = true;
+					current = "";
+					onOversized();
+				} else {
+					current += piece;
+				}
+			}
+			if (newline === -1) return;
+			if (!discarding) onLine(current);
+			current = "";
+			discarding = false;
+			start = newline + 1;
+		}
+	};
+	const end = (): void => {
+		if (!discarding && current.length > 0) onLine(current);
+		current = "";
+	};
+	return { write, end };
+}
+
 function runRipgrep(
 	args: string[],
 	cwd: string,
@@ -110,25 +144,29 @@ function runRipgrep(
 				stderr = (stderr + chunk).slice(0, MAX_STDERR_BYTES);
 			}
 		});
-		createInterface({ input: child.stdout }).on("line", (raw) => {
-			if (capped) return;
-			if (raw.length > MAX_JSON_LINE_CHARS) {
+		const lines = splitLines(
+			(raw) => {
+				if (capped) return;
+				const match = parseMatch(raw);
+				if (match === "skipped") {
+					skippedPaths++;
+					return;
+				}
+				if (!match || excluded(match.path)) return;
+				if (matches.length >= MAX_MATCHES) {
+					capped = true;
+					child.kill();
+					return;
+				}
+				matches.push(match);
+			},
+			() => {
 				skippedLines++;
-				return;
-			}
-			const match = parseMatch(raw);
-			if (match === "skipped") {
-				skippedPaths++;
-				return;
-			}
-			if (!match || excluded(match.path)) return;
-			if (matches.length >= MAX_MATCHES) {
-				capped = true;
-				child.kill();
-				return;
-			}
-			matches.push(match);
-		});
+			},
+		);
+		child.stdout.setEncoding("utf8");
+		child.stdout.on("data", lines.write);
+		child.stdout.on("end", lines.end);
 		child.on("error", (err) => {
 			if (err.name === "AbortError") {
 				if (callerSignal?.aborted) {
@@ -183,6 +221,12 @@ export async function searchAll(
 	env: SearchEnv,
 	input: Pick<SearchInput, "pattern" | "ref" | "glob">,
 ): Promise<AllMatches | ToolError> {
+	if (input.ref !== "head" && input.ref !== "base") {
+		return {
+			error: "bad_args",
+			message: 'ref must be "head" or "base"',
+		};
+	}
 	const glob = safeGlob(input.glob);
 	if (!("ok" in glob)) return glob;
 
