@@ -730,8 +730,9 @@ describe("runReplay live and record flags", () => {
 			}),
 		).toBe(1);
 		expect(lines).toContain(
-			`live failed for ${id}: a round 1: model exploded (estimated spend $2.00 across fixtures)`,
+			`live failed for ${id}: a round 1: model exploded (estimated spend $2.00 across fixtures, counting the failed round at its estimate; the real spend can be higher)`,
 		);
+		expect(lines).toContain("spent $2.00 of cap $5.00 (estimated)");
 	});
 
 	it("exits 1 with one line when a cost estimate is invalid, reviewing nothing", async () => {
@@ -967,7 +968,7 @@ describe("runReplay live and record flags", () => {
 
 		it("warns when the cap stops it before the first round", async () => {
 			const { code, lines, id } = await run("0.5", 0);
-			expect(code).toBe(0);
+			expect(code).toBe(1);
 			expect(lines).toContain(
 				`UNCHECKED ${id}: cost cap stopped before round 0 (0 of 2 rounds replayed)`,
 			);
@@ -975,7 +976,7 @@ describe("runReplay live and record flags", () => {
 
 		it("warns when the cap stops it after a clean first round", async () => {
 			const { code, lines, id } = await run("1.5", 0);
-			expect(code).toBe(0);
+			expect(code).toBe(1);
 			expect(lines).toContain(
 				`UNCHECKED ${id}: cost cap stopped before round 1 (1 of 2 rounds replayed)`,
 			);
@@ -1099,6 +1100,702 @@ describe("runReplay live and record flags", () => {
 		const rounds = JSON.parse(readFileSync(path, "utf8")).rounds;
 		expect(rounds[0].trace).toEqual(old);
 		expect(rounds[1].trace.posted).toHaveLength(1);
+	});
+
+	describe("tool loop measurement", () => {
+		const agentRun = {
+			skillPath: "skills/code-reviewer.md",
+			steps: 4,
+			modelMs: [10],
+			toolMs: [5],
+			calls: { read_file: { n: 2, ms: 3, bytes: 9, errors: 0 } },
+			retries: 0,
+			findings: 1,
+			cited: 1,
+			unverified: 0,
+		};
+		const stubToolLoop = (needsCheckout: boolean) => {
+			resetStrategiesForTest();
+			registerStrategy({
+				name: "tool-loop",
+				version: "1",
+				needsCheckout,
+				estimateCost: () => 0,
+				run: async () => ({
+					findings: [{ title: "t", path: "a.ts", line: 1 }],
+					candidates: [],
+					posted: [],
+					usage: {},
+					toolCalls: [],
+					agentReviews: [],
+					agentRuns: [agentRun],
+					wallMs: 0,
+				}),
+			});
+		};
+		const withCheckout = (async (
+			_opts: unknown,
+			fn: (h: unknown) => Promise<unknown>,
+		) => fn({ path: "/x", baseSha: "b", headSha: "h" })) as never;
+
+		it("refuses a strategy that needs a checkout unless --allow-checkout is given", async () => {
+			const dir = tmp();
+			seedLive(dir, false);
+			stubToolLoop(true);
+			const { lines, out } = collect();
+			expect(
+				await runReplay(["--live", "--strategy", "tool-loop"], {
+					fixturesDir: dir,
+					out,
+					client: fakeClient(),
+					liveWiring: fetchOnly,
+				}),
+			).toBe(2);
+			expect(lines.join("\n")).toContain("--allow-checkout");
+		});
+
+		it("rejects --allow-checkout and --save-run without --live", async () => {
+			const { out } = collect();
+			expect(await runReplay(["--allow-checkout"], { out })).toBe(2);
+			expect(await runReplay(["--save-run", "x.json"], { out })).toBe(2);
+		});
+
+		it("prints the agent_run table and saves the findings of each round with --save-run", async () => {
+			const dir = tmp();
+			const { id } = seedLive(dir, false);
+			stubToolLoop(true);
+			const runFile = join(dir, "run.json");
+			const { lines, out } = collect();
+			const wiring = (() => ({
+				fetchDiff: async () => ({ diff: "d", files: [], approximate: false }),
+				withCheckout,
+			})) as unknown as Wiring;
+			expect(
+				await runReplay(
+					[
+						"--live",
+						"--strategy",
+						"tool-loop",
+						"--allow-checkout",
+						"--save-run",
+						runFile,
+					],
+					{ fixturesDir: dir, out, client: fakeClient(), liveWiring: wiring },
+				),
+			).toBe(0);
+			const table = lines.join("\n");
+			expect(table).toContain("agent_run");
+			expect(table).toMatch(/tool-loop\s+1\s+4\s+10ms\s+5ms/);
+			expect(JSON.parse(readFileSync(runFile, "utf8"))).toEqual({
+				strategy: "tool-loop",
+				complete: true,
+				meta: { strategy: "tool-loop", model: [], as: null },
+				checkoutUnavailable: [],
+				rounds: [
+					{
+						fixtureId: id,
+						round: 0,
+						findings: [{ title: "t", path: "a.ts", line: 1 }],
+						toolsAborted: false,
+					},
+				],
+			});
+		});
+
+		it("keeps the rounds finished before a later fixture fails when --save-run is set", async () => {
+			const dir = tmp();
+			const { id } = seedLive(dir, false);
+			const second = makeFixture([["a"]], { pull: 2 });
+			const secondId = fixtureId(second);
+			writeFileSync(join(dir, `${secondId}.json`), JSON.stringify(second));
+			writeFileSync(
+				join(dir, `${secondId}.labels.json`),
+				JSON.stringify({ ...makeLabels(), fixtureId: secondId }),
+			);
+			resetStrategiesForTest();
+			let calls = 0;
+			registerStrategy({
+				name: "tool-loop",
+				version: "1",
+				needsCheckout: false,
+				estimateCost: () => 0,
+				run: async () => {
+					calls++;
+					if (calls > 1) throw new Error("boom");
+					return {
+						findings: [{ title: "kept", path: "a.ts", line: 1 }],
+						candidates: [],
+						posted: [],
+						usage: {},
+						toolCalls: [],
+						agentReviews: [],
+						wallMs: 0,
+					};
+				},
+			});
+			const runFile = join(dir, "run.json");
+			const { lines, out } = collect();
+			expect(
+				await runReplay(
+					["--live", "--strategy", "tool-loop", "--save-run", runFile],
+					{
+						fixturesDir: dir,
+						out,
+						client: fakeClient(),
+						liveWiring: fetchOnly,
+					},
+				),
+			).toBe(1);
+			expect(lines.join("\n")).toContain("live failed for");
+			const saved = JSON.parse(readFileSync(runFile, "utf8"));
+			expect(
+				saved.rounds.map((r: { fixtureId: string }) => r.fixtureId),
+			).toEqual([id]);
+			expect(saved.rounds[0].findings[0].title).toBe("kept");
+		});
+
+		it("writes --save-run atomically so a failed rename leaves the previous file intact", async () => {
+			const dir = tmp();
+			seedLive(dir, false);
+			stubToolLoop(false);
+			const runFile = join(dir, "run.json");
+			writeFileSync(runFile, '{"strategy":"tool-loop","rounds":[]}');
+			failRename.on = true;
+			try {
+				await expect(
+					runReplay(
+						["--live", "--strategy", "tool-loop", "--save-run", runFile],
+						{
+							fixturesDir: dir,
+							out: () => {},
+							client: fakeClient(),
+							liveWiring: fetchOnly,
+						},
+					),
+				).rejects.toThrow("rename boom");
+			} finally {
+				failRename.on = false;
+			}
+			expect(readFileSync(runFile, "utf8")).toBe(
+				'{"strategy":"tool-loop","rounds":[]}',
+			);
+			expect(readdirSync(dir).some((n) => n.endsWith(".tmp"))).toBe(false);
+		});
+
+		describe("a run stopped by cost", () => {
+			const twoFixtures = (dir: string) => {
+				const { id } = seedLive(dir, false);
+				const second = makeFixture([["a"]], { pull: 2 });
+				const secondId = fixtureId(second);
+				writeFileSync(join(dir, `${secondId}.json`), JSON.stringify(second));
+				writeFileSync(
+					join(dir, `${secondId}.labels.json`),
+					JSON.stringify({ ...makeLabels(), fixtureId: secondId }),
+				);
+				return { id, secondId };
+			};
+			const strategyWith = (
+				extra: { actualCostUsd?: () => number | undefined },
+				ran: string[],
+			) => {
+				resetStrategiesForTest();
+				registerStrategy({
+					name: "tool-loop",
+					version: "1",
+					needsCheckout: false,
+					estimateCost: () => 1,
+					...extra,
+					run: async (input) => {
+						ran.push(input.fixture.pull?.toString() ?? "?");
+						return {
+							findings: [{ title: "kept", path: "a.ts", line: 1 }],
+							candidates: [],
+							posted: [],
+							usage: {},
+							toolCalls: [],
+							agentReviews: [],
+							wallMs: 0,
+						};
+					},
+				});
+			};
+			const go = async (args: string[], dir: string) => {
+				const { lines, out } = collect();
+				const code = await runReplay(
+					["--live", "--strategy", "tool-loop", ...args],
+					{
+						fixturesDir: dir,
+						out,
+						client: fakeClient(),
+						liveWiring: fetchOnly,
+					},
+				);
+				return { code, text: lines.join("\n") };
+			};
+
+			it("stops at the first fixture with an unpriced round, saves its rounds and exits 1", async () => {
+				const dir = tmp();
+				const { id } = twoFixtures(dir);
+				const ran: string[] = [];
+				strategyWith({ actualCostUsd: () => undefined }, ran);
+				const runFile = join(dir, "run.json");
+				const { code, text } = await go(["--save-run", runFile], dir);
+				expect(code).toBe(1);
+				expect(ran).toHaveLength(1);
+				expect(text).toContain("STOPPED: a round could not be priced");
+				const saved = JSON.parse(readFileSync(runFile, "utf8"));
+				expect(
+					saved.rounds.map((r: { fixtureId: string }) => r.fixtureId),
+				).toEqual([id]);
+			});
+
+			it("stops at the first fixture when the cap is reached, saves its rounds and exits 1", async () => {
+				const dir = tmp();
+				const { id } = twoFixtures(dir);
+				const ran: string[] = [];
+				strategyWith({ actualCostUsd: () => 5 }, ran);
+				const runFile = join(dir, "run.json");
+				const { code, text } = await go(
+					["--max-cost", "5", "--save-run", runFile],
+					dir,
+				);
+				expect(code).toBe(1);
+				expect(ran).toHaveLength(1);
+				expect(text).toContain("STOPPED: the cost cap was reached");
+				const saved = JSON.parse(readFileSync(runFile, "utf8"));
+				expect(
+					saved.rounds.map((r: { fixtureId: string }) => r.fixtureId),
+				).toEqual([id]);
+			});
+
+			it("still exits 0 when every round runs within the cap", async () => {
+				const dir = tmp();
+				twoFixtures(dir);
+				const ran: string[] = [];
+				strategyWith({ actualCostUsd: () => 1 }, ran);
+				const { code, text } = await go(["--max-cost", "50"], dir);
+				expect(code).toBe(0);
+				expect(ran).toHaveLength(2);
+				expect(text).not.toContain("STOPPED");
+			});
+		});
+
+		describe("saved run completeness and spend", () => {
+			const twoFixtures = (dir: string) => {
+				const { id } = seedLive(dir, false);
+				const second = makeFixture([["a"]], { pull: 2 });
+				const secondId = fixtureId(second);
+				writeFileSync(join(dir, `${secondId}.json`), JSON.stringify(second));
+				writeFileSync(
+					join(dir, `${secondId}.labels.json`),
+					JSON.stringify({ ...makeLabels(), fixtureId: secondId }),
+				);
+				return { id, secondId };
+			};
+			const strategyWith = (
+				extra: {
+					actualCostUsd?: () => number | undefined;
+					needsCheckout?: boolean;
+				},
+				ran: string[] = [],
+			) => {
+				resetStrategiesForTest();
+				registerStrategy({
+					name: "tool-loop",
+					version: "1",
+					needsCheckout: false,
+					estimateCost: () => 1,
+					...extra,
+					run: async (input) => {
+						ran.push(input.fixture.pull?.toString() ?? "?");
+						return {
+							findings: [{ title: "kept", path: "a.ts", line: 1 }],
+							candidates: [],
+							posted: [],
+							usage: {},
+							toolCalls: [],
+							agentReviews: [],
+							model: "m1",
+							wallMs: 0,
+						};
+					},
+				});
+			};
+			const go = async (
+				args: string[],
+				dir: string,
+				wiring: Wiring = fetchOnly,
+			) => {
+				const { lines, out } = collect();
+				const code = await runReplay(
+					["--live", "--strategy", "tool-loop", ...args],
+					{
+						fixturesDir: dir,
+						out,
+						client: fakeClient(),
+						liveWiring: wiring,
+					},
+				);
+				return { code, text: lines.join("\n") };
+			};
+			const readRun = (path: string) => JSON.parse(readFileSync(path, "utf8"));
+
+			it("marks a run that finished every fixture complete and records strategy, models and --as", async () => {
+				const dir = tmp();
+				twoFixtures(dir);
+				strategyWith({ actualCostUsd: () => 1 });
+				const runFile = join(dir, "run.json");
+				const { code } = await go(
+					["--max-cost", "50", "--save-run", runFile],
+					dir,
+				);
+				expect(code).toBe(0);
+				const saved = readRun(runFile);
+				expect(saved.complete).toBe(true);
+				expect(saved.stopped).toBeUndefined();
+				expect(saved.meta).toEqual({
+					strategy: "tool-loop",
+					model: ["m1"],
+					as: null,
+				});
+				expect(saved.rounds[0].model).toBe("m1");
+			});
+
+			it("marks a run stopped by the cap incomplete and names the reason", async () => {
+				const dir = tmp();
+				twoFixtures(dir);
+				strategyWith({ actualCostUsd: () => 5 });
+				const runFile = join(dir, "run.json");
+				await go(["--max-cost", "5", "--save-run", runFile], dir);
+				const saved = readRun(runFile);
+				expect(saved.complete).toBe(false);
+				expect(saved.stopped).toContain("the cost cap was reached");
+			});
+
+			it("marks a run stopped by an unpriced round incomplete", async () => {
+				const dir = tmp();
+				twoFixtures(dir);
+				strategyWith({ actualCostUsd: () => undefined });
+				const runFile = join(dir, "run.json");
+				await go(["--save-run", runFile], dir);
+				const saved = readRun(runFile);
+				expect(saved.complete).toBe(false);
+				expect(saved.stopped).toBe("a round could not be priced");
+			});
+
+			it("marks a run that failed mid-way incomplete", async () => {
+				const dir = tmp();
+				twoFixtures(dir);
+				resetStrategiesForTest();
+				let calls = 0;
+				registerStrategy({
+					name: "tool-loop",
+					version: "1",
+					needsCheckout: false,
+					estimateCost: () => 0,
+					run: async () => {
+						if (++calls > 1) throw new Error("boom");
+						return {
+							findings: [],
+							candidates: [],
+							posted: [],
+							usage: {},
+							toolCalls: [],
+							agentReviews: [],
+							wallMs: 0,
+						};
+					},
+				});
+				const runFile = join(dir, "run.json");
+				await go(["--save-run", runFile], dir);
+				const saved = readRun(runFile);
+				expect(saved.complete).toBe(false);
+				expect(saved.stopped).toContain("live failed for");
+			});
+
+			it("marks a run with an unavailable checkout incomplete and carries the skipped round ids", async () => {
+				const dir = tmp();
+				const { id } = seedLive(dir, false);
+				strategyWith({ needsCheckout: true });
+				const runFile = join(dir, "run.json");
+				const unavailable = (async () => ({
+					unavailable: true,
+					reason: "cannot fetch head",
+				})) as never;
+				const wiring = (() => ({
+					fetchDiff: async () => ({ diff: "d", files: [], approximate: false }),
+					withCheckout: unavailable,
+				})) as unknown as Wiring;
+				const { code } = await go(
+					["--allow-checkout", "--save-run", runFile],
+					dir,
+					wiring,
+				);
+				expect(code).toBe(0);
+				const saved = readRun(runFile);
+				expect(saved.complete).toBe(false);
+				expect(saved.checkoutUnavailable).toEqual([
+					{ fixtureId: id, round: 0 },
+				]);
+				expect(saved.stopped).toBe(
+					`checkout unavailable for 1 round(s): ${id}#0`,
+				);
+			});
+
+			it("does not advertise or leave a .partial file when the new run completes over an existing complete run", async () => {
+				const dir = tmp();
+				twoFixtures(dir);
+				const runFile = join(dir, "run.json");
+				strategyWith({ actualCostUsd: () => 1 });
+				await go(["--max-cost", "50", "--save-run", runFile], dir);
+				const { code, text } = await go(
+					["--max-cost", "50", "--save-run", runFile],
+					dir,
+				);
+				expect(code).toBe(0);
+				expect(text).not.toContain(".partial");
+				expect(existsSync(`${runFile}.partial`)).toBe(false);
+				expect(readRun(runFile).complete).toBe(true);
+			});
+
+			it("records an unexpected error in the saved run, prints the spend and rethrows", async () => {
+				const dir = tmp();
+				twoFixtures(dir);
+				strategyWith({ actualCostUsd: () => 1 });
+				const runFile = join(dir, "run.json");
+				const wiring = ((fixture: { pull?: number }) => ({
+					fetchDiff: async () => {
+						if (fixture.pull === 2) throw new Error("fetch exploded");
+						return { diff: "d", files: [], approximate: false };
+					},
+				})) as unknown as Wiring;
+				const { lines, out } = collect();
+				await expect(
+					runReplay(
+						["--live", "--strategy", "tool-loop", "--save-run", runFile],
+						{
+							fixturesDir: dir,
+							out,
+							client: fakeClient(),
+							liveWiring: wiring,
+						},
+					),
+				).rejects.toThrow("fetch exploded");
+				const saved = readRun(runFile);
+				expect(saved.complete).toBe(false);
+				expect(saved.stopped).toContain("fetch exploded");
+				expect(lines.join("\n")).toMatch(/spent \$1\.00 of cap \$5\.00/);
+			});
+
+			it("does not read a saved run inside the fixtures directory as a fixture", async () => {
+				const dir = tmp();
+				twoFixtures(dir);
+				const runFile = join(dir, "run.json");
+				strategyWith({ actualCostUsd: () => 1 });
+				await go(["--max-cost", "50", "--save-run", runFile], dir);
+				const { code, text } = await go(
+					["--max-cost", "50", "--save-run", runFile],
+					dir,
+				);
+				expect(code).toBe(0);
+				expect(text).not.toContain("undefined__");
+				expect(readRun(runFile).complete).toBe(true);
+			});
+
+			it("fails a clean fixture whose checkout is unavailable and names the checkout, not the cost cap", async () => {
+				const dir = tmp();
+				seedLive(dir, true);
+				strategyWith({ needsCheckout: true });
+				const wiring = (() => ({
+					fetchDiff: async () => ({ diff: "d", files: [], approximate: false }),
+					withCheckout: (async () => ({
+						unavailable: true,
+						reason: "cannot fetch head",
+					})) as never,
+				})) as unknown as Wiring;
+				const { code, text } = await go(["--allow-checkout"], dir, wiring);
+				expect(code).toBe(1);
+				expect(text).toContain("UNCHECKED");
+				expect(text).toContain("checkout unavailable for round 0");
+				expect(text).not.toContain("cost cap stopped");
+			});
+
+			it("never overwrites an existing complete run with an incomplete one and writes a .partial file", async () => {
+				const dir = tmp();
+				twoFixtures(dir);
+				const runFile = join(dir, "run.json");
+				strategyWith({ actualCostUsd: () => 1 });
+				await go(["--max-cost", "50", "--save-run", runFile], dir);
+				const complete = readFileSync(runFile, "utf8");
+				strategyWith({ actualCostUsd: () => 5 });
+				const { text } = await go(
+					["--max-cost", "5", "--save-run", runFile],
+					dir,
+				);
+				expect(readFileSync(runFile, "utf8")).toBe(complete);
+				const partial = readRun(`${runFile}.partial`);
+				expect(partial.complete).toBe(false);
+				expect(text).toContain("keeps the earlier complete run");
+			});
+
+			it("marks a run incomplete when a fixture was skipped for a missing labels file", async () => {
+				const dir = tmp();
+				const { secondId } = twoFixtures(dir);
+				rmSync(join(dir, `${secondId}.labels.json`));
+				strategyWith({ actualCostUsd: () => 1 });
+				const runFile = join(dir, "run.json");
+				const { code } = await go(["--save-run", runFile], dir);
+				expect(code).toBe(0);
+				const saved = readRun(runFile);
+				expect(saved.complete).toBe(false);
+				expect(saved.stopped).toBe(`${secondId} skipped: no labels file`);
+			});
+
+			it("marks a run incomplete when a clean fixture would post findings", async () => {
+				const dir = tmp();
+				seedLive(dir, true);
+				resetStrategiesForTest();
+				registerStrategy({
+					name: "tool-loop",
+					version: "1",
+					needsCheckout: false,
+					estimateCost: () => 0,
+					run: async () => ({
+						findings: [],
+						candidates: [],
+						posted: [
+							{
+								skill: "s.md",
+								title: "t",
+								path: "a.ts",
+								line: 1,
+								severity: "high",
+							},
+						],
+						usage: {},
+						toolCalls: [],
+						agentReviews: [],
+						wallMs: 0,
+					}),
+				});
+				const runFile = join(dir, "run.json");
+				const { code } = await go(["--save-run", runFile], dir);
+				expect(code).toBe(1);
+				const saved = readRun(runFile);
+				expect(saved.complete).toBe(false);
+				expect(saved.stopped).toContain("clean fixture would post findings");
+			});
+
+			it("prints the partial file message once at the end, not after every fixture", async () => {
+				const dir = tmp();
+				const { secondId } = twoFixtures(dir);
+				const runFile = join(dir, "run.json");
+				strategyWith({ actualCostUsd: () => 1 });
+				await go(["--max-cost", "50", "--save-run", runFile], dir);
+				rmSync(join(dir, `${secondId}.labels.json`));
+				const { text } = await go(
+					["--max-cost", "50", "--save-run", runFile],
+					dir,
+				);
+				expect(text.split("keeps the earlier complete run")).toHaveLength(2);
+			});
+
+			it("writes the saved run with mode 0600 and leaves no temp file", async () => {
+				const dir = tmp();
+				seedLive(dir, false);
+				strategyWith({ actualCostUsd: () => 1 });
+				const runFile = join(dir, "run.json");
+				await go(["--save-run", runFile], dir);
+				expect(statSync(runFile).mode & 0o777).toBe(0o600);
+				expect(readdirSync(dir).some((n) => n.endsWith(".tmp"))).toBe(false);
+			});
+
+			it("exits 2 before any paid call when the --save-run directory does not exist", async () => {
+				const dir = tmp();
+				seedLive(dir, false);
+				const ran: string[] = [];
+				strategyWith({ actualCostUsd: () => 1 }, ran);
+				const { code, text } = await go(
+					["--save-run", join(dir, "missing", "run.json")],
+					dir,
+				);
+				expect(code).toBe(2);
+				expect(ran).toEqual([]);
+				expect(text).toContain("--save-run directory");
+			});
+
+			it("prints the spend against the cap, as an estimate when the strategy has no actual cost", async () => {
+				const dir = tmp();
+				seedLive(dir, false);
+				strategyWith({});
+				const { code, text } = await go(["--max-cost", "7"], dir);
+				expect(code).toBe(0);
+				expect(text).toContain("spent $1.00 of cap $7.00 (estimated)");
+			});
+
+			it("prints the actual spend without the estimate label when rounds are priced", async () => {
+				const dir = tmp();
+				seedLive(dir, false);
+				strategyWith({ actualCostUsd: () => 2.5 });
+				const { code, text } = await go(["--max-cost", "7"], dir);
+				expect(code).toBe(0);
+				expect(text).toContain("spent $2.50 of cap $7.00");
+				expect(text).not.toContain("(estimated)");
+				expect(text).not.toContain("WARNING");
+			});
+
+			it("warns and exits 1 when the last round overspends the cap", async () => {
+				const dir = tmp();
+				seedLive(dir, false);
+				strategyWith({ actualCostUsd: () => 9 });
+				const { code, text } = await go(["--max-cost", "5"], dir);
+				expect(code).toBe(1);
+				expect(text).toContain("spent $9.00 of cap $5.00");
+				expect(text).toContain("WARNING: spend exceeded the cap");
+			});
+
+			it("does not warn when the spend equals the cap", async () => {
+				const dir = tmp();
+				seedLive(dir, false);
+				strategyWith({ actualCostUsd: () => 5 });
+				const { code, text } = await go(["--max-cost", "5"], dir);
+				expect(code).toBe(0);
+				expect(text).not.toContain("WARNING");
+			});
+		});
+
+		it.each([
+			["--seeds"],
+			["--max-cost", "5"],
+			["--allow-checkout"],
+			["--save-run", "x.json"],
+			["--rounds", "2"],
+			["--experiment", "plan"],
+			["--strategy", "a"],
+			["--reviewer", "claude"],
+			["--save-trace"],
+			["--plan"],
+			["--live"],
+			["--record", "https://github.com/o/r/pull/1"],
+			["--adjudicate", "f"],
+			["--investigate-join", "f"],
+			["--gate-plan", "0123456789abcdef"],
+			["--as", "claude"],
+		])("--gate rejects %s instead of ignoring it", async (...extra) => {
+			const { lines, out } = collect();
+			expect(
+				await runReplay(["--gate", "a.json,b.json", ...extra], { out }),
+			).toBe(2);
+			expect(lines.join("\n")).toContain("--gate takes");
+		});
+
+		it("--gate rejects anything but two comma separated run files", async () => {
+			const { out } = collect();
+			expect(await runReplay(["--gate", "only-one.json"], { out })).toBe(2);
+			expect(
+				await runReplay(["--gate", "a.json,b.json", "--live"], { out }),
+			).toBe(2);
+		});
 	});
 
 	it("fails a clean fixture with no labels file", async () => {
@@ -1239,6 +1936,19 @@ describe("runReplay live and record flags", () => {
 				"--strategy requires --live without --record",
 			);
 		}
+	});
+
+	it.each([
+		["--seeds", "--allow-checkout"],
+		["--seeds", "--save-run", "x.json"],
+		["--experiment", "plan", "--allow-checkout"],
+		["--experiment", "plan", "--save-run", "x.json"],
+		["--adjudicate-results", "--allow-checkout"],
+		["--adjudicate-results", "--save-run", "x.json"],
+	])("rejects --allow-checkout and --save-run in %s mode instead of ignoring them", async (...args) => {
+		const { lines, out } = collect();
+		expect(await runReplay(args, { fixturesDir: tmp(), out })).toBe(2);
+		expect(lines.join("\n")).toMatch(/takes only/);
 	});
 
 	it("rejects flags used outside their mode", async () => {

@@ -2,6 +2,7 @@ import { isSameClaim } from "../claim-dedupe.js";
 import { candidateFamilies } from "../retraction.js";
 import type { PullFile } from "../review.js";
 import type { ReviewerId } from "../reviewer-id.js";
+import type { AgentRunEvent } from "../reviewer-tools/loop.js";
 import {
 	isCheckoutUnavailable,
 	withCheckout as realWithCheckout,
@@ -58,6 +59,11 @@ export interface LiveRoundReport {
 	usage: RoundUsage;
 	wallMs: number;
 	toolCalls: number;
+	findings: LiveFinding[];
+	agentRuns: AgentRunEvent[];
+	toolsAborted: boolean;
+	/** The model the strategy routed this round to, when it reports one. */
+	model?: string;
 	trace: RoundTrace;
 }
 
@@ -69,9 +75,11 @@ export interface LiveReport {
 	spentUsd: number;
 	rounds: LiveRoundReport[];
 	checkoutUnavailable: number[];
+	/** Why the run ended before every round ran: the cost cap, or a round whose usage could not be priced. */
+	stopped?: "cap" | "unpriced";
 }
 
-/** A strategy run that threw. `partial.spentUsd` includes the failing round's estimate, an upper bound since the strategy reported no usage; `partial.rounds` holds only finished rounds. */
+/** A strategy run that threw. `partial.spentUsd` counts the failing round at its estimate. That is an estimate, not an upper bound: the strategy reported no usage, so what the round really cost is unknown and can be higher. `partial.rounds` holds only finished rounds. */
 export class LiveRunError extends Error {
 	constructor(
 		message: string,
@@ -106,6 +114,18 @@ function confirmedClaimIds(labels: LabelFile): Set<string> {
 	return ids;
 }
 
+function toolCallCount(result: {
+	toolCalls: unknown[];
+	agentRuns?: AgentRunEvent[];
+}): number {
+	if (!result.agentRuns?.length) return result.toolCalls.length;
+	return result.agentRuns.reduce(
+		(sum, run) =>
+			sum + Object.values(run.calls).reduce((n, call) => n + call.n, 0),
+		0,
+	);
+}
+
 /**
  * Re-run the reviewer on recorded rounds. A live finding counts toward fixed or
  * rejected only when it restates a recorded claim that sits in a confirmed
@@ -116,6 +136,7 @@ export async function runLiveTier(opts: LiveOptions): Promise<LiveReport> {
 	const selected = opts.fixture.rounds.filter((r) =>
 		opts.rounds.includes(r.index),
 	);
+	const wallMs = opts.strategy.maxWallMs ?? ROUND_WALL_MS;
 	const diffs = await Promise.all(
 		selected.map(async (r) => ({ round: r, ...(await opts.fetchDiff(r)) })),
 	);
@@ -132,8 +153,8 @@ export async function runLiveTier(opts: LiveOptions): Promise<LiveReport> {
 		approximateDiff: d.approximate,
 		checkout,
 		history: { ledger: ledgerForRound(opts.fixture, opts.labels, d.round) },
-		budget: { maxUsd, maxWallMs: ROUND_WALL_MS },
-		signal: AbortSignal.timeout(ROUND_WALL_MS),
+		budget: { maxUsd, maxWallMs: wallMs },
+		signal: AbortSignal.timeout(wallMs),
 	});
 	const estimates = diffs.map((d) => {
 		const e = opts.strategy.estimateCost(inputFor(d, opts.maxCostUsd));
@@ -152,6 +173,7 @@ export async function runLiveTier(opts: LiveOptions): Promise<LiveReport> {
 		`live: ${selected.length} round(s), estimated spend $${total.toFixed(2)} (cap $${opts.maxCostUsd.toFixed(2)})`,
 	);
 
+	if (opts.strategy.notice) out(`live: ${opts.strategy.notice}`);
 	const matchable = confirmedClaimIds(opts.labels);
 	const labelOf = new Map(opts.labels.labels.map((l) => [l.claimId, l.label]));
 	const labelled = labelledClaims(opts.fixture, opts.labels);
@@ -162,11 +184,17 @@ export async function runLiveTier(opts: LiveOptions): Promise<LiveReport> {
 	};
 	const checkoutFor = opts.withCheckout ?? realWithCheckout;
 
+	let unpriced = false;
 	for (const [i, d] of diffs.entries()) {
 		const estimate = estimates[i] as number;
-		if (report.spentUsd + estimate > opts.maxCostUsd) {
+		if (
+			report.spentUsd + estimate > opts.maxCostUsd ||
+			(opts.strategy.actualCostUsd && report.spentUsd >= opts.maxCostUsd) ||
+			unpriced
+		) {
+			report.stopped = unpriced ? "unpriced" : "cap";
 			out(
-				`live: stopping before round ${d.round.index}; ${report.rounds.length} of ${diffs.length} rounds run (cap $${opts.maxCostUsd.toFixed(2)})`,
+				`live: stopping before round ${d.round.index}; ${report.rounds.length} of ${diffs.length} rounds run (${unpriced ? "a round's usage could not be priced" : `cap $${opts.maxCostUsd.toFixed(2)}`})`,
 			);
 			break;
 		}
@@ -203,7 +231,15 @@ export async function runLiveTier(opts: LiveOptions): Promise<LiveReport> {
 			);
 		}
 		const { findings, candidates, posted, usage } = result;
-		report.spentUsd += estimate;
+		const actual = opts.strategy.actualCostUsd?.(inputFor(d, 0), usage);
+		if (opts.strategy.actualCostUsd && actual === undefined) {
+			unpriced = true;
+			report.stopped = "unpriced";
+			out(
+				`live: no price for round ${d.round.index}'s usage, so the spend cannot be bounded; stopping after it`,
+			);
+		}
+		report.spentUsd += actual ?? estimate;
 		const counted = countJoined(candidates, labelled);
 		const row: LiveRoundReport = {
 			index: d.round.index,
@@ -220,7 +256,11 @@ export async function runLiveTier(opts: LiveOptions): Promise<LiveReport> {
 			posted: posted.length,
 			usage,
 			wallMs: result.wallMs,
-			toolCalls: result.toolCalls.length,
+			toolCalls: toolCallCount(result),
+			findings,
+			agentRuns: result.agentRuns ?? [],
+			toolsAborted: result.toolsAborted ?? false,
+			...(result.model ? { model: result.model } : {}),
 			trace: { candidates, posted, usage },
 		};
 		for (const f of findings) {

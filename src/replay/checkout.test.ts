@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
 	type GitRunner,
 	isCheckoutUnavailable,
+	listHeadTree,
 	withCheckout,
 } from "./checkout.js";
 
@@ -172,5 +173,66 @@ describe("withCheckout", () => {
 		expect(called).toBe(false);
 		expect(isCheckoutUnavailable(result)).toBe(true);
 		if (isCheckoutUnavailable(result)) expect(result.reason).toMatch(/head/);
+	});
+});
+
+describe("listHeadTree", () => {
+	const cloneBare = async () => {
+		await run("git", [
+			"clone",
+			"-q",
+			"--bare",
+			origin,
+			join(cache, "o", "r.git"),
+		]);
+	};
+
+	it("lists the files of a head commit from the cached bare clone", async () => {
+		await commit("a.txt", "one");
+		const head = await commit("b.txt", "two");
+		await cloneBare();
+		expect((await listHeadTree("o", "r", head, cache)).sort()).toEqual([
+			"a.txt",
+			"b.txt",
+		]);
+	});
+
+	it("returns paths with odd characters unquoted", async () => {
+		const head = await commit("caf\u00e9 notes.txt", "one");
+		await cloneBare();
+		expect(await listHeadTree("o", "r", head, cache)).toEqual([
+			"caf\u00e9 notes.txt",
+		]);
+	});
+
+	it("rejects a head that is not a 40 character hex sha before running git", async () => {
+		await expect(
+			listHeadTree("o", "r", "--output=/tmp/x", cache),
+		).rejects.toThrow(/head sha/);
+		await expect(listHeadTree("o", "r", "HEAD", cache)).rejects.toThrow(
+			/head sha/,
+		);
+	});
+
+	it("rejects an owner or repo that could escape the cache directory", async () => {
+		const sha = "a".repeat(40);
+		await expect(listHeadTree("..", "r/x", sha, cache)).rejects.toThrow(
+			/owner or repo/,
+		);
+		await expect(listHeadTree("o", "../../x", sha, cache)).rejects.toThrow(
+			/owner or repo/,
+		);
+		await expect(listHeadTree("..", "r", sha, cache)).rejects.toThrow(
+			/owner or repo/,
+		);
+		await expect(listHeadTree("r", "..", sha, cache)).rejects.toThrow(
+			/owner or repo/,
+		);
+	});
+
+	it("says which repository and commit could not be listed", async () => {
+		await expect(listHeadTree("o", "r", "a".repeat(40), cache)).rejects.toThrow(
+			/could not list o\/r at a{40}/,
+		);
 	});
 });

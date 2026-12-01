@@ -3,6 +3,7 @@ import { access, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
+import { isolatedEnv } from "../reviewer-tools/git-env.js";
 import type { CheckoutHandle } from "./strategy.js";
 
 const execFileAsync = promisify(execFile);
@@ -67,6 +68,54 @@ function cacheRoot(override?: string): string {
 	);
 }
 
+/** Where the cached bare clone of `owner/repo` lives. */
+export function bareCloneDir(
+	owner: string,
+	repo: string,
+	cacheDir?: string,
+): string {
+	return join(cacheRoot(cacheDir), owner, `${repo}.git`);
+}
+
+const SHA = /^[0-9a-f]{40}$/;
+const NAME = /^(?!\.+$)[\w.-]+$/;
+
+/**
+ * Every file path of `headSha` in the cached bare clone of `owner/repo`, read with
+ * `git ls-tree -z` so odd path characters come back unquoted. Throws a message naming the
+ * repository and commit when the listing fails.
+ */
+export async function listHeadTree(
+	owner: string,
+	repo: string,
+	headSha: string,
+	cacheDir?: string,
+): Promise<string[]> {
+	if (!NAME.test(owner) || !NAME.test(repo))
+		throw new Error(`invalid owner or repo "${owner}/${repo}"`);
+	if (!SHA.test(headSha))
+		throw new Error(
+			`invalid head sha "${headSha}": expected 40 hex characters`,
+		);
+	try {
+		const { stdout } = await execFileAsync(
+			"git",
+			["ls-tree", "-r", "-z", "--name-only", "--", headSha],
+			{
+				cwd: bareCloneDir(owner, repo, cacheDir),
+				env: isolatedEnv(),
+				maxBuffer: 64 * 1024 * 1024,
+			},
+		);
+		return stdout.split("\0").filter(Boolean);
+	} catch (err) {
+		throw new Error(
+			`could not list ${owner}/${repo} at ${headSha}: ${err instanceof Error ? err.message : String(err)}`,
+			{ cause: err },
+		);
+	}
+}
+
 const message = (err: unknown): string =>
 	err instanceof Error ? err.message : String(err);
 
@@ -90,7 +139,7 @@ export async function withCheckout<T>(
 	fn: (handle: CheckoutHandle) => Promise<T>,
 ): Promise<T | CheckoutUnavailable> {
 	const git = opts.git ?? defaultGit;
-	const bare = join(cacheRoot(opts.cacheDir), opts.owner, `${opts.repo}.git`);
+	const bare = bareCloneDir(opts.owner, opts.repo, opts.cacheDir);
 
 	try {
 		if (!(await exists(bare))) {

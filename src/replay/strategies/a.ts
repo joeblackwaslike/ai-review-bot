@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { runAuditPass } from "../../audit.js";
 import { computeRepeatedCost } from "../../models.js";
 import { TIER1_SKILLS } from "../../review.js";
+import type { ToolEnv } from "../../reviewer-tools/tool-set.js";
 import { legacyTierMap, routeReviewerModel } from "../../router.js";
 import {
 	resolveSelectionAuth,
@@ -23,7 +24,7 @@ export const EXPECTED_COMPLETION_TOKENS = 2000;
 
 const skillsDir = fileURLToPath(new URL("../../../skills", import.meta.url));
 
-const readSkillFile = (name: string): string =>
+export const readSkillFile = (name: string): string =>
 	readFileSync(`${skillsDir}/${name}`, "utf8");
 
 export function strategyVersion(readSkill: (name: string) => string): string {
@@ -42,7 +43,7 @@ export function strategyVersion(readSkill: (name: string) => string): string {
 
 let cachedVersion: string | undefined;
 
-const selectionFor = (input: StrategyInput) =>
+export const selectionFor = (input: StrategyInput) =>
 	routeReviewerModel(
 		routerContext(input.files),
 		input.asReviewer ?? fixtureReviewer(input.fixture),
@@ -51,6 +52,7 @@ const selectionFor = (input: StrategyInput) =>
 export async function runAuditStrategy(
 	input: StrategyInput,
 	diffModelSection?: string,
+	tools?: ToolEnv,
 ): Promise<StrategyResult> {
 	const started = Date.now();
 	const { fixture } = input;
@@ -63,6 +65,7 @@ export async function runAuditStrategy(
 		meta: { owner: fixture.owner, repo: fixture.repo, ref: "replay" },
 		auth,
 		...(diffModelSection ? { diffModelSection } : {}),
+		...(tools ? { tools } : {}),
 	});
 	if (result.agentsAttempted > 0 && result.agentsSucceeded === 0)
 		throw new Error(`all ${result.agentsAttempted} review agents failed`);
@@ -71,6 +74,8 @@ export async function runAuditStrategy(
 		posted: [],
 		agentReviews: result.agentReviews,
 		toolCalls: [],
+		agentRuns: result.agentRuns,
+		model: selection.model,
 		wallMs: Date.now() - started,
 	};
 }

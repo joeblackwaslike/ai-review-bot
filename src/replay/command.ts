@@ -16,6 +16,7 @@ import {
 	type ReviewerId,
 	reviewerFromLegacy,
 } from "../reviewer-id.js";
+import type { AgentRunEvent } from "../reviewer-tools/loop.js";
 import { listReviewerIds, missingProviderKeys } from "../reviewers.js";
 import type { ModelSelection } from "../router.js";
 import { adaptiveReport } from "./adaptive-report.js";
@@ -30,6 +31,8 @@ import {
 	runAdjudication,
 } from "./adjudication/run.js";
 import { claimKey, snapshotId } from "./adjudication/snapshot.js";
+import { formatAgentRunTable } from "./agent-run-table.js";
+import { listHeadTree } from "./checkout.js";
 import { fixtureId } from "./claims.js";
 import {
 	type ClassFile,
@@ -74,6 +77,12 @@ import {
 	UnknownStrategyError,
 } from "./strategy.js";
 import {
+	type GateRun,
+	runGate,
+	saveGateRun,
+	saveRunProblem,
+} from "./tool-loop-gate.js";
+import {
 	fixtureReviewer,
 	type LabelFile,
 	type ReplayFixture,
@@ -95,6 +104,12 @@ export interface ReplayDeps {
 	/** Experiments root for `--gate-plan`; defaults to `defaultExperimentsDir()`. */
 	experimentsDir?: string;
 	experiment?: ExperimentDeps;
+	/** Lists the files of a head commit for `--gate`; defaults to `git ls-tree` in the cached clone. */
+	listHeadTree?: (
+		owner: string,
+		repo: string,
+		headSha: string,
+	) => Promise<string[]>;
 }
 
 interface ParsedArgs {
@@ -123,13 +138,17 @@ interface ParsedArgs {
 	experiment?: ExperimentMode;
 	planFile?: string;
 	final?: boolean;
+	allowCheckout?: boolean;
+	saveRun?: string;
+	gate?: string;
 }
 
 const USAGE = [
 	"Usage:",
 	"  ai-review replay [--fixtures <dir>]",
 	"  ai-review replay --record <pr-url> (--reviewer <id> | --provider anthropic|openai) --bot <login> [--held-out] [--expect-clean] [--fixtures <dir>]",
-	"  ai-review replay --live [--rounds <n>] [--max-cost <usd>] [--reviewer <id>] [--as <reviewer>] [--strategy <name>] [--save-trace] [--fixtures <dir>]",
+	"  ai-review replay --live [--rounds <n>] [--max-cost <usd>] [--reviewer <id>] [--as <reviewer>] [--strategy <name>] [--allow-checkout] [--save-run <file>] [--save-trace] [--fixtures <dir>]",
+	"  ai-review replay --gate <baseline-run.json>,<tool-loop-run.json> [--fixtures <dir>]",
 	"  ai-review replay --investigate-join <fixture-id> [--fixtures <dir>]",
 	"  ai-review replay --seeds [--check | --plan [--strategy <name>] | --strategy <name> --max-cost <usd> [--gate-plan <hash>]]",
 	"  ai-review replay --experiment plan|run|score [--plan-file <path>] [--fixtures <dir>]  (--final is for score only)",
@@ -172,6 +191,10 @@ function parseArgs(args: string[]): ParsedArgs | null {
 		}
 		if (flag === "--expect-clean") {
 			parsed.expectClean = true;
+			continue;
+		}
+		if (flag === "--allow-checkout") {
+			parsed.allowCheckout = true;
 			continue;
 		}
 		if (flag === "--final") {
@@ -224,6 +247,8 @@ function parseArgs(args: string[]): ParsedArgs | null {
 			(flag === "--record" ||
 				flag === "--strategy" ||
 				flag === "--gate-plan" ||
+				flag === "--save-run" ||
+				flag === "--gate" ||
 				flag === "--investigate-join" ||
 				flag === "--adjudicate" ||
 				flag === "--provider" ||
@@ -237,6 +262,8 @@ function parseArgs(args: string[]): ParsedArgs | null {
 		if (flag === "--record") parsed.record = value;
 		else if (flag === "--strategy") parsed.strategy = value;
 		else if (flag === "--gate-plan") parsed.gatePlan = value;
+		else if (flag === "--save-run") parsed.saveRun = value;
+		else if (flag === "--gate") parsed.gate = value;
 		else if (flag === "--investigate-join") parsed.investigateJoin = value;
 		else if (flag === "--adjudicate") parsed.adjudicate = value;
 		else if (flag === "--bot") parsed.bot = value;
@@ -577,6 +604,15 @@ async function writeTrace(
 	}
 }
 
+function isSavedRun(json: unknown): boolean {
+	return (
+		typeof json === "object" &&
+		json !== null &&
+		"complete" in json &&
+		"checkoutUnavailable" in json
+	);
+}
+
 async function liveAll(
 	dir: string,
 	p: ParsedArgs,
@@ -593,18 +629,83 @@ async function liveAll(
 		out(`no fixtures found in ${dir}; record some with --record`);
 		return 1;
 	}
+	if (p.saveRun) {
+		const problem = await saveRunProblem(p.saveRun);
+		if (problem) {
+			out(problem);
+			return 2;
+		}
+	}
 	const cap = p.maxCost ?? 5;
 	let remaining = cap;
 	let failed = false;
+	const models = new Set<string>();
+	const saved: GateRun = {
+		strategy: strategy.name,
+		complete: false,
+		stopped: "in progress",
+		meta: { strategy: strategy.name, model: [], as: p.as ?? null },
+		checkoutUnavailable: [],
+		rounds: [],
+	};
+	const agentRuns: AgentRunEvent[] = [];
+	const keep = (
+		id: string,
+		kept: LiveReport["rounds"],
+		unavailable: number[] = [],
+	) => {
+		for (const r of kept) {
+			if (r.model) models.add(r.model);
+			saved.rounds.push({
+				fixtureId: id,
+				round: r.index,
+				findings: r.findings,
+				toolsAborted: r.toolsAborted,
+				...(r.model ? { model: r.model } : {}),
+			});
+			agentRuns.push(...r.agentRuns);
+		}
+		for (const round of unavailable)
+			saved.checkoutUnavailable.push({ fixtureId: id, round });
+	};
+	let partialPath: string | undefined;
+	const problems: string[] = [];
+	const persist = async (complete: boolean, stopped?: string) => {
+		if (!p.saveRun) return;
+		saved.complete = complete;
+		saved.stopped = stopped;
+		saved.meta.model = [...models].sort();
+		const written = await saveGateRun(p.saveRun, saved);
+		partialPath = written === p.saveRun ? undefined : written;
+		if (complete && !partialPath)
+			await rm(`${p.saveRun}.partial`, { force: true });
+	};
+	const finish = (code: number, spentUsd: number, estimated: boolean) => {
+		if (partialPath)
+			out(
+				`incomplete run written to ${partialPath}; ${p.saveRun} keeps the earlier complete run`,
+			);
+		if (agentRuns.length > 0)
+			out(formatAgentRunTable({ [strategy.name]: agentRuns }));
+		out(
+			`spent $${spentUsd.toFixed(2)} of cap $${cap.toFixed(2)}${estimated ? " (estimated)" : ""}`,
+		);
+		if (spentUsd <= cap) return code;
+		out("WARNING: spend exceeded the cap");
+		return 1;
+	};
+	const estimatedSpend = strategy.actualCostUsd === undefined;
 	for (const name of files) {
 		const f = JSON.parse(
 			await readFile(join(dir, name), "utf8"),
 		) as ReplayFixture;
+		if (isSavedRun(f)) continue;
 		if (p.reviewer !== undefined && fixtureReviewer(f) !== p.reviewer) continue;
 		const id = fixtureId(f);
 		const labelsPath = join(dir, `${id}.labels.json`);
 		if (!existsSync(labelsPath)) {
 			out(`${id}: missing ${id}.labels.json (run --record first)`);
+			problems.push(`${id} skipped: no labels file`);
 			if (f.expect?.clean) {
 				out(`FAIL ${id}: clean fixture has no labels file`);
 				failed = true;
@@ -633,33 +734,88 @@ async function liveAll(
 			});
 		} catch (err) {
 			if (err instanceof LiveRunError) {
+				const spent = cap - remaining + err.partial.spentUsd;
 				out(
-					`live failed for ${id}: ${err.message} (estimated spend $${(cap - remaining + err.partial.spentUsd).toFixed(2)} across fixtures)`,
+					`live failed for ${id}: ${err.message} (estimated spend $${spent.toFixed(2)} across fixtures, counting the failed round at its estimate; the real spend can be higher)`,
 				);
-				return 1;
+				keep(id, err.partial.rounds, err.partial.checkoutUnavailable);
+				await persist(false, `live failed for ${id}: ${err.message}`);
+				return finish(1, spent, true);
 			}
-			if (!(err instanceof InvalidEstimateError)) throw err;
+			if (!(err instanceof InvalidEstimateError)) {
+				await persist(
+					false,
+					`live failed for ${id}: ${err instanceof Error ? err.message : String(err)}`,
+				);
+				finish(1, cap - remaining, estimatedSpend);
+				throw err;
+			}
 			out(`live failed for ${id}: ${err.message}`);
-			return 1;
+			keep(id, []);
+			await persist(false, `live failed for ${id}: ${err.message}`);
+			return finish(1, cap - remaining, estimatedSpend);
 		}
 		remaining -= report.spentUsd;
+		keep(id, report.rounds, report.checkoutUnavailable);
+		await persist(false, "in progress");
 		if (p.saveTrace) await writeTrace(join(dir, name), f, report);
-		if (!f.expect?.clean) continue;
-		for (const r of report.rounds)
-			if (r.posted > 0) {
+		if (f.expect?.clean) {
+			for (const r of report.rounds)
+				if (r.posted > 0) {
+					out(
+						`FAIL ${id} round ${r.index}: clean fixture would post ${r.posted} findings`,
+					);
+					failed = true;
+					problems.push(
+						`${id} round ${r.index}: clean fixture would post findings`,
+					);
+				}
+			const ran = new Set(report.rounds.map((r) => r.index));
+			const skipped = rounds.find((i) => !ran.has(i));
+			if (skipped !== undefined) {
+				const noCheckout = report.checkoutUnavailable.includes(skipped);
+				const why = noCheckout
+					? "checkout unavailable for"
+					: "cost cap stopped before";
 				out(
-					`FAIL ${id} round ${r.index}: clean fixture would post ${r.posted} findings`,
+					`UNCHECKED ${id}: ${why} round ${skipped} (${report.rounds.length} of ${rounds.length} rounds replayed)`,
 				);
-				failed = true;
+				if (noCheckout) {
+					failed = true;
+					problems.push(
+						`${id} round ${skipped}: checkout unavailable, clean fixture unchecked`,
+					);
+				}
 			}
-		const ran = new Set(report.rounds.map((r) => r.index));
-		const skipped = rounds.find((i) => !ran.has(i));
-		if (skipped !== undefined)
+		}
+		if (report.stopped) {
+			const reason =
+				report.stopped === "unpriced"
+					? "a round could not be priced"
+					: `the cost cap was reached at ${id}`;
 			out(
-				`UNCHECKED ${id}: cost cap stopped before round ${skipped} (${report.rounds.length} of ${rounds.length} rounds replayed)`,
+				`STOPPED: ${reason}; the run is incomplete and must be re-run before scoring`,
 			);
+			await persist(false, reason);
+			return finish(
+				1,
+				cap - remaining,
+				report.stopped === "unpriced" || estimatedSpend,
+			);
+		}
 	}
-	return failed ? 1 : 0;
+	const unavailable = saved.checkoutUnavailable.map(
+		(u) => `${u.fixtureId}#${u.round}`,
+	);
+	if (unavailable.length > 0)
+		problems.push(
+			`checkout unavailable for ${unavailable.length} round(s): ${unavailable.join(", ")}`,
+		);
+	await persist(
+		problems.length === 0,
+		problems.length === 0 ? undefined : problems.join("; "),
+	);
+	return finish(failed ? 1 : 0, cap - remaining, estimatedSpend);
 }
 
 async function runSeeds(
@@ -674,6 +830,8 @@ async function runSeeds(
 			p.adjudicateResults ||
 			p.investigateJoin !== undefined ||
 			p.saveTrace ||
+			p.allowCheckout ||
+			p.saveRun !== undefined ||
 			p.heldOut ||
 			p.expectClean ||
 			p.reviewer !== undefined ||
@@ -764,6 +922,8 @@ function checkExperimentFlags(p: ParsedArgs): string | null {
 		p.rounds,
 		p.maxCost,
 		p.saveTrace,
+		p.allowCheckout,
+		p.saveRun,
 		p.heldOut,
 		p.expectClean,
 		p.maxAnthropic,
@@ -794,6 +954,8 @@ function checkAdjudicateResultsFlags(p: ParsedArgs): string | null {
 		p.rounds,
 		p.maxCost,
 		p.saveTrace,
+		p.allowCheckout,
+		p.saveRun,
 		p.heldOut,
 		p.expectClean,
 		p.reviewer,
@@ -814,6 +976,26 @@ export async function runReplay(
 	if (!parsed) {
 		out(USAGE);
 		return 2;
+	}
+	if (parsed.gate !== undefined) {
+		const { gate, fixtures, ...others } = parsed;
+		const paths = gate.split(",");
+		if (
+			paths.length !== 2 ||
+			paths.some((x) => x === "") ||
+			Object.values(others).some((v) => v !== undefined && v !== false)
+		) {
+			out(
+				`--gate takes <baseline-run.json>,<tool-loop-run.json> and no other mode flags\n${USAGE}`,
+			);
+			return 2;
+		}
+		return runGate(paths[0] as string, paths[1] as string, {
+			fixturesDir:
+				fixtures ?? deps.fixturesDir ?? defaultFixturesDir(import.meta.url),
+			listHeadTree: deps.listHeadTree ?? listHeadTree,
+			out,
+		});
 	}
 	const experimentMisuse = checkExperimentFlags(parsed);
 	if (experimentMisuse) {
@@ -875,6 +1057,9 @@ export async function runReplay(
 		(parsed.check && "--check requires --seeds") ||
 		(parsed.gatePlan !== undefined &&
 			"--gate-plan requires --seeds --strategy") ||
+		((parsed.allowCheckout || parsed.saveRun !== undefined) &&
+			(!parsed.live || parsed.record !== undefined) &&
+			"--allow-checkout and --save-run require --live without --record") ||
 		(parsed.saveTrace &&
 			(!parsed.live || parsed.record !== undefined) &&
 			"--save-trace requires --live without --record") ||
@@ -951,6 +1136,12 @@ export async function runReplay(
 		} catch (err) {
 			if (!(err instanceof UnknownStrategyError)) throw err;
 			out(err.message);
+			return 2;
+		}
+		if (strategy.needsCheckout && !parsed.allowCheckout) {
+			out(
+				`strategy ${strategy.name} clones the PR repository from GitHub into ~/.ai-review/checkouts; pass --allow-checkout to permit it\n${USAGE}`,
+			);
 			return 2;
 		}
 	}
