@@ -190,6 +190,53 @@ describe("runTool", () => {
 		}
 	});
 
+	function failKillWith(code: string) {
+		const real = process.kill.bind(process);
+		return vi.spyOn(process, "kill").mockImplementation(((
+			pid: number,
+			signal?: string | number,
+		) => {
+			if (pid < 0 && signal === "SIGKILL") {
+				throw Object.assign(new Error(`kill ${code}`), { code });
+			}
+			return real(pid, signal);
+		}) as typeof process.kill);
+	}
+
+	it("ignores ESRCH from the group kill", async () => {
+		const spy = failKillWith("ESRCH");
+		try {
+			const tool = await script("sleep 1");
+			const err = await failure(runTool(tool, [], { env, timeoutMs: 200 }));
+			expect(err.message).toMatch(/timed out/);
+			expect(err.stderr).not.toMatch(/kill/);
+		} finally {
+			spy.mockRestore();
+		}
+	});
+
+	it("surfaces an EPERM from the group kill of a live child in the error", async () => {
+		const spy = failKillWith("EPERM");
+		try {
+			const tool = await script("sleep 1");
+			const err = await failure(runTool(tool, [], { env, timeoutMs: 200 }));
+			expect(err.message).toMatch(/timed out/);
+			expect(err.stderr).toMatch(/group kill failed: .*EPERM|kill EPERM/);
+		} finally {
+			spy.mockRestore();
+		}
+	});
+
+	it("does not report an EPERM raised after the child already exited", async () => {
+		const spy = failKillWith("EPERM");
+		try {
+			const { stdout } = await runTool(await script("echo ok"), [], { env });
+			expect(stdout).toBe("ok\n");
+		} finally {
+			spy.mockRestore();
+		}
+	});
+
 	it("rejects with a ToolError when the binary does not exist", async () => {
 		const err = await failure(runTool(join(dir, "missing-tool"), [], { env }));
 		expect(err.exitCode).toBeNull();

@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { redact } from "./git.js";
+import { isErrno } from "./lock.js";
 
 const MAX_BUFFER = 256 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 10 * 60 * 1000;
@@ -88,11 +89,17 @@ export function runTool(
 		let overflow = false;
 		let spawnError: NodeJS.ErrnoException | null = null;
 
+		let killError: Error | null = null;
 		const killGroup = () => {
 			if (child.pid === undefined) return;
 			try {
 				process.kill(-child.pid, "SIGKILL");
-			} catch {}
+			} catch (e) {
+				if (isErrno(e, "ESRCH")) return;
+				const exited = child.exitCode !== null || child.signalCode !== null;
+				if (isErrno(e, "EPERM") && exited) return;
+				killError = e instanceof Error ? e : new Error(String(e));
+			}
 		};
 		let size = 0;
 		const collect = (chunks: Buffer[]) => (chunk: Buffer) => {
@@ -118,7 +125,10 @@ export function runTool(
 		child.once("exit", killGroup);
 		child.once("close", (code, signal) => {
 			clearTimeout(timer);
-			const stderr = Buffer.concat(err).toString("utf8");
+			const killNote = killError
+				? `\ngroup kill failed: ${(killError as Error).message}`
+				: "";
+			const stderr = Buffer.concat(err).toString("utf8") + killNote;
 			if (spawnError) {
 				return reject(
 					new ToolError(bin, args, null, spawnError.message, {
