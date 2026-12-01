@@ -12,7 +12,7 @@ import {
 	writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { basename, delimiter, dirname, join } from "node:path";
 import {
 	afterAll,
 	afterEach,
@@ -26,9 +26,11 @@ import {
 import { type CacheContext, ensureCache, fetchPr } from "./cache.js";
 import { buildEnv } from "./env.js";
 import { runGit } from "./git.js";
+import { withLock } from "./lock.js";
 import { layoutFor } from "./paths.js";
 import {
 	classifyRequirements,
+	ENV_LOCK_TIMEOUT_MS,
 	ensurePythonEnv,
 	hasEscapingWorkspaceMember,
 	hasStaticDependencies,
@@ -1349,5 +1351,56 @@ dependencies = ["sdistonly==1.0.0"]
 			/^(compile-failed|requirements-install-failed): /,
 		);
 		await expectNoStagingLeaks();
+	});
+});
+
+describe("ensurePythonEnv lock and cleanup reporting", () => {
+	it("the default env lock timeout exceeds seven sequential 10 minute uv runs", () => {
+		expect(ENV_LOCK_TIMEOUT_MS).toBeGreaterThan(7 * 10 * 60 * 1000);
+	});
+
+	it("returns a lock-timeout skip when another holder keeps the env lock", async () => {
+		const sha = await publish(
+			await lockProject({ "pyproject.toml": project("app") }),
+		);
+		const first = await run(sha);
+		const key = basename(first.envDir as string);
+		const result = await withLock(ctx.layout.lockDir, `pyenv-7-${key}`, () =>
+			run(sha, { runId: "run2", lockTimeoutMs: 200 }),
+		);
+		expect(result.status).toBe("skipped");
+		expect(result.reason).toMatch(/^lock-timeout: /);
+	});
+
+	it("reports stage-cleanup-failed on that build only and never persists it", async () => {
+		const sha = await publish(
+			await lockProject({ "pyproject.toml": project("app") }),
+		);
+		const locked = join(ctx.layout.tmpDir, "pyenv-run1", "locked");
+		const shim = await writeShim(
+			"uv-undeletable-stage",
+			`if [ "$1" = sync ]; then
+mkdir -p "$3/locked/inner"
+chmod 000 "$3/locked"
+mkdir -p "$UV_PROJECT_ENVIRONMENT/bin"
+touch "$UV_PROJECT_ENVIRONMENT/bin/python"
+exit 0
+fi
+exec '${realUv}' "$@"`,
+		);
+		try {
+			const built = await run(sha, { uvBin: shim });
+			expect(built.status).toBe("ready");
+			expect(built.degraded).toEqual([
+				expect.stringMatching(/^stage-cleanup-failed: /),
+			]);
+			expect(await exists(join(built.envDir as string, ".degraded"))).toBe(
+				false,
+			);
+			const hit = await run(sha, { uvBin: shim, runId: "run2" });
+			expect(hit).toMatchObject({ hit: true, degraded: [] });
+		} finally {
+			await chmod(locked, 0o700).catch(() => {});
+		}
 	});
 });

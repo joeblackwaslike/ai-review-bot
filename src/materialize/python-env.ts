@@ -20,7 +20,8 @@ const INCLUDE_RE =
 	/^(?:(?:-r|-c)\s*|(?:--requirement|--constraint)(?:\s+|=))(\S+)/;
 const INDEX_OPTION_RE =
 	/^(?:--(?:index-url|extra-index-url|find-links|no-index)\b|-[if])/;
-const ENV_LOCK_TIMEOUT_MS = 90 * 60 * 1000;
+/** Default wait for an env build lock: longer than 7 sequential 10 minute uv runs. */
+export const ENV_LOCK_TIMEOUT_MS = 90 * 60 * 1000;
 const VCS_RE = /(?:^|[\s@])(?:git|hg|svn|bzr)\+/;
 const DIRECT_REFERENCE_RE = /^\S+\s*@\s*(\S+)/;
 const WORKSPACE_HEADER_RE = /^\s*\[tool\.uv\.workspace\]/m;
@@ -212,6 +213,7 @@ export async function ensurePythonEnv(
 		runId: string;
 		uvBin?: string;
 		now?: () => Date;
+		lockTimeoutMs?: number;
 	},
 ): Promise<PythonEnvResult> {
 	assertSha("trustedSha", a.trustedSha);
@@ -270,6 +272,7 @@ async function ensureUnguarded(
 		runId: string;
 		uvBin?: string;
 		now?: () => Date;
+		lockTimeoutMs?: number;
 	},
 ): Promise<PythonEnvResult> {
 	const uvBin = a.uvBin ?? "uv";
@@ -385,18 +388,21 @@ async function ensureUnguarded(
 				await rm(envDir, { recursive: true, force: true });
 				return { reason: built.reason };
 			}
+			if (built.degraded.length > 0) {
+				await writeFile(
+					join(envDir, ".degraded"),
+					JSON.stringify(built.degraded),
+				);
+			}
 			const degraded =
 				cleanup === null
 					? built.degraded
 					: [...built.degraded, `stage-cleanup-failed: ${cleanup}`];
-			if (degraded.length > 0) {
-				await writeFile(join(envDir, ".degraded"), JSON.stringify(degraded));
-			}
 			await touch(join(envDir, ".last-used"));
 			await touch(join(envDir, ".ready"));
 			return { hit: false, degraded };
 		},
-		ENV_LOCK_TIMEOUT_MS,
+		a.lockTimeoutMs ?? ENV_LOCK_TIMEOUT_MS,
 	);
 	if ("reason" in outcome) return skipped(selection.pyroot, outcome.reason);
 	return {
