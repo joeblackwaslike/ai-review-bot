@@ -1,6 +1,7 @@
 import { join } from "node:path";
 
 const RUN_ID_RE = /^[A-Za-z0-9._-]+$/;
+const ENVKEY_RE = /^[0-9a-f]{16}$/;
 
 function assertIndex(label: string, value: number): void {
 	if (!Number.isSafeInteger(value) || value <= 0) {
@@ -16,6 +17,8 @@ export interface Layout {
 	wtReady(repoId: number, n: number): string;
 	wtMeta(repoId: number, n: number): string;
 	jobDir(runId: string): string;
+	pyEnvsRoot(repoId: number): string;
+	pyEnvDir(repoId: number, envkey: string): string;
 	tmpDir: string;
 	lockDir: string;
 }
@@ -41,6 +44,16 @@ export function layoutFor(root: string): Layout {
 				throw new Error(`invalid run id ${JSON.stringify(runId)}`);
 			}
 			return join(root, "jobs", runId);
+		},
+		pyEnvsRoot: (repoId) => {
+			assertIndex("repoId", repoId);
+			return join(root, "py-envs", String(repoId));
+		},
+		pyEnvDir: (repoId, envkey) => {
+			if (!ENVKEY_RE.test(envkey)) {
+				throw new Error(`invalid envkey ${JSON.stringify(envkey)}`);
+			}
+			return join(layout.pyEnvsRoot(repoId), envkey);
 		},
 		tmpDir: join(root, "tmp"),
 		lockDir: join(root, "locks"),
