@@ -44,4 +44,27 @@ describe("layoutFor", () => {
 	])("jobDir rejects the run id %j", (runId) => {
 		expect(() => layoutFor("/r").jobDir(runId)).toThrow(/invalid run id/);
 	});
+
+	it("places python envs under py-envs/<repoId>/<envkey>", () => {
+		const l = layoutFor("/r");
+		expect(l.pyEnvsRoot(7)).toBe("/r/py-envs/7");
+		expect(l.pyEnvDir(7, "0123456789abcdef")).toBe(
+			"/r/py-envs/7/0123456789abcdef",
+		);
+	});
+
+	it.each([
+		"",
+		"0123456789ABCDEF",
+		"0123456789abcde",
+		"0123456789abcdef0",
+		"../123456789abcde",
+		"0123456789abcde/",
+	])("pyEnvDir rejects the envkey %j", (envkey) => {
+		expect(() => layoutFor("/r").pyEnvDir(7, envkey)).toThrow(/invalid envkey/);
+	});
+
+	it.each([0, -1, 1.5])("pyEnvsRoot rejects repoId %j", (repoId) => {
+		expect(() => layoutFor("/r").pyEnvsRoot(repoId)).toThrow(/invalid repoId/);
+	});
 });

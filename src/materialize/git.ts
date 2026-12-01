@@ -4,7 +4,8 @@ const MAX_BUFFER = 256 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 10 * 60 * 1000;
 const MESSAGE_STDERR_LIMIT = 4096;
 
-function redact(text: string): string {
+/** Masks `://user:pass@` credentials in `text`. */
+export function redact(text: string): string {
 	return text.replace(/:\/\/[^\s/]*@/g, "://***@");
 }
 
