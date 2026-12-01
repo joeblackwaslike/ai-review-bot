@@ -10,7 +10,6 @@ const HEADER = [
 	"cited",
 	"unverified",
 	"retries",
-	"retries",
 	"calls by name",
 	"exhausted",
 ];

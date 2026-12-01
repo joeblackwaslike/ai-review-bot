@@ -31,6 +31,13 @@ const git = promisify(execFile);
 /** Assumed growth of each agent's input once tool results accumulate over the loop; see docs/replay/tool-loop-cost-estimate.md. */
 export const TOOL_LOOP_INPUT_FACTOR = 4;
 
+/**
+ * Agents dispatched per replayed round: the tier 1 skills, once. Replay hands the audit
+ * pass a single file (the diff), and `batchFiles` in `src/audit.ts` never splits one file,
+ * so there is exactly one batch.
+ */
+export const TOOL_LOOP_AGENTS_PER_ROUND = TIER1_SKILLS.length;
+
 const lexicalOnly: SymbolBackend = {
 	available: () => "unavailable",
 	symbols: async () => [],
@@ -84,7 +91,7 @@ export function toolEnvForCheckout(
 			renamedFrom: (path) => renamed.get(path),
 			excluded: (path) => /(^|\/)\.git(\/|$)/.test(path),
 			skippedPaths: [],
-			trusted: true,
+			trusted: false,
 		},
 	};
 	const dispose = async () => {
@@ -141,8 +148,10 @@ export const strategyToolLoop: ReviewStrategy = {
 	},
 	actualCostUsd(input, usage) {
 		const model = selectionFor(input).model;
+		const entries = Object.values(usage);
+		if (entries.length === 0) return undefined;
 		let total = 0;
-		for (const u of Object.values(usage)) {
+		for (const u of entries) {
 			const cost = computeCost(u, model);
 			if (cost === undefined) return undefined;
 			total += cost;

@@ -1,12 +1,12 @@
 # Tool loop live gate: cost estimate
 
-Written 2026-11-30. Nothing here was run live. The numbers are an estimate from recorded fixtures, the S4 spike and `~/.ai-review/pricing.json`, so the range is a plan for approval.
+Written 2026-11-30. Nothing here was run live. The numbers are an estimate from recorded fixtures, the S4 spike and `~/.ai-review/pricing.json`, so the range is a plan for approval. Corrected on 2026-12-01: the first version used 9 agents per round instead of 5.
 
 ## What the live run is
 
 The gate in [tool-loop-gate.md](tool-loop-gate.md): 46 corpus fixtures, two arms (the diff-only baseline `a` and `tool-loop`), the harness default of the last 2 rounds per fixture. That is 92 rounds per arm, 184 in total (counted from the fixtures: every one of the 46 has at least 2 rounds).
 
-Agents per round: 9 (the S4 spike and `TIER1_SKILLS`). The `tool-loop` estimate uses 9 agents and counts the skill prompts. Strategy `a` still estimates with 5 agents and diff tokens only (`AGENTS_PER_REVIEW` in `src/replay/strategies/a.ts`), so its cap is about 1.8 times too low as a guard. It was left as is so existing runs do not change.
+Agents per round: 5. Replay runs the 5 `TIER1_SKILLS` (`src/skill-names.ts`) once per round. It hands `runAuditPass` (`src/audit.ts`) a single file, the diff, and `batchFiles` never splits one file, so every round is one batch: 5 agents times 1 batch. A production review can run up to 9 agents (the 5 tier 1 skills plus tier 2 detectors, the S4 spike's top case); replay runs only the tier 1 skills. `TOOL_LOOP_AGENTS_PER_ROUND` in `src/replay/strategies/tool-loop.ts` is that number, and the `tool-loop` estimate uses it and counts the skill prompts. Strategy `a` also uses 5 agents (`AGENTS_PER_REVIEW` in `src/replay/strategies/a.ts`) and counts diff tokens only.
 
 ## Inputs
 
@@ -19,23 +19,39 @@ Agents per round: 9 (the S4 spike and `TIER1_SKILLS`). The `tool-loop` estimate 
 | Tool result size per step | 1k low, 2.5k typical, 5k high tokens | Assumption. S4 stubbed the tools, so there is no measured size. |
 | Tool arm output | 150 to 300 tokens per tool call plus the final answer | Assumption. |
 
-Each step resends the earlier steps' tool results, so tool-arm input per agent is `steps * P + result * steps * (steps - 1) / 2`. Prompt caching is ignored, which makes this an upper bound on input cost.
+Each step resends the earlier steps' tool results, so tool-arm input per agent is `steps * P + result * steps * (steps - 1) / 2`, where `P` is the baseline input per agent. The last step is the final answer, so a tool arm agent makes `steps - 1` tool calls: tool-arm output per agent is `(steps - 1) * per-call tokens + final answer`, with per-call tokens 150 low, 225 typical and 300 high. Prompt caching is ignored, which makes this an upper bound on input cost.
+
+The arithmetic, per agent at $2 and $10 per million tokens, then times 5 agents and 92 rounds (460 agents per arm):
+
+| Case | Baseline per agent | Tool input and output tokens | Tool per agent | Baseline arm | Tool arm |
+|---|---|---|---|---|---|
+| Low | 3,200 in x $2/M + 200 out x $10/M = $0.0084 | 2 x 3,200 + 1,000 x 1 = 7,400 in; 1 x 150 + 200 = 350 out | $0.0148 + $0.0035 = $0.0183 | $0.0084 x 460 = $3.86 | $0.0183 x 460 = $8.42 |
+| Typical | 6,300 in + 1,000 out = $0.0226 | 3 x 6,300 + 2,500 x 3 = 26,400 in; 2 x 225 + 1,000 = 1,450 out | $0.0528 + $0.0145 = $0.0673 | $0.0226 x 460 = $10.40 | $0.0673 x 460 = $30.96 |
+| High | 10,500 in + 2,000 out = $0.0410 | 5 x 10,500 + 5,000 x 10 = 102,500 in; 4 x 300 + 2,000 = 3,200 out | $0.2050 + $0.0320 = $0.2370 | $0.0410 x 460 = $18.86 | $0.2370 x 460 = $109.02 |
 
 ## Result
 
 | Case | Baseline arm | Tool arm | Total |
 |---|---|---|---|
-| Low | $7 | $16 | about $23 |
-| Typical | $19 | $57 | about $76 |
-| High | $34 | $196 | about $230 |
+| Low | $3.86 | $8.42 | about $12 |
+| Typical | $10.40 | $30.96 | about $41 |
+| High | $18.86 | $109.02 | about $128 |
 
-A ceiling case (12 steps on every agent, 5k tokens per result, 10.5k prompt) would put the tool arm near $800 and the total near $830. S4 did not see agents use every step.
+Per round (5 agents): the baseline costs $0.042 low, $0.113 typical and $0.205 high. The tool arm costs $0.09 low, $0.34 typical and $1.19 high.
 
-The `--max-cost` cap counts differently per strategy. For `tool-loop` the live tier adds up the actual cost of each finished round from its recorded token usage, priced with `src/pricing.ts`, and stops before the next round once that total plus the next round's estimate would pass the cap, or once the total has reached it. If a round's usage cannot be priced (unpriced model) the run stops after that round instead of guessing. A failed or partial arm must be re-run before scoring, and `--gate` refuses runs over different fixture sets. A round already running is never cut short, so the overshoot is at most one round (about $0.07 typical, $0.24 high). For `a` the total is the sum of estimates, which is low by about 1.8 times, so give it a cap near 1.8 times the number you want to spend. If approved: `--max-cost 60` for the baseline arm (expected spend about $19 typical, $34 high) and `--max-cost 250` for the tool arm.
+A ceiling case (12 steps on every agent, 5k tokens per result, 10.5k prompt, 11 calls of 300 tokens) is 12 x 10,500 + 5,000 x 66 = 456,000 input and 5,300 output tokens, $0.965 per agent, $443.90 for the tool arm and about $463 in total. S4 did not see agents use every step.
+
+The cost this doc and the live tier count is `computeCost` from `src/models.ts`: input, cached input and output tokens. It excludes cache writes, so the real bill can be a little higher than the actual cost the run prints.
+
+The `--max-cost` cap counts differently per strategy. For `tool-loop` the live tier adds up the actual cost of each finished round from its recorded token usage, priced with `src/pricing.ts`, and stops before the next round once that total plus the next round's estimate would pass the cap, or once the total has reached it. A round whose usage cannot be priced (unpriced model, or no usage reported at all) stops the run after that round instead of guessing. A failed or partial arm must be re-run before scoring, and `--gate` refuses incomplete runs. A round already running is never cut short, and the replay code does not pass the remaining budget into the agent loop, so a round can overshoot the cap by up to one whole round's cost: about $0.09 low, $0.34 typical and $1.19 high for the tool arm. The stop-before-next-round estimate is $0.35 per round at typical size (5 agents x 4 x the typical prompt x $2/M + 2,000 output tokens x $10/M) and $0.52 at high size, which is below the $1.19 a high round costs, so a high-cost corpus can overshoot by that amount.
+
+For `a` the total is the sum of estimates, not actual cost. The estimate per agent is the diff tokens x $2/M plus 2,000 output tokens x $10/M. Taking diff tokens as the trace prompt tokens minus the mean skill prompt (46,392 characters over 5 skills, about 2.3k tokens), that is $0.0218 low, $0.0280 typical and $0.0364 high per agent, against actual $0.0084, $0.0226 and $0.0410. Summed over 460 agents the estimates are $10.01, $12.86 and $16.73. So the estimate is about right: above the actual cost at low and typical size, 11 percent below at high size. Strategy `a` does not need a cap padded for a low estimate.
+
+If approved: `--max-cost 25` for the baseline arm (summed estimates $10 to $17, expected actual spend about $10 typical and $19 high) and `--max-cost 140` for the tool arm (expected spend about $31 typical and $109 high).
 
 ## Wall time
 
-S4 measured about 180s per round for 9 agents at concurrency 4. At 92 rounds that is about 4.6 hours for the tool arm (the harness runs rounds one at a time), plus about 1 hour for the baseline. The live tier gives `tool-loop` a 660s wall limit per round (the 600s agent deadline plus 60s) and every other strategy the old 210s (`ROUND_WALL_MS` in `src/replay/live.ts`). Each saved round records whether the round signal had fired by its end, and `--gate` prints the number of such rounds per arm and warns when the tool arm has any, because a cut-off arm partly runs diff-only.
+S4 measured about 180s per round for 9 agents at concurrency 4, which is 3 waves of agents. Replay runs 5 agents, 2 waves, so a round should take about 120s (derived, not measured). At 92 rounds that is about 3.1 hours for the tool arm (the harness runs rounds one at a time), plus about 1 hour for the baseline. The live tier gives `tool-loop` a 660s wall limit per round (the 600s agent deadline plus 60s) and every other strategy the old 210s (`ROUND_WALL_MS` in `src/replay/live.ts`). Each saved round records whether the round signal had fired by its end, and `--gate` prints the number of such rounds per arm and warns when the tool arm has any, because a cut-off arm partly runs diff-only.
 
 ## Repository cost
 

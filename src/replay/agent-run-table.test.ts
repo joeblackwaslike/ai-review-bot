@@ -89,4 +89,28 @@ describe("formatAgentRunTable", () => {
 		});
 		expect(table).toContain("read_file 5 (3 err), search 1");
 	});
+
+	it("has as many header cells as every row has cells", () => {
+		const table = formatAgentRunTable({
+			"tool-loop": [run({ exhausted: "steps" })],
+			other: [run()],
+		});
+		const [, header, ...rows] = table.split("\n");
+		const headerCells = (header as string).split(/\s{2,}/);
+		expect(rows).toHaveLength(2);
+		for (const r of rows)
+			expect(r.split(/\s{2,}/)).toHaveLength(headerCells.length);
+		expect(new Set(headerCells).size).toBe(headerCells.length);
+	});
+
+	it("puts calls by name and exhausted in the same columns as their headers", () => {
+		const table = formatAgentRunTable({
+			"tool-loop": [run({ exhausted: "steps" })],
+		});
+		const [, header, row] = table.split("\n");
+		const headerCells = (header as string).split(/\s{2,}/);
+		const cells = (row as string).split(/\s{2,}/);
+		expect(cells[headerCells.indexOf("calls by name")]).toBe("read_file 2");
+		expect(cells[headerCells.indexOf("exhausted")]).toBe("steps 1");
+	});
 });

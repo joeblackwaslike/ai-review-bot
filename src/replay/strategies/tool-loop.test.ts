@@ -9,10 +9,25 @@ import { freezeFixture } from "../frozen.js";
 import type { StrategyInput } from "../strategy.js";
 import { makeFixture } from "../testkit.js";
 import { strategyA } from "./a.js";
-import { strategyToolLoop, toolEnvForCheckout } from "./tool-loop.js";
+import {
+	strategyToolLoop,
+	TOOL_LOOP_AGENTS_PER_ROUND,
+	toolEnvForCheckout,
+} from "./tool-loop.js";
 
 const mockRunAuditPass = vi.hoisted(() => vi.fn());
+const unpricedUsage = vi.hoisted(() => new Set<object>());
 vi.mock("../../audit.js", () => ({ runAuditPass: mockRunAuditPass }));
+vi.mock("../../models.js", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("../../models.js")>();
+	return {
+		...actual,
+		computeCost: (usage: object, model: string) =>
+			unpricedUsage.has(usage)
+				? undefined
+				: actual.computeCost(usage as never, model),
+	};
+});
 vi.mock("../../auth.js", () => ({
 	resolveAnthropicAuth: vi.fn(async () => ({})),
 	resolveOpenAIAuth: vi.fn(async () => ({})),
@@ -45,6 +60,7 @@ const agentRun = {
 };
 
 afterEach(() => {
+	unpricedUsage.clear();
 	REVIEWER_TUNING.toolLoop = false;
 	mockRunAuditPass.mockReset();
 });
@@ -128,9 +144,10 @@ describe("strategyToolLoop", () => {
 		expect(REVIEWER_TUNING.toolLoop).toBe(false);
 	});
 
-	it("budgets 9 agents and the skill prompts, and allows the agent deadline plus a minute per round", () => {
+	it("budgets one batch of the tier 1 agents, the skill prompts, and the agent deadline plus a minute per round", () => {
 		const input = inputFor(null);
 		const empty = { ...input, diff: "" };
+		expect(TOOL_LOOP_AGENTS_PER_ROUND).toBe(5);
 		expect(strategyToolLoop.maxWallMs).toBe(660_000);
 		expect(strategyToolLoop.estimateCost(empty)).toBeGreaterThan(0);
 		const perChar =
@@ -140,12 +157,39 @@ describe("strategyToolLoop", () => {
 		expect(strategyToolLoop.notice).toContain("lexical symbols only");
 	});
 
-	it("prices a finished round from its usage and returns undefined for an unpriced model", () => {
+	it("prices a finished round from its usage", () => {
 		const usage = {
 			"code-reviewer": { promptTokens: 1_000_000, completionTokens: 0 },
 		};
 		const cost = strategyToolLoop.actualCostUsd?.(inputFor(null), usage);
 		expect(cost).toBeGreaterThan(0);
+	});
+
+	it("sums the cost of every priced agent entry", () => {
+		const one = { promptTokens: 1_000_000, completionTokens: 0 };
+		const single = strategyToolLoop.actualCostUsd?.(inputFor(null), {
+			a: one,
+		}) as number;
+		const double = strategyToolLoop.actualCostUsd?.(inputFor(null), {
+			a: one,
+			b: { ...one },
+		});
+		expect(double).toBeCloseTo(single * 2);
+	});
+
+	it("treats a round that reported no usage as unpriced", () => {
+		expect(
+			strategyToolLoop.actualCostUsd?.(inputFor(null), {}),
+		).toBeUndefined();
+	});
+
+	it("treats a round with one unpriced agent entry as unpriced", () => {
+		const priced = { promptTokens: 1000, completionTokens: 10 };
+		const unpriced = { promptTokens: 1000, completionTokens: 10 };
+		unpricedUsage.add(unpriced);
+		expect(
+			strategyToolLoop.actualCostUsd?.(inputFor(null), { priced, unpriced }),
+		).toBeUndefined();
 	});
 
 	it("marks the result when the round signal had fired", async () => {
@@ -166,7 +210,7 @@ describe("strategyToolLoop", () => {
 });
 
 describe("toolEnvForCheckout", () => {
-	it("marks the workspace trusted because replay never rewrites config files", () => {
+	it("marks the workspace untrusted because the checkout holds untrusted PR code", () => {
 		const { env } = toolEnvForCheckout(
 			{
 				path: "/tmp/x",
@@ -176,6 +220,6 @@ describe("toolEnvForCheckout", () => {
 			[],
 			undefined,
 		);
-		expect(env.ws.trusted).toBe(true);
+		expect(env.ws.trusted).toBe(false);
 	});
 });
