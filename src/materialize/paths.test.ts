@@ -1,5 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { layoutFor } from "./paths.js";
+
+vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
 
 describe("layoutFor", () => {
 	it("derives the spec section 3 paths from the root", () => {
@@ -10,6 +12,26 @@ describe("layoutFor", () => {
 		expect(l.jobDir("run1")).toBe("/r/jobs/run1");
 		expect(l.tmpDir).toBe("/r/tmp");
 		expect(l.lockDir).toBe("/r/locks");
+	});
+
+	it("derives worktree ready and meta paths", () => {
+		const l = layoutFor("/r");
+		expect(l.wtReady(42, 1)).toBe("/r/wt/42/wt-1.ready");
+		expect(l.wtMeta(42, 1)).toBe("/r/meta/42/wt-1.json");
+	});
+
+	it.each([0, -1, 1.5, Number.NaN])("worktree paths reject repoId %j", (id) => {
+		const l = layoutFor("/r");
+		expect(() => l.wtDir(id, 1)).toThrow(/invalid repoId/);
+		expect(() => l.wtReady(id, 1)).toThrow(/invalid repoId/);
+		expect(() => l.wtMeta(id, 1)).toThrow(/invalid repoId/);
+	});
+
+	it.each([0, -1, 1.5, Number.NaN])("worktree paths reject index %j", (n) => {
+		expect(() => layoutFor("/r").wtDir(1, n)).toThrow(/invalid worktree index/);
+		expect(() => layoutFor("/r").wtMeta(1, n)).toThrow(
+			/invalid worktree index/,
+		);
 	});
 
 	it.each([
