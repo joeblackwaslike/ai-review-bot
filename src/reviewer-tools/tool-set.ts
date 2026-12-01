@@ -21,13 +21,17 @@ import { wrapUntrusted } from "./wrap.js";
 const DEFAULT_MAX_CALLS = 12;
 const DEFAULT_TOOL_TIMEOUT_MS = 30_000;
 const MAX_WARMING_REFUNDS = 3;
-const MAX_SYMBOL_LEDGER_LINES = 2000;
 
 export interface ToolEnv {
 	blobs: BlobReader;
 	ws: Workspace;
 	symbols: SymbolBackend;
 	signal?: AbortSignal;
+	onToolError?: (info: {
+		tool: string;
+		error: string;
+		detail?: string;
+	}) => void;
 	maxCalls?: number;
 	toolTimeoutMs?: number;
 	nonce?: () => string;
@@ -113,8 +117,8 @@ interface CallContext {
 
 function tracingReader(blobs: BlobReader, ctx: CallContext): BlobReader {
 	return {
-		async read(ref, path) {
-			const blob = await blobs.read(ref, path);
+		async read(ref, path, signal) {
+			const blob = await blobs.read(ref, path, signal);
 			if (blob.kind === "text") ctx.readPath = path;
 			return blob;
 		},
@@ -155,11 +159,10 @@ function returnedLocations(
 			const line = typeof item.line === "number" ? item.line : undefined;
 			const end = typeof item.end === "number" ? item.end : undefined;
 			if (name === "find_symbol" && line !== undefined && end !== undefined) {
-				for (
-					let n = line;
-					n <= Math.min(end, line + MAX_SYMBOL_LEDGER_LINES - 1);
-					n++
-				)
+				const source = typeof item.source === "string" ? item.source : "";
+				const shown = source === "" ? 1 : source.split("\n").length;
+				const last = Math.min(end, line + shown - 1);
+				for (let n = line; n <= last; n++)
 					out.push({ path: item.path, line: n });
 			} else {
 				out.push({ path: item.path, line });
@@ -221,8 +224,11 @@ export function createReviewerTools(env: ToolEnv): {
 		ToolName,
 		(input: never, signal: AbortSignal, ctx: CallContext) => Promise<unknown>
 	> = {
-		read_file: (input, _signal, ctx) =>
-			readFile({ blobs: tracingReader(env.blobs, ctx), ws: env.ws }, input),
+		read_file: (input, signal, ctx) =>
+			readFile(
+				{ blobs: tracingReader(env.blobs, ctx), ws: env.ws, signal },
+				input,
+			),
 		search: (input, signal) => search({ ws: env.ws, signal }, input),
 		symbols_overview: (input, signal) =>
 			symbolsOverview(symbolEnv(signal), input),
@@ -287,6 +293,18 @@ export function createReviewerTools(env: ToolEnv): {
 		}
 	}
 
+	function reportToolError(tool: string, result: ToolError): void {
+		try {
+			env.onToolError?.({
+				tool,
+				error: result.error,
+				...(result.detail === undefined ? {} : { detail: result.detail }),
+			});
+		} catch {
+			return;
+		}
+	}
+
 	async function execute(
 		name: ToolName,
 		input: unknown,
@@ -311,9 +329,11 @@ export function createReviewerTools(env: ToolEnv): {
 			callSignal.throwIfAborted();
 			used += 1;
 			result = await guarded(name, input, callSignal, ctx);
+			const onBase = (input as { ref?: unknown }).ref === "base";
 			if (
 				isToolError(result) &&
-				result.error === "warming_up" &&
+				(result.error === "warming_up" ||
+					(onBase && result.error === "timeout")) &&
 				refunds < MAX_WARMING_REFUNDS
 			) {
 				refunds += 1;
@@ -326,6 +346,7 @@ export function createReviewerTools(env: ToolEnv): {
 			input,
 			returnedLocations(name, input, result, ctx.readPath),
 		);
+		if (isToolError(result)) reportToolError(name, result);
 		const visible = isToolError(result)
 			? { error: result.error, message: result.message }
 			: result;

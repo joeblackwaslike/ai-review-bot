@@ -213,7 +213,6 @@ describe("checkEvidence", () => {
 	});
 
 	it.each([
-		"find_references(x, main): a.ts:1",
 		"find_references(x, head): a.ts:0",
 		"find_references(x, head): a.ts:01",
 		"find_references(x, head): a.ts:41,",
@@ -293,6 +292,7 @@ describe("checkEvidence tool-like lines", () => {
 	it.each([
 		"re.search(r'foo', s) at utils.py:12",
 		"calls this.search(query) in a.ts",
+		"search(es) were found in a.ts",
 		"Search (case-insensitive) matched nothing",
 	])("leaves prose %j as free text", (text) => {
 		expect(checkEvidence(text, "tc-1", ledgerWith()).verified).toBe(
@@ -304,5 +304,43 @@ describe("checkEvidence tool-like lines", () => {
 		expect(
 			checkEvidence("my_search(x) is fine", "tc-1", ledgerWith()).verified,
 		).toBe("free_text");
+	});
+});
+
+describe("checkEvidence multi-argument citations", () => {
+	it("verifies by the first cited argument and ignores the rest", () => {
+		const ledger = ledgerWith(
+			"find_symbol",
+			"head",
+			[{ path: "cli.ts", line: 3 }],
+			{
+				name: "parseConfig",
+			},
+		);
+		expect(
+			checkEvidence(
+				"find_symbol(parseConfig, cli.ts, head): cli.ts:3",
+				"tc-1",
+				ledger,
+			).verified,
+		).toBe(true);
+		expect(
+			checkEvidence(
+				"find_symbol(other, cli.ts, head): cli.ts:3",
+				"tc-1",
+				ledger,
+			).verified,
+		).toBe(false);
+	});
+
+	it("verifies search(foo, glob, head) against the pattern", () => {
+		const ledger = createCallLedger();
+		ledger.record("s", "search", { pattern: "foo", ref: "head" }, [
+			{ path: "x.ts", line: 1 },
+		]);
+		expect(
+			checkEvidence('search("foo", "*.ts", head): x.ts:1', "s", ledger)
+				.verified,
+		).toBe(true);
 	});
 });

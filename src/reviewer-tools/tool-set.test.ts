@@ -1,5 +1,6 @@
 import { rm } from "node:fs/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { checkEvidence } from "./evidence.js";
 import { makeFixtureRepo } from "./fixture-repo.js";
 import { gitShowReader } from "./git-show-reader.js";
 import { createReviewerTools, type Readiness } from "./tool-set.js";
@@ -66,7 +67,7 @@ const rawExec = (
 	set: Awaited<ReturnType<typeof setup>>,
 	name: string,
 	input: unknown,
-	toolCallId: string | undefined = `id-${Math.random()}`,
+	toolCallId?: string,
 ) => {
 	const t = set.tools[name] as unknown as {
 		execute: (i: unknown, o?: { toolCallId?: string }) => Promise<string>;
@@ -272,7 +273,7 @@ describe("timeouts", () => {
 		const set = await setup({}, { signal: controller.signal });
 		await expect(
 			rawExec(set, "search", { pattern: "one", ref: "head" }),
-		).rejects.toBeDefined();
+		).rejects.toMatchObject({ name: "AbortError" });
 	});
 
 	it("does not spend a call or run the tool when the caller signal is already aborted", async () => {
@@ -287,7 +288,7 @@ describe("timeouts", () => {
 		};
 		await expect(
 			t.execute(readA, { toolCallId: "z", abortSignal: controller.signal }),
-		).rejects.toBeDefined();
+		).rejects.toMatchObject({ name: "AbortError" });
 		expect(set.exhausted()).toBe(false);
 	});
 
@@ -299,7 +300,7 @@ describe("timeouts", () => {
 		);
 		const pending = rawExec(set, "symbols_overview", readA);
 		setTimeout(() => controller.abort(), 10);
-		await expect(pending).rejects.toBeDefined();
+		await expect(pending).rejects.toMatchObject({ name: "AbortError" });
 	});
 });
 
@@ -456,19 +457,128 @@ describe("availability follows readiness", () => {
 });
 
 describe("find_symbol ledger range", () => {
-	it("clamps one declaration to 2000 lines", async () => {
+	it("covers only the source lines returned for a long declaration", async () => {
+		const body = Array.from({ length: 300 }, (_, i) => `l${i + 1}`).join("\n");
+		const repo = await makeFixtureRepo({ "a.ts": `${body}\n` });
+		dirs.push(repo.dir);
 		const decl = {
 			name: "f",
 			path: "a.ts",
 			line: 1,
-			end: 1e9,
+			end: 300,
 			kind: "function",
 		};
+		const set = createReviewerTools({
+			blobs: gitShowReader(repo.dir, repo),
+			ws: {
+				headRoot: repo.dir,
+				baseRoot: async () => repo.dir,
+				renamedFrom: () => undefined,
+				excluded: () => false,
+				skippedPaths: [],
+				trusted: true,
+			},
+			symbols: { ...backend, find: async () => [decl] },
+		});
+		await rawExec(set, "find_symbol", { name: "f", ref: "head" }, "big");
+		expect(set.ledger.get("big")?.returned).toHaveLength(200);
+		expect(
+			checkEvidence('find_symbol("f", head): a.ts:1-200', "big", set.ledger)
+				.verified,
+		).toBe(true);
+		expect(
+			checkEvidence('find_symbol("f", head): a.ts:201', "big", set.ledger)
+				.verified,
+		).toBe(false);
+	});
+});
+
+describe("onToolError", () => {
+	it("hands the raw detail to the hook while the model sees none", async () => {
+		const seen: unknown[] = [];
 		const set = await setup(
 			{},
-			{ symbols: { ...backend, find: async () => [decl] } },
+			{
+				onToolError: (info: unknown) => seen.push(info),
+				blobs: {
+					read: async () => {
+						throw new Error("/srv/secret/key");
+					},
+				},
+			},
 		);
-		await call(set, "find_symbol", { name: "f", ref: "head" }, "big");
-		expect(set.ledger.get("big")?.returned).toHaveLength(2000);
+		const wrapped = await rawExec(set, "read_file", readA);
+		expect(seen).toEqual([
+			{ tool: "read_file", error: "tool_failed", detail: "/srv/secret/key" },
+		]);
+		expect(wrapped).not.toContain("/srv/secret");
+		expect(wrapped).not.toContain("detail");
+	});
+
+	it("reports a timeout without a detail", async () => {
+		const seen: unknown[] = [];
+		const set = await setup(
+			{},
+			{
+				symbols: hangs,
+				toolTimeoutMs: 10,
+				onToolError: (info: unknown) => seen.push(info),
+			},
+		);
+		await rawExec(set, "symbols_overview", readA);
+		expect(seen).toEqual([{ tool: "symbols_overview", error: "timeout" }]);
+	});
+
+	it("does not let a throwing hook break the call", async () => {
+		const set = await setup(
+			{},
+			{
+				onToolError: () => {
+					throw new Error("hook broke");
+				},
+			},
+		);
+		const out = await call(set, "read_file", { path: "nope.ts", ref: "head" });
+		expect(out.error).toBe("not_found");
+	});
+});
+
+describe("base-side inner timeout", () => {
+	it("refunds a base read_file that returns timeout from the reader", async () => {
+		const set = await setup(
+			{},
+			{
+				maxCalls: 1,
+				blobs: {
+					read: async () => {
+						throw Object.assign(new Error("slow"), { killed: true });
+					},
+				},
+			},
+		);
+		const out = await call(set, "read_file", { path: "a.ts", ref: "base" });
+		expect(out.error).toBe("timeout");
+		expect(set.exhausted()).toBe(false);
+	});
+});
+
+describe("reader signal", () => {
+	it("aborts the signal handed to the blob reader when the call times out", async () => {
+		let seen: AbortSignal | undefined;
+		const set = await setup(
+			{},
+			{
+				toolTimeoutMs: 10,
+				blobs: {
+					read: (_ref: unknown, _path: unknown, signal?: AbortSignal) => {
+						seen = signal;
+						return new Promise(() => {});
+					},
+				},
+			},
+		);
+		const out = await call(set, "read_file", readA);
+		expect(out.error).toBe("timeout");
+		expect(seen?.aborted).toBe(true);
 	});
 });
