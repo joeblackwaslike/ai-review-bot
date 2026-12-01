@@ -246,15 +246,25 @@ export async function leaseWorktree(
 		for (const { n } of candidates) {
 			const handle = await tryLock(layout.lockDir, wtLockName(ctx, n));
 			if (handle === null) continue;
-			if (await exists(layout.wtReady(repoId, n))) {
+			let ready: boolean;
+			try {
+				ready = await exists(layout.wtReady(repoId, n));
+				if (!ready) {
+					pooled--;
+					await discardWorktree(ctx, n);
+				}
+			} catch (err) {
+				await handle.release().catch(() => {});
+				throw err;
+			}
+			if (ready) {
 				return {
 					n,
 					path: layout.wtDir(repoId, n),
 					release: () => handle.release(),
 				};
 			}
-			pooled--;
-			await releaseAfter(handle, () => discardWorktree(ctx, n));
+			await handle.release();
 		}
 		if (pooled >= max) return null;
 		const n = await nextIndex(ctx);
