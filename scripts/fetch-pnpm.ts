@@ -5,9 +5,9 @@ import { join, resolve } from "node:path";
 import { TOOL_VERSIONS } from "../src/materialize/tool-versions.js";
 
 const version = TOOL_VERSIONS.pnpm;
+const override = process.env.PNPM_CACHE_DIR?.trim();
 const cacheDir = resolve(
-	process.env.PNPM_CACHE_DIR ??
-		join(homedir(), ".cache", "ai-review-bot", `pnpm-${version}`),
+	override || join(homedir(), ".cache", "ai-review-bot", `pnpm-${version}`),
 );
 const bin = join(cacheDir, "node_modules", ".bin", "pnpm");
 
