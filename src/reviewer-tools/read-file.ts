@@ -15,7 +15,7 @@ const DEFAULT_WINDOW = 60;
 const MAX_LINE_CHARS = 500;
 const MAX_PAGE_BYTES = 64 * 1024;
 
-/** Arguments of read_file: a range by offset and limit, or by around_line and window, never both. */
+/** Arguments of read_file: a range by offset and limit, or by around_line and window; if both are sent, around_line wins and the ignored fields are noted. */
 export interface ReadFileInput {
 	path: string;
 	ref: Ref;
