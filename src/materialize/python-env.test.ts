@@ -1542,3 +1542,48 @@ dependencies = ["tinywheel==1.0.0"]
 		);
 	});
 });
+
+describe("ensurePythonEnv compile path dependency rules", () => {
+	const compileProject = (extra: string) => `[project]
+name = "app"
+version = "0.1.0"
+requires-python = ">=3.9"
+${extra}
+`;
+
+	it.each([
+		['dependencies = ["pkg @ git+https://example.invalid/y.git"]'],
+		['dependencies = ["pkg @ file:///x/pkg"]'],
+		['dependencies = ["pkg @ /abs/pkg"]'],
+		['dependencies = ["pkg @ ../rel/pkg"]'],
+		[
+			'dependencies = []\n[project.optional-dependencies]\nextra = ["pkg @ git+https://example.invalid/y.git"]',
+		],
+		['dependencies = []\n[dependency-groups]\ndev = ["pkg @ file:///x/pkg"]'],
+	])("skips %j as compile-vcs-or-path before running uv", async (extra) => {
+		const sha = await publish({ "pyproject.toml": compileProject(extra) });
+		const shim = await countingShim();
+		expect(await run(sha, { uvBin: shim.bin })).toMatchObject({
+			status: "skipped",
+			envDir: null,
+			reason: "compile-vcs-or-path",
+		});
+		expect((await shim.calls()).filter((c) => c.startsWith("pip "))).toEqual(
+			[],
+		);
+	});
+
+	it("still accepts an https direct reference", async () => {
+		const sha = await publish({
+			"pyproject.toml": compileProject(
+				'dependencies = ["pkg @ https://example.invalid/pkg-1.0-py3-none-any.whl"]',
+			),
+		});
+		const shim = await countingShim();
+		const result = await run(sha, { uvBin: shim.bin });
+		expect(result.reason).not.toBe("compile-vcs-or-path");
+		expect((await shim.calls()).some((c) => c.startsWith("pip compile"))).toBe(
+			true,
+		);
+	});
+});

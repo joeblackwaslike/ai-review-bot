@@ -133,6 +133,24 @@ export function hasStaticDependencies(pyproject: string): boolean {
 	);
 }
 
+function compileDependenciesAreSafe(pyproject: string): boolean {
+	const doc = parseToml(pyproject);
+	if (doc === null) return false;
+	const project = asTable(doc.project);
+	const optional = asTable(project?.["optional-dependencies"]) ?? {};
+	const groups = asTable(doc["dependency-groups"]) ?? {};
+	const entries = [
+		project?.dependencies,
+		...Object.values(optional),
+		...Object.values(groups),
+	].flatMap((list) => (Array.isArray(list) ? list : []));
+	const lines = entries.filter((e): e is string => typeof e === "string");
+	return (
+		classifyRequirements(new Map([["requirements.txt", lines.join("\n")]])) ===
+		null
+	);
+}
+
 function escapeSparse(path: string): string {
 	return path.replace(/[\\*?[\]]/g, "\\$&");
 }
@@ -620,6 +638,9 @@ async function buildPip(
 	}
 	let requirements = [...staged.keys()];
 	if (selection.format === "compile") {
+		if (!compileDependenciesAreSafe(staged.get("pyproject.toml") ?? "")) {
+			return { ok: false, reason: "compile-vcs-or-path" };
+		}
 		try {
 			await runTool(
 				b.uvBin,
