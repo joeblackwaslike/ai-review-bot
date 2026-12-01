@@ -369,7 +369,7 @@ describe.skipIf(isRoot)(
 			expect(await tryLock(lockDir, "w2")).not.toBeNull();
 		});
 
-		it("releaseOrRetire retries once and retires after a second failure", async () => {
+		it("releaseOrRetire retires the owner when release keeps failing", async () => {
 			await mkdir(lockDir, { recursive: true });
 			const handle = await tryLock(lockDir, "r2");
 			if (handle === null) throw new Error("expected a lock");
