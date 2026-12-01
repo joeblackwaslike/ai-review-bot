@@ -65,6 +65,7 @@ afterEach(() => {
 	clearPriceTable();
 	REVIEWER_TUNING.toolLoop = false;
 	mockRunAuditPass.mockReset();
+	vi.restoreAllMocks();
 });
 
 const passResult = () => ({
@@ -254,11 +255,11 @@ describe("toolEnvForCheckout", () => {
 			[],
 			undefined,
 		);
-		env.onToolError?.({ tool: "read_file", error: "not_found" });
+		env.onToolError?.({ tool: "read_file", error: "tool_failed", detail: "x" });
 		expect(log).toHaveBeenCalledWith("tool_error", {
 			tool: "read_file",
-			error: "not_found",
+			error: "tool_failed",
+			detail: "x",
 		});
-		log.mockRestore();
 	});
 });

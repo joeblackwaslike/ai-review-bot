@@ -91,21 +91,56 @@ describe("readFile paging", () => {
 		expect(page.items.map((i) => i.n)).toEqual([47, 48, 49, 50, 51, 52, 53]);
 	});
 
-	it("reads the around_line window and notes ignored offset and limit when a model sends both pairs", async () => {
+	const ignoredNote = (names: string) =>
+		`${names} ignored because around_line was given; to page, drop around_line and window and send offset and limit`;
+
+	it.each([
+		[{ offset: 0, limit: 65 }, "offset and limit"],
+		[{ offset: 1 }, "offset"],
+		[{ limit: 65 }, "limit"],
+		[{ offset: 10, limit: 5 }, "offset and limit"],
+		[{ offset: -1, limit: 0 }, "offset and limit"],
+	])("reads the around_line window and notes ignored paging for %j", async (paging, names) => {
 		const { env } = await setup({ "a.txt": numbered(100) });
 		const page = await readFile(env, {
 			path: "a.txt",
 			ref: "head",
-			offset: 0,
-			limit: 65,
+			...paging,
 			around_line: 50,
 			window: 3,
 		});
 		if ("error" in page) throw new Error(page.message);
 		expect(page.items.map((i) => i.n)).toEqual([47, 48, 49, 50, 51, 52, 53]);
-		expect(page.notes).toContain(
-			"offset and limit ignored because around_line was given",
-		);
+		expect(page.notes).toEqual([ignoredNote(names)]);
+	});
+
+	it("lists the ignored-paging note before the window clamp note", async () => {
+		const { env } = await setup({ "a.txt": numbered(600) });
+		const page = await readFile(env, {
+			path: "a.txt",
+			ref: "head",
+			offset: 5,
+			limit: 10,
+			around_line: 300,
+			window: 100000,
+		});
+		if ("error" in page) throw new Error(page.message);
+		expect(page.notes).toEqual([
+			ignoredNote("offset and limit"),
+			"window clamped to 249",
+		]);
+	});
+
+	it("adds no note when only offset and limit are sent", async () => {
+		const { env } = await setup({ "a.txt": numbered(100) });
+		const page = await readFile(env, {
+			path: "a.txt",
+			ref: "head",
+			offset: 10,
+			limit: 5,
+		});
+		if ("error" in page) throw new Error(page.message);
+		expect(page.notes).toEqual([]);
 	});
 
 	it("starts at line 1 when around_line is near the top", async () => {

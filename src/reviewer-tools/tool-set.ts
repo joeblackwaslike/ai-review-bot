@@ -54,7 +54,7 @@ const paging = {
 const SCHEMAS = {
 	read_file: {
 		description:
-			"Read numbered lines of a file on the base or head side of the PR.",
+			"Read numbered lines of a file on the base or head side of the PR. Page with offset and limit, or center on a line with around_line and window. Send one pair; if both arrive, around_line wins.",
 		schema: z.object({
 			path: z.string(),
 			ref,

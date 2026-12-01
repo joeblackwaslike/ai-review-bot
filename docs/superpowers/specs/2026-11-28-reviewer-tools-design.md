@@ -85,7 +85,7 @@ Some tools add fields beside these: `bytes` (the file size) on `read_file`, `per
 
 | Tool | Input | `items` |
 | --- | --- | --- |
-| `read_file` | `path`, `ref` (`base` or `head`), `offset`, `limit`. Or `around_line` and `window` (lines on each side) in place of `offset` and `limit`. When a call sends both, `around_line` wins and the page notes that `offset` and `limit` were ignored, because models fill in every optional field and 16 of 16 such calls failed in a live run. No range means the first page. | `{ n, text }`, one per line. `n` is the 1-based line number. Lines split on `\n`, a trailing `\r` is dropped, invalid UTF-8 is replaced. |
+| `read_file` | `path`, `ref` (`base` or `head`), `offset`, `limit`. Or `around_line` and `window` (lines on each side) in place of `offset` and `limit`. When a call sends both, `around_line` wins, the ignored `offset` and `limit` are not validated, and the page notes which were ignored and how to page (drop `around_line` and `window`), because models fill in every optional field and 16 of 16 such calls failed in a live run. No range means the first page. | `{ n, text }`, one per line. `n` is the 1-based line number. Lines split on `\n`, a trailing `\r` is dropped, invalid UTF-8 is replaced. |
 | `search` | `pattern`, `ref`, optional `glob`, `offset`, `limit` | `{ path, line, context }`, one line of context |
 | `symbols_overview` | `path`, `ref`, `offset`, `limit` | Declarations with line ranges (lexical results give the start line only, with `end` null). This is the cheap way to see a file's shape and size before reading it. |
 | `find_symbol` | `name`, `ref`, optional `glob`, `offset`, `limit` | Declaration sites with the source of each |
