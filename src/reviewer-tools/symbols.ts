@@ -129,7 +129,7 @@ async function attempt<T>(
 		return await run();
 	} catch (err) {
 		if (env.signal?.aborted) throw err;
-		return fail("tool_failed", `${label}: ${errorMessage(err)}`);
+		return { ...fail("tool_failed", label), detail: errorMessage(err) };
 	}
 }
 
