@@ -433,6 +433,82 @@ describe("buildReviewComments", () => {
 		expect(out.body).not.toContain("ai-review:fp=deadbeef");
 	});
 
+	describe("evidence line", () => {
+		const render = (evidence: string, checked = true) =>
+			buildReviewComments(
+				[buildPullFile("src/file.ts", SIMPLE_PATCH)],
+				[
+					{
+						...buildInlineComment({ line: 2, start_line: null }),
+						evidence,
+						...(checked && { evidenceChecked: true as const }),
+					},
+				],
+			)[0].body;
+
+		it("renders a checked tool citation as one italic line under the finding", () => {
+			const body = render('read_file("a.ts", head): a.ts:1-2');
+			expect(body).toContain('\n\n*read_file("a.ts", head): a.ts:1-2*');
+		});
+
+		it("renders an unverified note as an italic line", () => {
+			expect(render("unverified: citation not found in call")).toContain(
+				"\n\n*unverified: citation not found in call*",
+			);
+		});
+
+		it("does not render parseable evidence from a run that never passed the evidence check, even with the tool loop on", () => {
+			REVIEWER_TUNING.toolLoop = true;
+			try {
+				const body = render('read_file("a.ts", head): a.ts:1', false);
+				expect(body).not.toContain("read_file");
+				expect(render("unverified: x", false)).not.toContain("unverified");
+			} finally {
+				REVIEWER_TUNING.toolLoop = false;
+			}
+		});
+
+		it("trims a multi-line citation to one line and neutralizes mentions", () => {
+			const body = render("unverified: did not read\n@team *x*");
+			expect(body).toContain("*unverified: did not read @\u200bteam \\*x\\**");
+		});
+
+		it("escapes a trailing backslash and backticks so the closing marker survives", () => {
+			expect(render("unverified: path a\\")).toContain(
+				"*unverified: path a\\\\*",
+			);
+			expect(render("unverified: `x` and `y")).toContain(
+				"*unverified: \\`x\\` and \\`y*",
+			);
+		});
+
+		it("caps an over-long unverified line at 80 code points with an ellipsis, without cutting a surrogate pair", () => {
+			const long = `unverified: ${"😀".repeat(300)}`;
+			const body = render(long);
+			const line = body.split("\n\n").find((p) => p.startsWith("*unverified"));
+			const inner = Array.from(line ?? "").slice(1, -1);
+			expect(inner.at(-1)).toBe("…");
+			expect(inner).toHaveLength(81);
+			expect(inner.slice(0, -1).join("")).toBe(
+				Array.from(long).slice(0, 80).join(""),
+			);
+		});
+
+		it("keeps the 200 code point cap for grammar-parsed evidence", () => {
+			const path = `${"x".repeat(150)}.ts`;
+			const long = `read_file("${path}", head): ${path}:1-2`;
+			const line = render(long)
+				.split("\n\n")
+				.find((p) => p.startsWith("*read_file"));
+			expect(Array.from(line ?? "").slice(1, -1)).toHaveLength(201);
+		});
+
+		it("leaves free-text evidence out of the comment, as before", () => {
+			expect(render("See diff.")).toBe(render("something else, no tool call"));
+			expect(render("See diff.")).not.toContain("See diff.");
+		});
+	});
+
 	const files = [buildPullFile("src/file.ts", SIMPLE_PATCH)];
 
 	describe("suggestion repair", () => {
@@ -11353,14 +11429,18 @@ describe("classified agent failures with usage", () => {
 		expect((out as { usage?: unknown }).usage).toBeUndefined();
 	});
 
-	it("keeps a deadline abort as skipped with no usage", async () => {
+	it("keeps a deadline abort as skipped and carries the usage the failure reported", async () => {
 		const c = new AbortController();
 		c.abort();
 		mockGenerateObject.mockRejectedValue(noObject("length", "{"));
 		const out = await runAgent("code-reviewer.md", "S", sel, "", {
 			abortSignal: c.signal,
 		});
-		expect(out).toEqual({ status: "skipped", skillPath: "code-reviewer.md" });
+		expect(out).toEqual({
+			status: "skipped",
+			skillPath: "code-reviewer.md",
+			usage: { promptTokens: 700, completionTokens: 30 },
+		});
 	});
 
 	it("bills usage under the provider-qualified model id", async () => {

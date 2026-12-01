@@ -149,14 +149,49 @@ export function classifyAgentError(err: unknown): AgentFailure {
 	return result("unknown", false, name);
 }
 
-/** Tokens the SDK attached to a failed generation, mapped to the app's names. */
-export function usageFromError(err: unknown):
-	| {
-			promptTokens: number;
-			completionTokens: number;
-			cachedPromptTokens?: number;
-	  }
-	| undefined {
+interface FinishedUsage {
+	inputTokens?: number;
+	outputTokens?: number;
+	cacheReadTokens?: number;
+}
+
+const FINISHED_USAGE = new WeakMap<object, FinishedUsage>();
+
+/** Remember the tokens of the model steps that finished before `err` was thrown, so the failure outcome can still count them. */
+export function attachFinishedUsage(err: unknown, usage: FinishedUsage): void {
+	if (typeof err === "object" && err !== null) {
+		FINISHED_USAGE.set(err, usage);
+	}
+}
+
+interface ErrorUsage {
+	promptTokens: number;
+	completionTokens: number;
+	cachedPromptTokens?: number;
+}
+
+function finishedUsageOf(err: unknown): ErrorUsage | undefined {
+	if (typeof err !== "object" || err === null) return undefined;
+	const held = FINISHED_USAGE.get(err);
+	if (held === undefined) return undefined;
+	if (held.inputTokens === undefined && held.outputTokens === undefined) {
+		return undefined;
+	}
+	return {
+		promptTokens: held.inputTokens ?? 0,
+		completionTokens: held.outputTokens ?? 0,
+		...(held.cacheReadTokens !== undefined && {
+			cachedPromptTokens: held.cacheReadTokens,
+		}),
+	};
+}
+
+/** Tokens the SDK attached to a failed generation or, when a tool loop attached its finished steps, those alone (they already include the failing step only when its output failed to parse), mapped to the app's names. */
+export function usageFromError(err: unknown): ErrorUsage | undefined {
+	return finishedUsageOf(err) ?? sdkUsageFromError(err);
+}
+
+function sdkUsageFromError(err: unknown): ErrorUsage | undefined {
 	let probe: unknown = RetryError.isInstance(err)
 		? (err as RetryError).lastError
 		: err;

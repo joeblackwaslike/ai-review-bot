@@ -213,6 +213,8 @@ describe("checkEvidence", () => {
 	});
 
 	it.each([
+		"find_references(x, main): a.ts:1",
+		"read_file(a.ts): a.ts:1",
 		"find_references(x, head): a.ts:0",
 		"find_references(x, head): a.ts:01",
 		"find_references(x, head): a.ts:41,",
@@ -282,6 +284,8 @@ describe("checkEvidence tool-like lines", () => {
 	it.each([
 		"see read_file(a.ts, head): a.ts:3",
 		"as shown by read_file(a.ts, head): a.ts:3",
+		'read_file("a.ts", head): a.ts:L12',
+		'search("x", head): src/my file.ts:12',
 	])("treats %j as unverified, not free text", (text) => {
 		expect(checkEvidence(text, "tc-1", ledgerWith())).toEqual({
 			evidence: UNVERIFIED,
@@ -294,6 +298,7 @@ describe("checkEvidence tool-like lines", () => {
 		"calls this.search(query) in a.ts",
 		"search(es) were found in a.ts",
 		"Search (case-insensitive) matched nothing",
+		"the helper read_file(a.ts, head) is slow on big files",
 	])("leaves prose %j as free text", (text) => {
 		expect(checkEvidence(text, "tc-1", ledgerWith()).verified).toBe(
 			"free_text",

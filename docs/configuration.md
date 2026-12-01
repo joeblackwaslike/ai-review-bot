@@ -79,6 +79,17 @@ To force the deep tier on a PR without a label, add `deep-review` to the PR labe
 - Domain-specific security concerns (`"Flag any query that touches the payments table without explicit row-level security"`)
 - Tone preferences (`"Be terse. Skip findings with < 90% confidence."`)
 
+## Reviewer tuning flags
+
+These flags live in `REVIEWER_TUNING` in `src/reviewer-tuning.ts` and are outside the config schema above.
+
+- `diffModel` (off by default) adds computed diff-model notes (moves, renames, mechanical changes, stated intent) to the reviewer prompt.
+- `toolLoop` (off by default) runs each agent as a tool loop that can read the repository (`read_file`, `search` and the symbol tools) instead of one diff-only call. Findings that rest on a tool call cite it in `evidence`, and the posted comment shows that line in italics after it is checked against the call's results.
+
+  The flag does nothing in production yet. The production dispatch does not pass `tools`, `deadline` or `flush` to the agents, so every agent still makes the single diff-only call until the job-layer wiring lands.
+
+  Exposure: `read_file` and `search` can read any committed file in the repository, including files such as `.env`. Turning the flag on therefore sends committed secrets to the model provider. A path denylist is a follow-up.
+
 ## Behavior changes from the old env parsing
 
 The aliased env vars (`REVIEW_ENABLED`, `AGENT_CONCURRENCY` and the rest) now go through the config loader, which is stricter than the old code:

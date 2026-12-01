@@ -31,6 +31,9 @@ export interface ReviewerTuning {
 	showPriorOwnFindings: boolean;
 	/** Require a finding to name a defect and rest on the diff. */
 	strictEvidenceRules: boolean;
+	/** Run each agent as a tool loop over the repository (read_file, search and the symbol
+	 * tools) instead of one diff-only call. Off keeps the single `generateObject` call. */
+	toolLoop: boolean;
 }
 
 export const REVIEWER_TUNING: ReviewerTuning = {
@@ -40,6 +43,7 @@ export const REVIEWER_TUNING: ReviewerTuning = {
 	diffModel: false,
 	showPriorOwnFindings: true,
 	strictEvidenceRules: true,
+	toolLoop: false,
 };
 
 /** Score bands for adaptive review limits. A score below `edges[0]` applies no
