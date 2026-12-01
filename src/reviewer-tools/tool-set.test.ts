@@ -80,6 +80,27 @@ const rawExec = (
 
 const readA = { path: "a.ts", ref: "head" };
 
+describe("read_file input schema", () => {
+	const parse = async (input: unknown) => {
+		const set = await setup();
+		const t = set.tools.read_file as unknown as {
+			inputSchema: { safeParse: (i: unknown) => { success: boolean } };
+		};
+		return t.inputSchema.safeParse(input).success;
+	};
+
+	it("accepts out-of-range offset and limit so readFile can ignore them next to around_line", async () => {
+		expect(
+			await parse({ ...readA, offset: -1, limit: 0, around_line: 5 }),
+		).toBe(true);
+	});
+
+	it("still rejects fields of the wrong type", async () => {
+		expect(await parse({ ...readA, offset: "1" })).toBe(false);
+		expect(await parse({ ...readA, around_line: 0 })).toBe(false);
+	});
+});
+
 describe("activeTools", () => {
 	it("offers a tool only after its head capability is ready", async () => {
 		const set = await setup();

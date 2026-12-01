@@ -91,6 +91,58 @@ describe("readFile paging", () => {
 		expect(page.items.map((i) => i.n)).toEqual([47, 48, 49, 50, 51, 52, 53]);
 	});
 
+	const ignoredNote = (names: string) =>
+		`${names} ignored because around_line was given; to page, drop around_line and window and send offset and limit`;
+
+	it.each([
+		[{ offset: 0, limit: 65 }, "offset and limit"],
+		[{ offset: 1 }, "offset"],
+		[{ limit: 65 }, "limit"],
+		[{ offset: 10, limit: 5 }, "offset and limit"],
+		[{ offset: -1, limit: 0 }, "offset and limit"],
+	])("reads the around_line window and notes ignored paging for %j", async (paging, names) => {
+		const { env } = await setup({ "a.txt": numbered(100) });
+		const page = await readFile(env, {
+			path: "a.txt",
+			ref: "head",
+			...paging,
+			around_line: 50,
+			window: 3,
+		});
+		if ("error" in page) throw new Error(page.message);
+		expect(page.items.map((i) => i.n)).toEqual([47, 48, 49, 50, 51, 52, 53]);
+		expect(page.notes).toEqual([ignoredNote(names)]);
+	});
+
+	it("lists the ignored-paging note before the window clamp note", async () => {
+		const { env } = await setup({ "a.txt": numbered(600) });
+		const page = await readFile(env, {
+			path: "a.txt",
+			ref: "head",
+			offset: 5,
+			limit: 10,
+			around_line: 300,
+			window: 100000,
+		});
+		if ("error" in page) throw new Error(page.message);
+		expect(page.notes).toEqual([
+			ignoredNote("offset and limit"),
+			"window clamped to 249",
+		]);
+	});
+
+	it("adds no note when only offset and limit are sent", async () => {
+		const { env } = await setup({ "a.txt": numbered(100) });
+		const page = await readFile(env, {
+			path: "a.txt",
+			ref: "head",
+			offset: 10,
+			limit: 5,
+		});
+		if ("error" in page) throw new Error(page.message);
+		expect(page.notes).toEqual([]);
+	});
+
 	it("starts at line 1 when around_line is near the top", async () => {
 		const { env } = await setup({ "a.txt": numbered(100) });
 		const page = await readFile(env, {
@@ -153,17 +205,6 @@ describe("readFile paging", () => {
 		expect(page.items).toEqual([]);
 		expect(page.total).toBe(5);
 		expect(page.next_offset).toBeNull();
-	});
-
-	it("returns bad_args when both range modes are sent", async () => {
-		const { env } = await setup({ "a.txt": numbered(5) });
-		const result = await readFile(env, {
-			path: "a.txt",
-			ref: "head",
-			offset: 1,
-			around_line: 2,
-		});
-		expect(result).toMatchObject({ error: "bad_args" });
 	});
 
 	it("returns bad_args for a limit under 1 and a negative offset", async () => {
@@ -558,6 +599,10 @@ describe("readFile input validation", () => {
 		{ around_line: "5" },
 		{ offset: "1" },
 		{ limit: "5" },
+		{ around_line: 0, offset: 1, limit: 5 },
+		{ around_line: "5", offset: 0, limit: 65 },
+		{ around_line: 5, window: -1, offset: 0, limit: 65 },
+		{ around_line: 5, window: 1.5, limit: 65 },
 	])("returns bad_args for %j", async (extra) => {
 		const { env } = await setup({ "a.txt": numbered(20) });
 		const result = await readFile(env, {

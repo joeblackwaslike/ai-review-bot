@@ -15,7 +15,7 @@ const DEFAULT_WINDOW = 60;
 const MAX_LINE_CHARS = 500;
 const MAX_PAGE_BYTES = 64 * 1024;
 
-/** Arguments of read_file: a range by offset and limit, or by around_line and window, never both. */
+/** Arguments of read_file: a range by offset and limit, or by around_line and window; if both are sent, around_line wins and the ignored fields are noted. */
 export interface ReadFileInput {
 	path: string;
 	ref: Ref;
@@ -133,14 +133,13 @@ export async function readFile(
 	if (input.ref !== "base" && input.ref !== "head") {
 		return badArgs('ref must be "base" or "head"');
 	}
-	const byLine = input.around_line !== undefined || input.window !== undefined;
-	const byRange = input.offset !== undefined || input.limit !== undefined;
-	if (byLine && byRange) {
-		return badArgs("use offset and limit, or around_line and window, not both");
-	}
+	const ignoredPaging = [
+		input.offset !== undefined ? "offset" : undefined,
+		input.limit !== undefined ? "limit" : undefined,
+	].filter((name) => name !== undefined);
+	const pagingWins = input.around_line === undefined;
 	if (
-		!isInt(input.offset, 0) ||
-		!isInt(input.limit, 1) ||
+		(pagingWins && (!isInt(input.offset, 0) || !isInt(input.limit, 1))) ||
 		!isInt(input.around_line, 1) ||
 		!isInt(input.window, 0)
 	) {
@@ -195,6 +194,11 @@ export async function readFile(
 			? []
 			: [`read base path ${renamedFrom} (renamed from)`];
 	if (input.around_line !== undefined) {
+		if (ignoredPaging.length > 0) {
+			notes.push(
+				`${ignoredPaging.join(" and ")} ignored because around_line was given; to page, drop around_line and window and send offset and limit`,
+			);
+		}
 		const maxWindow = Math.floor((MAX_LIMIT - 1) / 2);
 		const requested = input.window ?? DEFAULT_WINDOW;
 		const window = Math.min(requested, maxWindow);
