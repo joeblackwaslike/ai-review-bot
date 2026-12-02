@@ -2,6 +2,8 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+Where a task body differs from the Findings or the code, the Findings and the code are authoritative.
+
 **Goal:** Build the pinned `runner` Linux image, prove its tools and Serena setup work offline in CI, push it to Vercel Container Registry and boot a real sandbox from it.
 
 **Architecture:** One multi-stage Dockerfile on `joeblackwaslike/debian:trixie` with a `runner` target (ships) and a `test` target (adds this repo, never ships). Versions live in `src/materialize/tool-versions.ts` and reach the Dockerfile as build args from a small tested function. Verification is host-driven vitest files that run the image with `docker run --network none`, plus a script that runs the existing suites inside the `test` target.
@@ -16,7 +18,7 @@
 
 - Image is `linux/amd64`, built from `joeblackwaslike/debian@sha256:<digest>` recorded in `TOOL_VERSIONS`; the `trixie` tag is never used in `FROM`.
 - Every tool is pinned to an exact version in `TOOL_VERSIONS`; the Dockerfile repeats no number. apt reads a dated snapshot.debian.org snapshot. CPython is pinned to exact patch releases (3.11, 3.12, 3.13).
-- git is 2.49 or newer. Trixie ships 2.47.3, so use `trixie-backports` if it has 2.49+, else a pinned, sha256-checked source tarball built in a builder stage.
+- git is 2.49 or newer. Trixie ships 2.47.3 and `trixie-backports` has no git package, so git is built from a pinned, sha256-checked source tarball in a builder stage.
 - Nothing is fetched from the network after the image is built. Every verification runs with `--network none`.
 - Everything under `/opt/ai-review-bot` is root-owned, world-readable, not world-writable.
 - Vercel runs no `ENTRYPOINT` or `CMD`; do not rely on either.
@@ -52,11 +54,11 @@
 - Create: `src/runner-image/build-args.ts`, `src/runner-image/build-args.test.ts`, `docker/runner/build.ts`
 
 **Interfaces:**
-- Produces: `export type ToolVersions = typeof TOOL_VERSIONS`; `export function runnerBuildArgs(versions?: ToolVersions): string[]` returning flat `["--build-arg", "NAME=value", ...]` with one pair per pin, names upper snake case (`GIT_VERSION`, `GIT_SHA256`, `RIPGREP_VERSION`, `COREUTILS_VERSION`, `UV_VERSION`, `NODE_VERSION`, `PNPM_VERSION`, `PYTHON_3_11`, `PYTHON_3_12`, `PYTHON_3_13`, `SERENA_VERSION`, `PYRIGHT_VERSION`, `TYPESCRIPT_VERSION`, `TYPESCRIPT_LANGUAGE_SERVER_VERSION`, `BASE_DIGEST`, `DEBIAN_SNAPSHOT`). `TOOL_VERSIONS.pnpm` stays a string so `scripts/fetch-pnpm.ts` is unchanged.
+- Produces: `export interface ToolVersions`; `export function runnerBuildArgs(versions?: ToolVersions): string[]` returning flat `["--build-arg", "NAME=value", ...]` with one pair per pin, names upper snake case (`GIT_VERSION`, `GIT_SHA256`, `RIPGREP_VERSION`, `COREUTILS_VERSION`, `UV_VERSION`, `UV_SHA256`, `NODE_VERSION`, `NODE_SHA256`, `PNPM_VERSION`, `PYTHON_3_11`, `PYTHON_3_12`, `PYTHON_3_13`, `SERENA_VERSION`, `PYRIGHT_VERSION`, `TYPESCRIPT_VERSION`, `TYPESCRIPT_LANGUAGE_SERVER_VERSION`, `BASE_DIGEST`, `DEBIAN_SNAPSHOT`). `TOOL_VERSIONS.pnpm` stays a string so `scripts/fetch-pnpm.ts` is unchanged.
 - `docker/runner/build.ts` CLI: `bun docker/runner/build.ts <runner|test> [--tag <name>]` runs `docker buildx build --platform linux/amd64 --load --target <target> --tag <name> <runnerBuildArgs()> -f docker/runner/Dockerfile .`
 
-- [ ] **Step 1: Resolve the pins.** Record each value in `TOOL_VERSIONS`, and the command that produced it in the Findings section at the end of this plan: base digest (`docker buildx imagetools inspect joeblackwaslike/debian:trixie`), a snapshot.debian.org timestamp, git (`apt-cache policy -t trixie-backports git` inside the base; if below 2.49, the latest upstream 2.49+ tarball URL and its sha256), ripgrep and coreutils versions at the snapshot, uv (`gh release view -R astral-sh/uv`), Node LTS (`https://nodejs.org/dist/index.json`), CPython patches (`uv python list --only-downloads`), Serena (`gh release list -R oraios/serena`), and the Pyright, TypeScript and typescript-language-server versions Serena's pinned release expects.
-- [ ] **Step 2: Write the failing tests** in `src/runner-image/build-args.test.ts`: `emits a build arg for every pin in TOOL_VERSIONS` (every leaf of `TOOL_VERSIONS` appears once as `NAME=value`), `omits GIT_SHA256 when git comes from backports`, `throws naming the pin when a pin is an empty string`.
+- [ ] **Step 1: Resolve the pins.** Record each value in `TOOL_VERSIONS`, and the command that produced it in the Findings section at the end of this plan: base digest (`docker buildx imagetools inspect joeblackwaslike/debian:trixie`), a snapshot.debian.org timestamp, git (the latest upstream 2.49+ tarball URL and its sha256; `apt-cache policy -t trixie-backports git` shows backports has none), ripgrep and coreutils versions at the snapshot, uv (`gh release view -R astral-sh/uv`), Node LTS (`https://nodejs.org/dist/index.json`), CPython patches (`uv python list --only-downloads`), Serena (`gh release list -R oraios/serena`), and the Pyright, TypeScript and typescript-language-server versions Serena's pinned release expects.
+- [ ] **Step 2: Write the failing tests** in `src/runner-image/build-args.test.ts`: `emits a build arg for every pin in TOOL_VERSIONS` (every leaf of `TOOL_VERSIONS` appears once as `NAME=value`), `throws naming the pin when a pin is an empty string`.
 - [ ] **Step 3: Run** `pnpm test src/runner-image/build-args.test.ts`. Expected: FAIL, `runnerBuildArgs` not defined.
 - [ ] **Step 4: Implement** `runnerBuildArgs` in `src/runner-image/build-args.ts`, and `docker/runner/build.ts`.
 - [ ] **Step 5: Run** `pnpm test src/runner-image/build-args.test.ts && pnpm typecheck && pnpm lint`. Expected: PASS, exit 0.
@@ -72,10 +74,10 @@
 - Consumes: `runnerBuildArgs` (Task 1).
 - Produces: `export async function runDocker(image: string, args: string[], options?: { network?: "none" | "default"; mounts?: string[]; env?: Record<string, string> }): Promise<{ stdout: string; stderr: string; exitCode: number }>` in `docker/runner/verify/docker.ts`; it always passes `--rm --platform linux/amd64` and defaults to `--network none`, and throws a clear error when the `docker` command is missing or the daemon is down. `RUNNER_IMAGE` (env var) names the image under test.
 
-- [ ] **Step 1: Write the failing tests** in `tools.verify.test.ts`: `image architecture is amd64` (via `docker image inspect`), `reports each pinned tool version` (git, rg, pnpm, uv, node, `timeout`, and each CPython under `/opt/ai-review-bot/python`, compared with `TOOL_VERSIONS`), `git is at least 2.49`, `bash resolves at /bin/bash`, `opt tree is root-owned and not world-writable`, `cannot reach the network` (`git ls-remote https://github.com/git/git` exits non-zero), `has no ENTRYPOINT dependency` (a command runs with no entrypoint set).
+- [ ] **Step 1: Write the failing tests** in `tools.verify.test.ts`: `image architecture is amd64` (via `docker image inspect`), `reports each pinned tool version` (git, rg, pnpm, uv, node, `timeout`, and each CPython under `/opt/ai-review-bot/python`, compared with `TOOL_VERSIONS`), `bash resolves at /bin/bash`, `opt tree is root-owned and not world-writable`, `harness sanity check: verify runs have no network` (`git ls-remote https://github.com/git/git` exits non-zero), `has no ENTRYPOINT dependency` (a command runs with no entrypoint set).
 - [ ] **Step 2: Run** `RUNNER_IMAGE=runner:dev pnpm test:runner`. Expected: FAIL, image missing, with the explanatory error.
-- [ ] **Step 3: Write the Dockerfile** `runner` target: `FROM joeblackwaslike/debian@sha256:${BASE_DIGEST}`, apt via the dated snapshot, git builder stage when needed, ripgrep and coreutils at exact versions, uv, pnpm, Node, CPython into `/opt/ai-review-bot/python`, permissions per Global Constraints. No `ENV` for the spec's base environment.
-- [ ] **Step 4: Build and run** `pnpm runner:build -- --tag runner:dev` then `RUNNER_IMAGE=runner:dev pnpm test:runner`. Expected: PASS.
+- [ ] **Step 3: Write the Dockerfile** `runner` target: `FROM joeblackwaslike/debian@${BASE_DIGEST}` (the digest value carries its own `sha256:` prefix), apt via the dated snapshot, a git builder stage, ripgrep and coreutils at exact versions, uv, pnpm, Node, CPython into `/opt/ai-review-bot/python`, permissions per Global Constraints. No `ENV` for the spec's base environment.
+- [ ] **Step 4: Build and run** `pnpm runner:build --tag runner:dev` then `RUNNER_IMAGE=runner:dev pnpm test:runner`. Expected: PASS.
 - [ ] **Step 5: Commit** `feat(runner-image): runner target with pinned tools`.
 
 ### Task 3: Serena install and home (spike, then build)
@@ -91,7 +93,7 @@
 - [ ] **Step 1: Spike.** In a throwaway container from `runner:dev` with network on, install the pinned Serena and answer: the headless launch command and a way to do a symbol lookup from the command line, the key names for `trusted_project_path_patterns`, `web_dashboard`, `ls_specific_settings` and the language-server path settings, and whether Pyright can be launched from a fixed path instead of `uvx`. Write the answers into this task's Findings section. If Serena cannot be pointed at fixed language-server paths, stop and report, because the offline design depends on it.
 - [ ] **Step 2: Write the failing tests:** `serena home holds the bot config with an empty trusted_project_path_patterns`, `serena home has the pinned language servers at fixed paths`, `serena launches with an empty uv cache and no network`.
 - [ ] **Step 3: Run** them. Expected: FAIL.
-- [ ] **Step 4: Implement** the Dockerfile Serena stage and the home build (run Serena once against `docker/runner/sample/` with the network on at build time, versions pinned in `ls_specific_settings`), and `serena-config.yml` from spec section 11.
+- [ ] **Step 4: Implement** the Dockerfile Serena stage and the home build (`serena download-ls-dependencies typescript` with the network on at build time, versions pinned in `ls_specific_settings`), and `serena-config.yml` from spec section 11.
 - [ ] **Step 5: Rebuild and run** `RUNNER_IMAGE=runner:dev pnpm test:runner`. Expected: PASS.
 - [ ] **Step 6: Commit** `feat(runner-image): install Serena and pre-build its home`.
 
@@ -132,7 +134,7 @@
 
 **Interfaces:**
 - Consumes: `pnpm runner:build`, `pnpm test:runner`, `run-suites.sh`.
-- Produces: job `runner-image`, run on pull requests that touch `docker/`, `src/runner-image/`, `src/materialize/`, `package.json`, `pnpm-lock.yaml` or the workflow, using the same `git diff` detection step as `pnpm-hardening`.
+- Produces: job `runner-image`, run on pull requests, path-filtered by the same `git diff` step as `pnpm-hardening` (see `ci.yml` for the exact list).
 
 - [ ] **Step 1: Add the job:** checkout with `fetch-depth: 0`, change detection, `./.github/actions/setup`, `docker/setup-buildx-action`, build both targets with a unique tag `runner:${{ github.run_id }}`, run `RUNNER_IMAGE=runner:${{ github.run_id }} pnpm test:runner`, then `run-suites.sh runner-test:${{ github.run_id }}`. Layer caching is the builder's choice (`type=gha`).
 - [ ] **Step 2: Validate** with `actionlint` if installed, and push the branch to see the job run. Expected: green, with every verify test listed.
@@ -176,23 +178,23 @@
 | TypeScript | `5.9.3` | `typescript_language_server.py` at v2.1.0: `DEFAULT_TYPESCRIPT_VERSION = "5.9.3"` (npm latest is 7.0.2). |
 | typescript-language-server | `5.1.3` | same file: `DEFAULT_TYPESCRIPT_LANGUAGE_SERVER_VERSION = "5.1.3"` (npm latest is 6.1.0). |
 
-Notes for later tasks: the Serena pins come from the Serena source, not npm latest, so the image matches what Serena expects. The Python 3.13 and uv pins were not yet installed in an image; Task 2 confirms them.
+Notes for later tasks: the Serena pins come from the Serena source, not npm latest, so the image matches what Serena expects.
 
 ### Task 3: Serena spike (resolved 2026-12-01, serena-agent 2.1.0)
 
 Observed in a throwaway `runner:dev` container, then confirmed in the built image.
 
-- **Install.** `uv venv --python <3.12 patch> /opt/ai-review-bot/serena && uv pip install serena-agent==2.1.0` (PyPI package `serena-agent`; console scripts `serena`, `serena-agent`, `serena-hooks`). Launch binary: `/opt/ai-review-bot/serena/bin/serena`.
-- **Headless launch.** `serena start-mcp-server --project <project dir> --agent-interface tools` speaks MCP over stdio. The default agent interface is `repl`, which exposes only `initial_instructions` and `serena_repl`, so `--agent-interface tools` is required to get `find_symbol` and the rest. Other options: `--context` (default `desktop-app`), `--mode`, `--language-backend`, `--enable-web-dashboard BOOLEAN`, `--open-web-dashboard BOOLEAN`, `--enable-gui-log-window BOOLEAN`, `--project-from-cwd`. The `--project-file` option is deprecated.
-- **Symbol lookup from the command line.** There is no `serena` subcommand that runs one tool (`serena tools` only has `list` and `description`). `docker/runner/verify/serena_call.py` starts the MCP server through the `mcp` client already installed in Serena's venv and calls one tool: `/opt/ai-review-bot/serena/bin/python serena_call.py <serena binary> <project dir> <tool> <json args>` prints `{"result": "<tool result text>", "processes": [{"exe", "argv", "resolved"}, ...]}`, where `processes` is every process in the container while Serena was up and `resolved` holds the symlink-resolved absolute paths among its arguments (Task 5 uses it to assert the executables Serena launched). Task 3 first shipped this as `find_symbol.py <binary> <dir> <name>`. MCP's `stdio_client` does not forward the parent environment, so the script passes `env=dict(os.environ)`; without it `SERENA_HOME` is lost and Serena falls back to `uvx` for Pyright.
-- **Project file.** A project needs `<project>/.serena/project.yml`. Key for languages is `language_servers` (not `languages`): `language_servers: [python, typescript]`. Without it Serena auto-detects and the sample came up Python only. `.serena/` is gitignored in this repo, so the sample ships `serena-project.yml` and the tests copy it into `.serena/project.yml`.
-- **Global config keys** (`$SERENA_HOME/serena_config.yml`): `trusted_project_path_patterns` (list, default in the 2.1.0 template is `[]`), `web_dashboard` (bool), `web_dashboard_open_on_launch` (bool), `gui_log_window` (bool), `language_backend: LSP`, `projects: []` (required: `SerenaConfigError: projects key not found` otherwise), `ls_specific_settings` (map from language-server id to settings; ids are `python` and `typescript`). Project-level `ls_specific_settings` in `project.yml` overrides the global one per language, and the bot writes `project.yml`, never the repo.
-- **Language-server path settings.**
+- `uv venv --python <3.12 patch> /opt/ai-review-bot/serena && uv pip install serena-agent==2.1.0` installs Serena (PyPI package `serena-agent`; console scripts `serena`, `serena-agent`, `serena-hooks`). Launch binary: `/opt/ai-review-bot/serena/bin/serena`.
+- `serena start-mcp-server --project <project dir> --agent-interface tools` launches it headless and speaks MCP over stdio. The default agent interface is `repl`, which exposes only `initial_instructions` and `serena_repl`, so `--agent-interface tools` is required to get `find_symbol` and the rest. Other options: `--context` (default `desktop-app`), `--mode`, `--language-backend`, `--enable-web-dashboard BOOLEAN`, `--open-web-dashboard BOOLEAN`, `--enable-gui-log-window BOOLEAN`, `--project-from-cwd`. The `--project-file` option is deprecated.
+- There is no `serena` subcommand that runs one tool (`serena tools` only has `list` and `description`). `docker/runner/verify/serena_call.py` starts the MCP server through the `mcp` client already installed in Serena's venv and calls one tool: `/opt/ai-review-bot/serena/bin/python serena_call.py <serena binary> <project dir> <tool> <json args> <timeout seconds>` prints `{"result": "<tool result text>", "isError": <bool>, "processes": [{"exe", "argv", "resolved"}, ...]}`, where `processes` is every process in the container while Serena was up and `resolved` holds the symlink-resolved absolute paths among its arguments (Task 5 uses it to assert the executables Serena launched). MCP's `stdio_client` does not forward the parent environment, so the script passes `env=dict(os.environ)`; without it `SERENA_HOME` is lost and Serena falls back to `uvx` for Pyright.
+- A project needs `<project>/.serena/project.yml`. Key for languages is `language_servers` (not `languages`): `language_servers: [python, typescript]`. Without it Serena auto-detects and the sample came up Python only. `.serena/` is gitignored in this repo, so the sample ships `serena-project.yml` and the tests copy it into `.serena/project.yml`.
+- `$SERENA_HOME/serena_config.yml` holds `trusted_project_path_patterns` (list, default in the 2.1.0 template is `[]`), `web_dashboard` (bool), `web_dashboard_open_on_launch` (bool), `gui_log_window` (bool), `language_backend: LSP`, `projects: []` (required: `SerenaConfigError: projects key not found` otherwise), `ls_specific_settings` (map from language-server id to settings; ids are `python` and `typescript`). Project-level `ls_specific_settings` in `project.yml` overrides the global one per language, and the bot writes `project.yml`, never the repo.
+- The language-server path settings differ by server.
   - Pyright (`python`): `ls_path: <executable>` is honored and launches the file directly, bypassing uv. Version key otherwise is `pyright_version`. The PyPI `pyright` package downloads the npm bundle on first use, so the image installs the npm package instead: `npm install --prefix /opt/ai-review-bot/pyright pyright@<pin>` gives `/opt/ai-review-bot/pyright/node_modules/.bin/pyright-langserver`, and Serena appends `--stdio` itself. Confirmed in the log: `Starting language server process via command: ['/opt/ai-review-bot/pyright/node_modules/.bin/pyright-langserver', '--stdio']`.
   - typescript-language-server (`typescript`): `ls_path` also exists, but for an untrusted project Serena refuses to start unless a managed TypeScript install exists at `<SERENA_HOME>/language_servers/static/TypeScriptLanguageServer/ts-lsp/node_modules/typescript/lib` (it pins tsserver there; error text: "no TypeScript installation at ... drop the ls_path/ls_base_cmd setting"). So the TypeScript pair is not given an `ls_path`. Serena's own managed install is built into the home at image build time with `serena download-ls-dependencies typescript`, pinned by `typescript_version` and `typescript_language_server_version` in `ls_specific_settings.typescript`. The log shows `Project is not trusted; pinning tsserver to /h/language_servers/static/.../typescript/lib`. The install is plain files with relative `.bin` symlinks, so copying the home relocates it.
-  - Pyright runs from a fixed path instead of `uvx`: yes.
-- **Rewrite on load.** Serena rewrites `serena_config.yml` with every default (and a random `auth_secret`) the first time it loads. The Dockerfile restores the bot config after `download-ls-dependencies` so the shipped home is the bot file only.
-- **Divergence from the spec.** The spec says to run Serena once against `docker/runner/sample/`. `serena download-ls-dependencies` installs exactly the language servers without registering a build-time project path in the home's `projects:` list, so the build uses that. The sample is used by the tests.
+  - Pyright runs from a fixed path instead of `uvx`.
+- Serena rewrites `serena_config.yml` with every default (and a random `auth_secret`) the first time it loads. The Dockerfile restores the bot config after `download-ls-dependencies` so the shipped home is the bot file only.
+- The spec says to run Serena once against `docker/runner/sample/`. `serena download-ls-dependencies` installs exactly the language servers without registering a build-time project path in the home's `projects:` list, so the build uses that. The sample is used by the tests.
 
 ### Task 7: Serena usage ping (checked 2026-12-01, serena-agent 2.1.0)
 
@@ -221,7 +223,7 @@ vercel vcr build docker . runner:dev-2f772cf --push --project <same> --scope <sa
   --target runner -f docker/runner/Dockerfile <runnerBuildArgs() output>
 ```
 
-`runnerBuildArgs()` was read from `src/runner-image/build-args.ts`, not typed by hand. The CLI built and pushed in one buildx step with zstd compression, from cached layers, the `runner` target only. Result: `vcr.vercel.com/joe-blacks-projects/ai-review-bot/runner:dev-2f772cf`, index digest `sha256:7a0d9b269db2c65f54d06f70667afe7b17b90bf15dd22331d8a4317973288291`, amd64 image manifest `sha256:e6b3795b5e451496f6e2bf3e9fd72ca9c2b48188fc25a44181f7c19d8fbae4ef`. `vercel vcr image ls runner` showed the amd64 image as `Ready` (amd64, 261.2MB) on the first check about 2 minutes after the push; the index row shows no status. `vercel vcr inspect` and `tag inspect` do not show a status.
+`runnerBuildArgs()` was read from `src/runner-image/build-args.ts`, not typed by hand. The CLI built and pushed in one buildx step with zstd compression, from cached layers, the `runner` target only. Result: `vcr.vercel.com/<team>/ai-review-bot/runner:dev-2f772cf`, index digest `sha256:7a0d9b269db2c65f54d06f70667afe7b17b90bf15dd22331d8a4317973288291`, amd64 image manifest `sha256:e6b3795b5e451496f6e2bf3e9fd72ca9c2b48188fc25a44181f7c19d8fbae4ef`. `vercel vcr image ls runner` showed the amd64 image as `Ready` (amd64, 261.2MB) on the first check about 2 minutes after the push; the index row shows no status. `vercel vcr inspect` and `tag inspect` do not show a status.
 
 Boot. The Sandbox CLI (4.4.0, reached through `vercel sandbox`) took the digest-pinned reference:
 
@@ -256,7 +258,7 @@ Both sandboxes used `--rm` and the CLI listed none afterwards. The image's `ENTR
 
 ### Final fixes (whole-branch review, 2026-12-02)
 
-Serena's Python dependencies. The Dockerfile installs `serena-agent==<TOOL_VERSIONS.serena>` and uv resolves its transitive dependencies at build time, so they are not pinned by hash. A stacked follow-up PR adds a hash-locked requirements file for them.
+The Node tarball, the uv archive and the git tarball are pinned by sha256. Serena's transitive Python dependencies are not yet pinned by hash. The Dockerfile installs `serena-agent==<TOOL_VERSIONS.serena>` and uv resolves its transitive dependencies at build time, so they are not pinned by hash. A stacked follow-up PR adds a hash-locked requirements file for them.
 
 Node and uv checksums. Both values were read from the publishers and are stored as `nodeSha256` and `uvSha256` in `TOOL_VERSIONS`, passed as `NODE_SHA256` and `UV_SHA256`, and checked with `sha256sum -c` before extraction.
 
@@ -273,4 +275,3 @@ Leftovers in `/tmp`. Before the change, `ls -A /tmp` in `runner:dev` printed `no
 
 Results after the rebuild. `RUNNER_IMAGE=runner:dev pnpm test:runner` passed 29 tests with 1 todo (the earlier 27 plus the two new assertions). `docker/runner/verify/run-suites.sh runner-test:dev` exited 0 (hardening, 35 `node-install` and 152 `python-env` tests passed). `pnpm test` passed 6611 tests, and `pnpm typecheck` and `pnpm lint` are clean apart from two existing lint warnings.
 
-Docs. The architecture doc now records that the image boots in a sandbox with commands running as root and no `vercel-sandbox` user, that `/opt` is read-only only once a non-root job user exists, that Node, uv and Serena's Python dependencies are pinned, and that the Pyright interpreter-key strip (`venvPath`, `venv`, `pythonPath`) runs on every run. The spec's home, test-image and Serena-build wording follows the build as made, and the usage-ping wording matches the Task 7 grep. Beads ai-review-bot-to32.1 and ai-review-bot-t0c.24 received appended notes only.
