@@ -72,6 +72,11 @@ import {
 	fetchLedgerEvidence,
 	type RequestLike,
 } from "./ledger/github.js";
+import {
+	type LocalBackend,
+	startLocalBackend,
+} from "./materialize/local-backend.js";
+import { watchToolOpener } from "./materialize/watch-tools.js";
 import { ingest } from "./mistakes/ingest.js";
 import { mistakesRoot, openMistakeLog } from "./mistakes/log.js";
 import { branchForHead, headShaFor } from "./mistakes/session.js";
@@ -82,6 +87,7 @@ import { runVerifierSpike } from "./replay/verifier-spike/command.js";
 import { modelCall } from "./replay/verifier-spike/model.js";
 import { formatCost, slugify } from "./report.js";
 import { type LegacyProvider, reviewerFromLegacy } from "./reviewer-id.js";
+import { REVIEWER_TUNING } from "./reviewer-tuning.js";
 import {
 	getReviewerAppConfig,
 	listReviewerIds,
@@ -494,6 +500,22 @@ async function cmdReady(args: string[]): Promise<void> {
 	);
 }
 
+async function startToolBackend(): Promise<LocalBackend | null> {
+	if (!REVIEWER_TUNING.toolLoop) return null;
+	try {
+		return await startLocalBackend({
+			root: join(homedir(), ".ai-review", "materialize"),
+			home: join(homedir(), ".ai-review", "materialize-home"),
+		});
+	} catch (err) {
+		console.error(
+			"reviewer tools unavailable for this watch; reviewing from the diff",
+			err,
+		);
+		return null;
+	}
+}
+
 export async function cmdWatch(args: string[]): Promise<void> {
 	let pr: number | undefined;
 	let repoArg: string | undefined;
@@ -577,16 +599,39 @@ export async function cmdWatch(args: string[]): Promise<void> {
 		`Watching ${owner}/${repo}#${pr} (${reviewers.join(", ")}) every ${intervalSeconds}s — Ctrl-C to stop early.`,
 	);
 
-	const result = await watchPr({
-		owner,
-		repo,
-		pullNumber: pr,
-		pollOctokit: pollOctokit as unknown as OctokitLike,
-		targets,
-		resolveAuthFor: subscriptionAuthFor(tree, resolveSubscriptionAuth),
-		intervalMs: intervalSeconds * 1000,
-		...(noCircuitBreaker ? { circuitBreaker: false as const } : {}),
-	});
+	const backend = await startToolBackend();
+	const opener = backend ? watchToolOpener(backend, pr) : null;
+	const stopOnSignal = (signal: NodeJS.Signals) => {
+		void (backend as LocalBackend)
+			.stop()
+			.catch((err) => console.error("backend stop failed", err))
+			.finally(() => process.exit(signal === "SIGINT" ? 130 : 143));
+	};
+	if (backend) {
+		process.once("SIGINT", stopOnSignal);
+		process.once("SIGTERM", stopOnSignal);
+	}
+	let result: Awaited<ReturnType<typeof watchPr>>;
+	try {
+		result = await watchPr({
+			owner,
+			repo,
+			pullNumber: pr,
+			pollOctokit: pollOctokit as unknown as OctokitLike,
+			targets,
+			resolveAuthFor: subscriptionAuthFor(tree, resolveSubscriptionAuth),
+			intervalMs: intervalSeconds * 1000,
+			...(opener ? { openTools: opener } : {}),
+			...(noCircuitBreaker ? { circuitBreaker: false as const } : {}),
+		});
+	} finally {
+		process.off("SIGINT", stopOnSignal);
+		process.off("SIGTERM", stopOnSignal);
+		await opener?.drain();
+		await backend
+			?.stop()
+			.catch((err) => console.error("backend stop failed", err));
+	}
 
 	console.log(`Stopped: ${result.reason} after ${result.cycles} cycle(s).`);
 }

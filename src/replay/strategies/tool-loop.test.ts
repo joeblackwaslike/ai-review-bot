@@ -10,11 +10,7 @@ import { freezeFixture } from "../frozen.js";
 import type { StrategyInput } from "../strategy.js";
 import { makeFixture } from "../testkit.js";
 import { selectionFor, strategyA } from "./a.js";
-import {
-	strategyToolLoop,
-	TOOL_LOOP_AGENTS_PER_ROUND,
-	toolEnvForCheckout,
-} from "./tool-loop.js";
+import { strategyToolLoop, TOOL_LOOP_AGENTS_PER_ROUND } from "./tool-loop.js";
 
 const mockRunAuditPass = vi.hoisted(() => vi.fn());
 const unpricedUsage = vi.hoisted(() => new Set<object>());
@@ -227,39 +223,5 @@ describe("strategyToolLoop", () => {
 			signal: controller.signal,
 		});
 		expect(result.toolsAborted).toBe(true);
-	});
-});
-
-describe("toolEnvForCheckout", () => {
-	it("marks the workspace untrusted because the checkout holds untrusted PR code", () => {
-		const { env } = toolEnvForCheckout(
-			{
-				path: "/tmp/x",
-				baseSha: "a".repeat(40),
-				headSha: "b".repeat(40),
-			} as never,
-			[],
-			undefined,
-		);
-		expect(env.ws.trusted).toBe(false);
-	});
-
-	it("logs each tool error code so a replay run records why calls failed", () => {
-		const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
-		const { env } = toolEnvForCheckout(
-			{
-				path: "/tmp/x",
-				baseSha: "a".repeat(40),
-				headSha: "b".repeat(40),
-			} as never,
-			[],
-			undefined,
-		);
-		env.onToolError?.({ tool: "read_file", error: "tool_failed", detail: "x" });
-		expect(log).toHaveBeenCalledWith("tool_error", {
-			tool: "read_file",
-			error: "tool_failed",
-			detail: "x",
-		});
 	});
 });

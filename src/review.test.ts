@@ -44,6 +44,7 @@ import {
 	ModelReviewSchema,
 	mergeReviews,
 	mergeReviewsDetailed,
+	type PullFile,
 	parseRawDiff,
 	parseReviewMetadata,
 	renderReadinessBar,
@@ -59,6 +60,7 @@ import { readMetadataBlock } from "./review-metadata.js";
 import type { PersistedFinding } from "./review-state.js";
 import { findingId, parseBodyFindings } from "./review-state.js";
 import { reviewerFromLegacy } from "./reviewer-id.js";
+import { toolEnvForCheckout } from "./reviewer-tools/checkout-env.js";
 import { REVIEWER_TUNING } from "./reviewer-tuning.js";
 import {
 	cheapSelection,
@@ -90,6 +92,14 @@ vi.mock("ai", async (importOriginal) => ({
 	...(await importOriginal<typeof import("ai")>()),
 	generateObject: mockGenerateObject,
 }));
+
+const mockRunToolAgent = vi.hoisted(() => vi.fn());
+vi.mock("./reviewer-tools/loop.js", async (importOriginal) => {
+	const actual =
+		await importOriginal<typeof import("./reviewer-tools/loop.js")>();
+	mockRunToolAgent.mockImplementation(actual.runToolAgent);
+	return { ...actual, runToolAgent: mockRunToolAgent };
+});
 
 vi.mock("./models.js", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("./models.js")>();
@@ -13268,5 +13278,197 @@ describe("per-repo overrides", () => {
 			});
 			expect(review?.event).toBe("APPROVE");
 		});
+	});
+});
+
+describe("buildReview reviewer tools", () => {
+	const originalToolLoop = REVIEWER_TUNING.toolLoop;
+	const empty = buildModelReview({
+		event: "COMMENT",
+		general_findings: [],
+		inline_comments: [],
+	});
+	const toolEnv = toolEnvForCheckout(
+		{ path: "/tmp/x", baseSha: "a".repeat(40), headSha: "b".repeat(40) },
+		[],
+	).env;
+	const session = () => ({ env: toolEnv, dispose: vi.fn(async () => {}) });
+
+	beforeEach(() => {
+		mockGenerateObject.mockReset();
+		mockGenerateObject.mockImplementation(async (call: { system?: string }) =>
+			typeof call.system === "string"
+				? {
+						object: { summary: "Summary." },
+						usage: { inputTokens: 10, outputTokens: 5 },
+					}
+				: buildGenerateObjectResponse(empty),
+		);
+		mockRunToolAgent.mockReset();
+		mockRunToolAgent.mockImplementation(async () => ({
+			...buildGenerateObjectResponse(empty),
+			review: empty,
+			steps: 1,
+			run: { steps: 1, toolCalls: [] },
+			providerMetadata: undefined,
+			headers: undefined,
+		}));
+		vi.mocked(createAIModel).mockReturnValue({
+			specificationVersion: "v3",
+		} as never);
+	});
+
+	afterEach(() => {
+		REVIEWER_TUNING.toolLoop = originalToolLoop;
+		vi.mocked(createAIModel).mockReturnValue("mocked-model" as never);
+	});
+
+	it("opens tools with the PR files, gives them and the deadline to every agent, and disposes them once", async () => {
+		REVIEWER_TUNING.toolLoop = true;
+		const opened = session();
+		const openTools = vi.fn(async (_files: PullFile[]) => opened);
+
+		await buildReview({ octokit: buildOctokit(), ...baseContext, openTools });
+
+		expect(openTools).toHaveBeenCalledTimes(1);
+		const files = openTools.mock.calls[0]?.[0] ?? [];
+		expect(files.map((f) => f.filename)).toContain("src/review.ts");
+		expect(mockRunToolAgent).toHaveBeenCalledTimes(TIER1_SKILLS.length);
+		const deadlines = new Set(
+			mockRunToolAgent.mock.calls.map(([args]) => args.deadlineAtMs),
+		);
+		expect(deadlines.size).toBe(1);
+		expect([...deadlines][0]).toBeGreaterThan(Date.now());
+		for (const [args] of mockRunToolAgent.mock.calls) {
+			expect(args.tools).toBeDefined();
+			expect(args.signal).toBeDefined();
+		}
+		expect(opened.dispose).toHaveBeenCalledTimes(1);
+	});
+
+	it("does not open tools while the tool loop is off", async () => {
+		REVIEWER_TUNING.toolLoop = false;
+		const openTools = vi.fn(async () => session());
+
+		await buildReview({ octokit: buildOctokit(), ...baseContext, openTools });
+
+		expect(openTools).not.toHaveBeenCalled();
+		expect(mockRunToolAgent).not.toHaveBeenCalled();
+		expect(mockGenerateObject).toHaveBeenCalled();
+	});
+
+	it("reviews diff-only with the flag on when the caller supplies no openTools", async () => {
+		REVIEWER_TUNING.toolLoop = true;
+
+		const decision = await buildReview({
+			octokit: buildOctokit(),
+			...baseContext,
+		});
+
+		expect(decision).not.toBeNull();
+		expect(mockRunToolAgent).not.toHaveBeenCalled();
+		expect(mockGenerateObject).toHaveBeenCalled();
+	});
+
+	it("reviews from the diff alone when opening tools rejects", async () => {
+		REVIEWER_TUNING.toolLoop = true;
+		const error = vi.spyOn(console, "error").mockImplementation(() => {});
+		const openTools = vi.fn(async () => {
+			throw new Error("checkout failed");
+		});
+
+		const decision = await buildReview({
+			octokit: buildOctokit(),
+			...baseContext,
+			openTools,
+		});
+
+		expect(decision).not.toBeNull();
+		expect(mockRunToolAgent).not.toHaveBeenCalled();
+		expect(error).toHaveBeenCalledWith(
+			"reviewer tools unavailable; reviewing from the diff",
+			expect.any(Error),
+		);
+		error.mockRestore();
+	});
+
+	it("reviews from the diff alone when no checkout is available", async () => {
+		REVIEWER_TUNING.toolLoop = true;
+		const openTools = vi.fn(async () => null);
+
+		const decision = await buildReview({
+			octokit: buildOctokit(),
+			...baseContext,
+			openTools,
+		});
+
+		expect(decision).not.toBeNull();
+		expect(mockRunToolAgent).not.toHaveBeenCalled();
+	});
+
+	it("disposes the tools even when the review throws afterwards", async () => {
+		REVIEWER_TUNING.toolLoop = true;
+		const opened = session();
+		mockRunToolAgent.mockRejectedValue(new Error("model down"));
+
+		await expect(
+			buildReview({
+				octokit: buildOctokit(),
+				...baseContext,
+				openTools: async () => opened,
+			}),
+		).rejects.toThrow("All review agents failed");
+
+		expect(opened.dispose).toHaveBeenCalledTimes(1);
+	});
+
+	it("still returns the review and logs when disposing the tools fails", async () => {
+		REVIEWER_TUNING.toolLoop = true;
+		const error = vi.spyOn(console, "error").mockImplementation(() => {});
+		const opened = {
+			env: toolEnv,
+			dispose: vi.fn(async () => {
+				throw new Error("rm failed");
+			}),
+		};
+
+		const decision = await buildReview({
+			octokit: buildOctokit(),
+			...baseContext,
+			openTools: async () => opened,
+		});
+
+		expect(decision).not.toBeNull();
+		expect(error).toHaveBeenCalledWith(
+			"reviewer tool session cleanup failed",
+			expect.any(Error),
+		);
+		error.mockRestore();
+	});
+
+	it("reviews from the diff alone and disposes a session that opens after the time budget", async () => {
+		REVIEWER_TUNING.toolLoop = true;
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const late = session();
+		let openSignal: AbortSignal | undefined;
+		const openTools = vi.fn(
+			(_files: PullFile[], signal?: AbortSignal) =>
+				new Promise<typeof late>((resolve) => {
+					openSignal = signal;
+					setTimeout(() => resolve(late), 300);
+				}),
+		);
+
+		await buildReview({
+			octokit: buildOctokit(),
+			...baseContext,
+			agentBudgetMs: 100,
+			openTools,
+		}).catch(() => undefined);
+
+		expect(mockRunToolAgent).not.toHaveBeenCalled();
+		expect(openSignal?.aborted).toBe(true);
+		await vi.waitFor(() => expect(late.dispose).toHaveBeenCalledTimes(1));
+		warn.mockRestore();
 	});
 });

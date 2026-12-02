@@ -104,6 +104,7 @@ import {
 	type ReviewerId,
 	reviewerFromLegacy,
 } from "./reviewer-id.js";
+import type { ToolSession } from "./reviewer-tools/checkout-env.js";
 import { parseEvidence, UNVERIFIED_LEAD } from "./reviewer-tools/evidence.js";
 import {
 	AGENT_DEADLINE_MS,
@@ -232,7 +233,7 @@ function buildDiffModelSection(input: {
 	}
 }
 
-interface ReviewContext {
+export interface ReviewContext {
 	octokit: OctokitLike;
 	owner: string;
 	repo: string;
@@ -266,6 +267,11 @@ interface ReviewContext {
 	 * createAIModel's own fallback); supplied by `ai-review watch` for local,
 	 * subscription-authenticated review of an already-open PR. */
 	auth?: ResolvedAuth;
+	/** Opens reviewer tools over a checkout of the PR once the changed files are known; used only with `REVIEWER_TUNING.toolLoop`. Returning null, or rejecting, runs the review diff-only. The signal aborts when the review stops waiting; an opener that finishes after that should dispose what it built. The session is disposed when the review ends however it ends. */
+	openTools?: (
+		files: PullFile[],
+		signal?: AbortSignal,
+	) => Promise<ToolSession | null>;
 	/** Receives every finding the run dropped or held back, once, after the run
 	 * ends however it ends. A rejection is logged and never changes the review.
 	 * Callers open the corpus inside it, so a connection failure rejects here
@@ -2198,16 +2204,74 @@ export async function buildReview(
 	context: ReviewContext,
 ): Promise<ReviewDecision | null> {
 	const discards: Discard[] = [];
+	const toolSessions: ToolSession[] = [];
 	try {
-		return await buildReviewInner(context, discards);
+		return await buildReviewInner(context, discards, toolSessions);
 	} finally {
+		await Promise.all(
+			toolSessions.map((session) =>
+				session.dispose().catch((err) => {
+					console.error("reviewer tool session cleanup failed", err);
+				}),
+			),
+		);
 		await flushDiscards(discards, context);
+	}
+}
+
+const OPEN_TOOLS_TIMEOUT_MS = 60_000;
+
+async function openToolSession(
+	context: ReviewContext,
+	files: PullFile[],
+	sessions: ToolSession[],
+	deadlineAtMs: number,
+): Promise<ToolSession | undefined> {
+	if (!REVIEWER_TUNING.toolLoop || !context.openTools) return undefined;
+	const budgetMs = Math.min(OPEN_TOOLS_TIMEOUT_MS, deadlineAtMs - Date.now());
+	if (budgetMs <= 0) {
+		console.warn("reviewer tools skipped: no time left before the deadline");
+		return undefined;
+	}
+	const abandoned = new AbortController();
+	const opening = Promise.resolve().then(() =>
+		context.openTools?.(files, abandoned.signal),
+	);
+	let timer: NodeJS.Timeout | undefined;
+	const timedOut = new Promise<"timeout">((resolve) => {
+		timer = setTimeout(() => resolve("timeout"), budgetMs);
+	});
+	try {
+		const opened = await Promise.race([opening, timedOut]);
+		if (opened === "timeout") {
+			abandoned.abort();
+			console.warn(
+				"reviewer tools timed out opening; reviewing from the diff",
+				{
+					budgetMs,
+				},
+			);
+			opening
+				.then((late) => late?.dispose())
+				.catch((err) => {
+					console.error("late reviewer tool session cleanup failed", err);
+				});
+			return undefined;
+		}
+		if (opened) sessions.push(opened);
+		return opened ?? undefined;
+	} catch (err) {
+		console.error("reviewer tools unavailable; reviewing from the diff", err);
+		return undefined;
+	} finally {
+		clearTimeout(timer);
 	}
 }
 
 async function buildReviewInner(
 	context: ReviewContext,
 	discards: Discard[],
+	toolSessions: ToolSession[],
 ): Promise<ReviewDecision | null> {
 	// Always fetch existing reviews — used for both idempotency check and
 	// cross-bot dedup (collecting what the other bot already reported).
@@ -2862,8 +2926,15 @@ async function buildReviewInner(
 		agentBudgetMs: context.agentBudgetMs,
 		requestStartedAtMs: context.requestStartedAtMs,
 	});
+	const toolSession = await openToolSession(
+		context,
+		files,
+		toolSessions,
+		deadline,
+	);
 	const logSetup = deadline <= agentStartMs ? console.warn : console.log;
 	logSetup("review setup done", {
+		tools: toolSession !== undefined,
 		...(context.requestStartedAtMs !== undefined && {
 			setupMs: agentStartMs - context.requestStartedAtMs,
 		}),
@@ -2879,6 +2950,9 @@ async function buildReviewInner(
 				auth: context.auth,
 				prompt: { strictEvidenceRules: tuning.strictEvidenceRules },
 				abortSignal: AbortSignal.timeout(Math.max(1, deadline - Date.now())),
+				...(toolSession
+					? { tools: toolSession.env, deadline: { atMs: deadline } }
+					: {}),
 			},
 		);
 		// At the default concurrency 4 this is a benign best-effort race between

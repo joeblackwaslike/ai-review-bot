@@ -1,22 +1,10 @@
-import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { promisify } from "node:util";
 import { computeAggregateCost, computeRepeatedCost } from "../../models.js";
-import { type PullFile, TIER1_SKILLS } from "../../review.js";
-import { isolatedEnv } from "../../reviewer-tools/git-env.js";
-import { gitShowReader } from "../../reviewer-tools/git-show-reader.js";
+import { TIER1_SKILLS } from "../../review.js";
+import { toolEnvForCheckout } from "../../reviewer-tools/checkout-env.js";
 import { AGENT_DEADLINE_MS } from "../../reviewer-tools/loop.js";
-import type { ToolEnv } from "../../reviewer-tools/tool-set.js";
-import type { SymbolBackend } from "../../reviewer-tools/types.js";
 import { REVIEWER_TUNING } from "../../reviewer-tuning.js";
-import type {
-	CheckoutHandle,
-	ReviewStrategy,
-	StrategyInput,
-} from "../strategy.js";
+import type { ReviewStrategy, StrategyInput } from "../strategy.js";
 import {
 	CHARS_PER_TOKEN,
 	EXPECTED_COMPLETION_TOKENS,
@@ -25,8 +13,6 @@ import {
 	selectionFor,
 	strategyA,
 } from "./a.js";
-
-const git = promisify(execFile);
 
 /** Assumed growth of each agent's input once tool results accumulate over the loop; see docs/replay/tool-loop-cost-estimate.md. */
 export const TOOL_LOOP_INPUT_FACTOR = 4;
@@ -37,76 +23,6 @@ export const TOOL_LOOP_INPUT_FACTOR = 4;
  * so there is exactly one batch.
  */
 export const TOOL_LOOP_AGENTS_PER_ROUND = TIER1_SKILLS.length;
-
-const lexicalOnly: SymbolBackend = {
-	available: () => "unavailable",
-	symbols: async () => [],
-	find: async () => [],
-	references: async () => [],
-};
-
-const renames = (files: PullFile[]): Map<string, string> =>
-	new Map(
-		files.flatMap((f): [string, string][] =>
-			f.previous_filename ? [[f.filename, f.previous_filename]] : [],
-		),
-	);
-
-async function addBaseWorktree(handle: CheckoutHandle): Promise<string> {
-	const dir = await mkdtemp(join(tmpdir(), "ai-review-base-"));
-	try {
-		await git("git", ["worktree", "add", "--detach", dir, handle.baseSha], {
-			cwd: handle.path,
-			env: isolatedEnv(),
-		});
-	} catch (err) {
-		await rm(dir, { recursive: true, force: true });
-		throw err;
-	}
-	return dir;
-}
-
-/**
- * Reviewer tools over a checkout of the PR head. The base side is a second worktree built
- * on first use and removed by the returned `dispose`. Symbols are lexical only: replay
- * does not start a language server.
- */
-export function toolEnvForCheckout(
-	handle: CheckoutHandle,
-	files: PullFile[],
-	signal?: AbortSignal,
-): { env: ToolEnv; dispose: () => Promise<void> } {
-	const renamed = renames(files);
-	let base: Promise<string> | undefined;
-	const env: ToolEnv = {
-		blobs: gitShowReader(handle.path, handle),
-		symbols: lexicalOnly,
-		onToolError: (info) => console.log("tool_error", info),
-		...(signal ? { signal } : {}),
-		ws: {
-			headRoot: handle.path,
-			baseRoot: () => {
-				base ??= addBaseWorktree(handle);
-				return base;
-			},
-			renamedFrom: (path) => renamed.get(path),
-			excluded: (path) => /(^|\/)\.git(\/|$)/.test(path),
-			skippedPaths: [],
-			trusted: false,
-		},
-	};
-	const dispose = async () => {
-		if (!base) return;
-		const dir = await base.catch(() => undefined);
-		if (!dir) return;
-		await git("git", ["worktree", "remove", "--force", dir], {
-			cwd: handle.path,
-			env: isolatedEnv(),
-		}).catch(() => undefined);
-		await rm(dir, { recursive: true, force: true });
-	};
-	return { env, dispose };
-}
 
 let cachedVersion: string | undefined;
 let cachedSkillChars: number | undefined;
