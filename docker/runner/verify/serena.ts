@@ -16,6 +16,7 @@ const MARKERS_SEPARATOR = "---markers---";
 export interface SerenaProcess {
 	exe: string;
 	argv: string[];
+	resolved: string[];
 }
 
 export interface SerenaRun {
@@ -80,6 +81,11 @@ export async function runSerena(
 		},
 	});
 	const separator = result.stdout.lastIndexOf(`\n${MARKERS_SEPARATOR}\n`);
+	if (separator === -1) {
+		throw new Error(
+			`Serena run printed no ${MARKERS_SEPARATOR} separator (exit ${result.exitCode}). stderr: ${result.stderr.slice(-2000)}`,
+		);
+	}
 	const output = result.stdout.slice(0, separator);
 	const markerList = result.stdout.slice(separator);
 	const lastLine = output.trim().split("\n").at(-1) ?? "";

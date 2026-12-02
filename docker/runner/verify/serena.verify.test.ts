@@ -50,7 +50,17 @@ function mentionsOriginalHome(run: SerenaRun): boolean {
 		run.stderr.includes(ORIGINAL_HOME) ||
 		run.processes
 			.filter((p) => p.argv[0] !== "/bin/bash")
-			.some((p) => p.argv.some((a) => a.includes(ORIGINAL_HOME)))
+			.some((p) =>
+				[...p.argv, ...p.resolved].some((a) => a.includes(ORIGINAL_HOME)),
+			)
+	);
+}
+
+function launchedFromCopiedHome(run: SerenaRun): boolean {
+	return (
+		tsserverScripts(run).length > 0 &&
+		tsserverScripts(run).every((script) => script === OWN_TSSERVER) &&
+		!mentionsOriginalHome(run)
 	);
 }
 
@@ -129,6 +139,13 @@ describe("serena typescript trust", () => {
 
 	it("loads no tsserver plugin from the workspace", () => {
 		expect(protectedRun.markers).not.toContain("plugin-loaded");
+		const servers = protectedRun.processes.filter((p) =>
+			p.argv.includes(OWN_TSSERVER),
+		);
+		expect(servers.length).toBeGreaterThan(0);
+		for (const server of servers) {
+			expect(server.argv).not.toContain("--allowLocalPluginLoads");
+		}
 	});
 
 	it("control: loads the workspace tsserver plugin when the project is trusted", () => {
@@ -181,7 +198,7 @@ describe("serena pyright trust", () => {
 });
 
 describe("serena gitignore", () => {
-	const lookup = { name_path_pattern: "hidden_python" };
+	const lookup = { name_path_pattern: "_python", substring_matching: true };
 	let defaultRun: SerenaRun;
 	let ignoringRun: SerenaRun;
 	beforeAll(async () => {
@@ -202,11 +219,13 @@ describe("serena gitignore", () => {
 	}, SETUP_TIMEOUT);
 
 	it("sees a tracked file that .gitignore hides", () => {
+		expect(defaultRun.result).toContain("visible_python");
 		expect(defaultRun.result).toContain("src/hidden.py");
 	});
 
 	it("control: misses the hidden file when ignore_all_files_in_gitignore is true", () => {
 		expect(ignoringRun.exitCode, ignoringRun.stderr).toBe(0);
+		expect(ignoringRun.result).toContain("visible_python");
 		expect(ignoringRun.result).not.toContain("src/hidden.py");
 	});
 });
@@ -215,8 +234,9 @@ describe("serena copied home", () => {
 	const lookup = { name_path_pattern: "greet", substring_matching: true };
 	let copiedRun: SerenaRun;
 	let pointingBackRun: SerenaRun;
+	let pointingBackVisibleRun: SerenaRun;
 	beforeAll(async () => {
-		[copiedRun, pointingBackRun] = await Promise.all([
+		[copiedRun, pointingBackRun, pointingBackVisibleRun] = await Promise.all([
 			runSerena(image, {
 				fixture: "sample",
 				tool: "find_symbol",
@@ -229,6 +249,12 @@ describe("serena copied home", () => {
 				args: lookup,
 				setup: `${POINT_BACK_AT_ORIGINAL}\n${HIDE_ORIGINAL}`,
 			}),
+			runSerena(image, {
+				fixture: "sample",
+				tool: "find_symbol",
+				args: lookup,
+				setup: POINT_BACK_AT_ORIGINAL,
+			}),
 		]);
 	}, SETUP_TIMEOUT);
 
@@ -239,17 +265,19 @@ describe("serena copied home", () => {
 		const launched = copiedRun.processes.map((p) => p.argv.join(" "));
 		expect(launched.some((c) => c.includes(PYRIGHT_LS))).toBe(true);
 		expect(launched.some((c) => c.includes(OWN_TS_LS))).toBe(true);
-		expect(tsserverScripts(copiedRun)).toEqual([OWN_TSSERVER, OWN_TSSERVER]);
+		expect(launchedFromCopiedHome(copiedRun)).toBe(true);
 		expect(mentionsOriginalHome(copiedRun)).toBe(false);
 	});
 
-	it("control: a copy that still points back at the original fails with the original hidden", () => {
-		const found =
-			pointingBackRun.result.includes('"name_path": "greet_python"') &&
-			pointingBackRun.result.includes('"name_path": "greetTypescript"');
-		expect(found).toBe(false);
-		expect(pointingBackRun.stderr).toContain(
-			`File exists: '${COPIED_HOME}/language_servers/static/TypeScriptLanguageServer/ts-lsp'`,
+	it("control: the launched-path check goes red when a running copy still points back at the original", () => {
+		expect(pointingBackVisibleRun.result).toContain(
+			'"name_path": "greetTypescript"',
 		);
+		expect(launchedFromCopiedHome(pointingBackVisibleRun)).toBe(false);
+	});
+
+	it("control: a copy that still points back at the original fails to serve symbols with the original hidden", () => {
+		expect(pointingBackRun.result).toContain("Error executing tool");
+		expect(pointingBackRun.result).not.toContain("greetTypescript");
 	});
 });
