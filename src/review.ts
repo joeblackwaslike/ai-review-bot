@@ -104,6 +104,7 @@ import {
 	type ReviewerId,
 	reviewerFromLegacy,
 } from "./reviewer-id.js";
+import type { ToolSession } from "./reviewer-tools/checkout-env.js";
 import { parseEvidence, UNVERIFIED_LEAD } from "./reviewer-tools/evidence.js";
 import {
 	AGENT_DEADLINE_MS,
@@ -266,6 +267,8 @@ interface ReviewContext {
 	 * createAIModel's own fallback); supplied by `ai-review watch` for local,
 	 * subscription-authenticated review of an already-open PR. */
 	auth?: ResolvedAuth;
+	/** Opens reviewer tools over a checkout of the PR once the changed files are known; used only with `REVIEWER_TUNING.toolLoop`. Returning null, or rejecting, runs the review diff-only. The session is disposed when the review ends however it ends. */
+	openTools?: (files: PullFile[]) => Promise<ToolSession | null>;
 	/** Receives every finding the run dropped or held back, once, after the run
 	 * ends however it ends. A rejection is logged and never changes the review.
 	 * Callers open the corpus inside it, so a connection failure rejects here
@@ -2198,16 +2201,41 @@ export async function buildReview(
 	context: ReviewContext,
 ): Promise<ReviewDecision | null> {
 	const discards: Discard[] = [];
+	const toolSessions: ToolSession[] = [];
 	try {
-		return await buildReviewInner(context, discards);
+		return await buildReviewInner(context, discards, toolSessions);
 	} finally {
+		await Promise.all(
+			toolSessions.map((session) =>
+				session.dispose().catch((err) => {
+					console.error("reviewer tool session cleanup failed", err);
+				}),
+			),
+		);
 		await flushDiscards(discards, context);
+	}
+}
+
+async function openToolSession(
+	context: ReviewContext,
+	files: PullFile[],
+	sessions: ToolSession[],
+): Promise<ToolSession | undefined> {
+	if (!REVIEWER_TUNING.toolLoop || !context.openTools) return undefined;
+	try {
+		const session = await context.openTools(files);
+		if (session) sessions.push(session);
+		return session ?? undefined;
+	} catch (err) {
+		console.error("reviewer tools unavailable; reviewing from the diff", err);
+		return undefined;
 	}
 }
 
 async function buildReviewInner(
 	context: ReviewContext,
 	discards: Discard[],
+	toolSessions: ToolSession[],
 ): Promise<ReviewDecision | null> {
 	// Always fetch existing reviews — used for both idempotency check and
 	// cross-bot dedup (collecting what the other bot already reported).
@@ -2862,6 +2890,7 @@ async function buildReviewInner(
 		agentBudgetMs: context.agentBudgetMs,
 		requestStartedAtMs: context.requestStartedAtMs,
 	});
+	const toolSession = await openToolSession(context, files, toolSessions);
 	const logSetup = deadline <= agentStartMs ? console.warn : console.log;
 	logSetup("review setup done", {
 		...(context.requestStartedAtMs !== undefined && {
@@ -2879,6 +2908,9 @@ async function buildReviewInner(
 				auth: context.auth,
 				prompt: { strictEvidenceRules: tuning.strictEvidenceRules },
 				abortSignal: AbortSignal.timeout(Math.max(1, deadline - Date.now())),
+				...(toolSession
+					? { tools: toolSession.env, deadline: { atMs: deadline } }
+					: {}),
 			},
 		);
 		// At the default concurrency 4 this is a benign best-effort race between

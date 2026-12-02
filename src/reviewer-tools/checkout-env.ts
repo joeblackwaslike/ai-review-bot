@@ -18,6 +18,12 @@ export interface Checkout {
 	headSha: string;
 }
 
+/** Tools plus the cleanup that releases what they hold; call `dispose` once the review ends. */
+export interface ToolSession {
+	env: ToolEnv;
+	dispose: () => Promise<void>;
+}
+
 const lexicalOnly: SymbolBackend = {
 	available: () => "unavailable",
 	symbols: async () => [],
@@ -55,7 +61,7 @@ export function toolEnvForCheckout(
 	checkout: Checkout,
 	files: PullFile[],
 	signal?: AbortSignal,
-): { env: ToolEnv; dispose: () => Promise<void> } {
+): ToolSession {
 	const renamed = renames(files);
 	let base: Promise<string> | undefined;
 	const env: ToolEnv = {
