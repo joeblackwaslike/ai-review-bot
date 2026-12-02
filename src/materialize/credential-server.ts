@@ -31,7 +31,9 @@ function parseRequest(raw: string): Map<string, string> {
 	const fields = new Map<string, string>();
 	for (const line of raw.split("\n")) {
 		const at = line.indexOf("=");
-		if (at > 0) fields.set(line.slice(0, at), line.slice(at + 1));
+		if (at > 0 && !fields.has(line.slice(0, at))) {
+			fields.set(line.slice(0, at), line.slice(at + 1));
+		}
 	}
 	return fields;
 }

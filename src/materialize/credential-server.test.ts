@@ -187,6 +187,32 @@ describe("startCredentialServer", () => {
 		error.mockRestore();
 	});
 
+	it("treats the first nonce line as authoritative, so a later duplicate cannot replace it", async () => {
+		const { socketPath } = await start();
+		const forged = `ai-review-nonce=${"x".repeat(32)}\n${request()}`;
+		expect(await ask(socketPath, forged)).toBe("");
+		const forgedAfter = `${request()}ai-review-nonce=${"x".repeat(32)}\n\n`;
+		expect(await ask(socketPath, forgedAfter)).toContain("password=");
+	});
+
+	it("throws the original error when the refresh failed, the old token expired and the backoff has not ended", async () => {
+		const error = vi.spyOn(console, "error").mockImplementation(() => {});
+		const { socketPath } = await start();
+		await ask(socketPath, request());
+		clock += 61 * 60_000;
+		mint.mockRejectedValue(new Error("rate limited"));
+		await ask(socketPath, request());
+		clock += 5_000;
+		await ask(socketPath, request());
+
+		expect(mint).toHaveBeenCalledTimes(2);
+		expect(error).toHaveBeenLastCalledWith("git credential request failed", {
+			repo: "Owner/repo",
+			reason: "rate limited",
+		});
+		error.mockRestore();
+	});
+
 	it("rejects a nonce too short to be a secret", async () => {
 		await expect(
 			startCredentialServer({
