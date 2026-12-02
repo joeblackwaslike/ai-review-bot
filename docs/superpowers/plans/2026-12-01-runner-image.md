@@ -1,0 +1,162 @@
+# Runner Image Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Build the pinned `runner` Linux image, prove its tools and Serena setup work offline in CI, push it to Vercel Container Registry and boot a real sandbox from it.
+
+**Architecture:** One multi-stage Dockerfile on `joeblackwaslike/debian:trixie` with a `runner` target (ships) and a `test` target (adds this repo, never ships). Versions live in `src/materialize/tool-versions.ts` and reach the Dockerfile as build args from a small tested function. Verification is host-driven vitest files that run the image with `docker run --network none`, plus a script that runs the existing suites inside the `test` target.
+
+**Tech Stack:** Docker buildx, TypeScript, vitest, Bun (scripts), pnpm 12.25.1, uv, Serena, Vercel CLI and `@vercel/sandbox` (throwaway script only).
+
+**Spec:** `docs/superpowers/specs/2026-12-01-runner-image-design.md` (source spec: `docs/architecture/repo-materialization-caching-and-dependencies.md` sections 4, 10, 11).
+
+**Scaffold:** none. This extends an existing project; it is not a new one.
+
+## Global Constraints
+
+- Image is `linux/amd64`, built from `joeblackwaslike/debian@sha256:<digest>` recorded in `TOOL_VERSIONS`; the `trixie` tag is never used in `FROM`.
+- Every tool is pinned to an exact version in `TOOL_VERSIONS`; the Dockerfile repeats no number. apt reads a dated snapshot.debian.org snapshot. CPython is pinned to exact patch releases (3.11, 3.12, 3.13).
+- git is 2.49 or newer. Trixie ships 2.47.3, so use `trixie-backports` if it has 2.49+, else a pinned, sha256-checked source tarball built in a builder stage.
+- Nothing is fetched from the network after the image is built. Every verification runs with `--network none`.
+- Everything under `/opt/ai-review-bot` is root-owned, world-readable, not world-writable.
+- Vercel runs no `ENTRYPOINT` or `CMD`; do not rely on either.
+- Never weaken a pnpm flag to make a test pass. `trusted_project_path_patterns: []` in the Serena config, always.
+- The `runner` target never contains this repo or vitest. Only `runner` goes to VCR.
+- VCR is the only registry. CI does not push.
+- Code style: named exports only, `.js` import suffixes, no inline or banner comments, docstrings only on public exports. `pnpm lint`, `pnpm typecheck` and `pnpm test` stay green.
+
+## Review Focus
+
+- Docker not running or the image missing: the verify tests fail loudly with the reason, never skip or pass.
+- `--network none` not actually isolating (a runner with a different default): a control test proves an outbound `git ls-remote` fails inside the container.
+- An arm64 image slipping through on Apple Silicon: tests assert the image architecture is `amd64`.
+- A stale local tag verified instead of the fresh build: tests take the image from `RUNNER_IMAGE` and CI builds a unique tag per run.
+- A pin missing or empty: `runnerBuildArgs` throws naming the pin, so a build never runs with a blank version.
+
+## File Structure
+
+- `src/materialize/tool-versions.ts`: grows to hold every pin.
+- `src/runner-image/build-args.ts` and `.test.ts`: turns `TOOL_VERSIONS` into `--build-arg` pairs. Typechecked and unit-tested.
+- `docker/runner/Dockerfile`, `docker/runner/build.ts`: the image and its thin build CLI.
+- `docker/runner/serena-config.yml`: the bot-owned Serena config copied into the Serena home.
+- `docker/runner/sample/`, `docker/runner/fixtures/hostile/`: the Python and TypeScript sample project and the hostile fixture.
+- `docker/runner/verify/`: `docker.ts` helper, `tools.verify.test.ts`, `serena.verify.test.ts`, `run-suites.sh`.
+- `vitest.runner.config.ts`, `package.json` scripts, `tsconfig.json` include, `.github/workflows/ci.yml` job.
+
+---
+
+### Task 1: Pins and build args
+
+**Files:**
+- Modify: `src/materialize/tool-versions.ts`, `tsconfig.json` (add `docker/runner/build.ts` and `docker/runner/verify/**/*.ts` to `include`)
+- Create: `src/runner-image/build-args.ts`, `src/runner-image/build-args.test.ts`, `docker/runner/build.ts`
+
+**Interfaces:**
+- Produces: `export type ToolVersions = typeof TOOL_VERSIONS`; `export function runnerBuildArgs(versions?: ToolVersions): string[]` returning flat `["--build-arg", "NAME=value", ...]` with one pair per pin, names upper snake case (`GIT_VERSION`, `GIT_SHA256`, `RIPGREP_VERSION`, `COREUTILS_VERSION`, `UV_VERSION`, `NODE_VERSION`, `PNPM_VERSION`, `PYTHON_3_11`, `PYTHON_3_12`, `PYTHON_3_13`, `SERENA_VERSION`, `PYRIGHT_VERSION`, `TYPESCRIPT_VERSION`, `TYPESCRIPT_LANGUAGE_SERVER_VERSION`, `BASE_DIGEST`, `DEBIAN_SNAPSHOT`). `TOOL_VERSIONS.pnpm` stays a string so `scripts/fetch-pnpm.ts` is unchanged.
+- `docker/runner/build.ts` CLI: `bun docker/runner/build.ts <runner|test> [--tag <name>]` runs `docker buildx build --platform linux/amd64 --load --target <target> --tag <name> <runnerBuildArgs()> -f docker/runner/Dockerfile .`
+
+- [ ] **Step 1: Resolve the pins.** Record each value in `TOOL_VERSIONS`, and the command that produced it in the Findings section at the end of this plan: base digest (`docker buildx imagetools inspect joeblackwaslike/debian:trixie`), a snapshot.debian.org timestamp, git (`apt-cache policy -t trixie-backports git` inside the base; if below 2.49, the latest upstream 2.49+ tarball URL and its sha256), ripgrep and coreutils versions at the snapshot, uv (`gh release view -R astral-sh/uv`), Node LTS (`https://nodejs.org/dist/index.json`), CPython patches (`uv python list --only-downloads`), Serena (`gh release list -R oraios/serena`), and the Pyright, TypeScript and typescript-language-server versions Serena's pinned release expects.
+- [ ] **Step 2: Write the failing tests** in `src/runner-image/build-args.test.ts`: `emits a build arg for every pin in TOOL_VERSIONS` (every leaf of `TOOL_VERSIONS` appears once as `NAME=value`), `omits GIT_SHA256 when git comes from backports`, `throws naming the pin when a pin is an empty string`.
+- [ ] **Step 3: Run** `pnpm test src/runner-image/build-args.test.ts`. Expected: FAIL, `runnerBuildArgs` not defined.
+- [ ] **Step 4: Implement** `runnerBuildArgs` in `src/runner-image/build-args.ts`, and `docker/runner/build.ts`.
+- [ ] **Step 5: Run** `pnpm test src/runner-image/build-args.test.ts && pnpm typecheck && pnpm lint`. Expected: PASS, exit 0.
+- [ ] **Step 6: Commit** `feat(runner-image): pin tool versions and generate build args`.
+
+### Task 2: The `runner` target
+
+**Files:**
+- Create: `docker/runner/Dockerfile`, `docker/runner/verify/docker.ts`, `docker/runner/verify/tools.verify.test.ts`, `vitest.runner.config.ts`
+- Modify: `package.json` (scripts `runner:build` = `bun docker/runner/build.ts runner`, `test:runner` = `vitest run -c vitest.runner.config.ts`), `vitest.config.ts` (exclude `docker/**`)
+
+**Interfaces:**
+- Consumes: `runnerBuildArgs` (Task 1).
+- Produces: `export async function runDocker(image: string, args: string[], options?: { network?: "none" | "default"; mounts?: string[]; env?: Record<string, string> }): Promise<{ stdout: string; stderr: string; exitCode: number }>` in `docker/runner/verify/docker.ts`; it always passes `--rm --platform linux/amd64` and defaults to `--network none`, and throws a clear error when the `docker` command is missing or the daemon is down. `RUNNER_IMAGE` (env var) names the image under test.
+
+- [ ] **Step 1: Write the failing tests** in `tools.verify.test.ts`: `image architecture is amd64` (via `docker image inspect`), `reports each pinned tool version` (git, rg, pnpm, uv, node, `timeout`, and each CPython under `/opt/ai-review-bot/python`, compared with `TOOL_VERSIONS`), `git is at least 2.49`, `bash resolves at /bin/bash`, `opt tree is root-owned and not world-writable`, `cannot reach the network` (`git ls-remote https://github.com/git/git` exits non-zero), `has no ENTRYPOINT dependency` (a command runs with no entrypoint set).
+- [ ] **Step 2: Run** `RUNNER_IMAGE=runner:dev pnpm test:runner`. Expected: FAIL, image missing, with the explanatory error.
+- [ ] **Step 3: Write the Dockerfile** `runner` target: `FROM joeblackwaslike/debian@sha256:${BASE_DIGEST}`, apt via the dated snapshot, git builder stage when needed, ripgrep and coreutils at exact versions, uv, pnpm, Node, CPython into `/opt/ai-review-bot/python`, permissions per Global Constraints. No `ENV` for the spec's base environment.
+- [ ] **Step 4: Build and run** `pnpm runner:build -- --tag runner:dev` then `RUNNER_IMAGE=runner:dev pnpm test:runner`. Expected: PASS.
+- [ ] **Step 5: Commit** `feat(runner-image): runner target with pinned tools`.
+
+### Task 3: Serena install and home (spike, then build)
+
+**Files:**
+- Create: `docker/runner/serena-config.yml`, `docker/runner/sample/` (a small Python package and a small TypeScript module, each with one function whose name the tests know); extend `docker/runner/Dockerfile` (Serena stage and home build)
+- Test: add cases to `docker/runner/verify/tools.verify.test.ts`
+
+**Interfaces:**
+- Consumes: `runDocker`, `RUNNER_IMAGE`, pins from Task 1.
+- Produces: `/opt/ai-review-bot/serena` (Serena in its own uv environment), `/opt/ai-review-bot/serena-home` (config plus language servers), Pyright and typescript-language-server at fixed paths under `/opt`. Task 5 consumes the exact Serena launch command and the language-server path setting names, which this task records in a Findings section at the end of this task.
+
+- [ ] **Step 1: Spike.** In a throwaway container from `runner:dev` with network on, install the pinned Serena and answer: the headless launch command and a way to do a symbol lookup from the command line, the key names for `trusted_project_path_patterns`, `web_dashboard`, `ls_specific_settings` and the language-server path settings, and whether Pyright can be launched from a fixed path instead of `uvx`. Write the answers into this task's Findings section. If Serena cannot be pointed at fixed language-server paths, stop and report, because the offline design depends on it.
+- [ ] **Step 2: Write the failing tests:** `serena home holds the bot config with an empty trusted_project_path_patterns`, `serena home has the pinned language servers at fixed paths`, `serena launches with an empty uv cache and no network`.
+- [ ] **Step 3: Run** them. Expected: FAIL.
+- [ ] **Step 4: Implement** the Dockerfile Serena stage and the home build (run Serena once against `docker/runner/sample/` with the network on at build time, versions pinned in `ls_specific_settings`), and `serena-config.yml` from spec section 11.
+- [ ] **Step 5: Rebuild and run** `RUNNER_IMAGE=runner:dev pnpm test:runner`. Expected: PASS.
+- [ ] **Step 6: Commit** `feat(runner-image): install Serena and pre-build its home`.
+
+### Task 4: The `test` target and existing suites
+
+**Files:**
+- Modify: `docker/runner/Dockerfile` (add `test` target `FROM runner`)
+- Create: `docker/runner/verify/run-suites.sh`
+
+**Interfaces:**
+- Consumes: the `runner` target.
+- Produces: `docker/runner/verify/run-suites.sh <test-image>` runs, with `--network none` and `PNPM_BIN` set to the image's pnpm: `pnpm test:hardening`, `pnpm test src/materialize/node-install.test.ts` with `REQUIRE_PNPM_BIN=1`, and `pnpm test src/materialize/python-env.test.ts`. Exits non-zero if any fails.
+
+- [ ] **Step 1: Add the `test` target:** copy the repo, run `pnpm install --frozen-lockfile` while the network is on.
+- [ ] **Step 2: Run** `bun docker/runner/build.ts test --tag runner-test:dev && docker/runner/verify/run-suites.sh runner-test:dev`. Expected: all three suites pass offline. If a suite needs the network, report which test and why; do not skip it.
+- [ ] **Step 3: Confirm the control:** edit nothing, run the script with a deliberately bad `PNPM_BIN` path and confirm it exits non-zero.
+- [ ] **Step 4: Commit** `feat(runner-image): test target and offline suite runner`.
+
+### Task 5: Serena checks with controls
+
+**Files:**
+- Create: `docker/runner/fixtures/hostile/` (a `tsconfig.json` with a language-service plugin, a `pyproject.toml` with `[tool.pyright]` setting `venvPath` and `pythonPath`, a `.gitignore` hiding a tracked file), `docker/runner/verify/serena.verify.test.ts`
+
+**Interfaces:**
+- Consumes: the Serena launch command and setting names from Task 3's Findings, `runDocker`, `RUNNER_IMAGE`.
+- Produces: tests that run Serena inside the image with the job layer's real environment (from `src/materialize/env.ts`: per-root `UV_CACHE_DIR`, explicit `HOME`) and an empty cache directory.
+
+- [ ] **Step 1: Write the failing tests:** `finds a symbol in the Python sample offline`, `finds a symbol in the TypeScript sample offline`, `uses Serena's own TypeScript, not the workspace's, with a hostile tsconfig plugin`, `loads no tsserver plugin from the workspace`, `keeps automatic type acquisition off`, `pins Pyright to the bot's interpreter despite [tool.pyright]`, `sees a tracked file that .gitignore hides`, `works from a copied home with the original hidden and reports the executable paths it launched`, and one control per trust check that removes the protection and expects the check to fail.
+- [ ] **Step 2: Run** `RUNNER_IMAGE=runner:dev pnpm test:runner`. Expected: FAIL.
+- [ ] **Step 3: Implement** the fixtures and the assertions. Where a trust check cannot be observed from outside Serena, mark that single test `todo` with the reason, and record it in the Task 7 bead; do not report it as passing.
+- [ ] **Step 4: Run again.** Expected: PASS except any recorded `todo`.
+- [ ] **Step 5: Commit** `test(runner-image): verify Serena trust checks offline`.
+
+### Task 6: CI job
+
+**Files:**
+- Modify: `.github/workflows/ci.yml`
+
+**Interfaces:**
+- Consumes: `pnpm runner:build`, `pnpm test:runner`, `run-suites.sh`.
+- Produces: job `runner-image`, run on pull requests that touch `docker/`, `src/runner-image/`, `src/materialize/`, `package.json`, `pnpm-lock.yaml` or the workflow, using the same `git diff` detection step as `pnpm-hardening`.
+
+- [ ] **Step 1: Add the job:** checkout with `fetch-depth: 0`, change detection, `./.github/actions/setup`, `docker/setup-buildx-action`, build both targets with a unique tag `runner:${{ github.run_id }}`, run `RUNNER_IMAGE=runner:${{ github.run_id }} pnpm test:runner`, then `run-suites.sh runner-test:${{ github.run_id }}`. Layer caching is the builder's choice (`type=gha`).
+- [ ] **Step 2: Validate** with `actionlint` if installed, and push the branch to see the job run. Expected: green, with every verify test listed.
+- [ ] **Step 3: Commit** `ci: build and verify the runner image`.
+
+### Task 7: Docs and beads
+
+**Files:**
+- Modify: `docs/architecture/repo-materialization-caching-and-dependencies.md` (section 4: Debian base, pins from `TOOL_VERSIONS`; Verify items answered locally get their answers; link the Findings)
+
+- [ ] **Step 1: Update the source spec** per above; every item marked Verify that this bead answered gets its answer in place.
+- [ ] **Step 2: Create one bead** for the sandbox-only Verify items (TLS behind header injection per client, sandbox vCPU and memory limits, the 24-hour session cap, the Python Workflow SDK question, firewall policy syntax, which user commands run as), as a child of ai-review-bot-to32, each with the test to run and the bead it blocks (gm2e or q8gu). Add any `todo` Serena check from Task 5 here too.
+- [ ] **Step 3: Commit** `docs: record runner image answers and sandbox-only verify items`.
+
+### Task 8: Push to VCR and boot a sandbox
+
+**Files:** none in the repo, unless the CLI check shows `build.ts` needs a `--push` mode.
+
+- [ ] **Step 1: Look up VCR's optimization limits** in Vercel's docs, record the built image's size (`docker image inspect runner:dev --format '{{.Size}}'`), and trim if it is near the limit (fewer CPython versions, no build caches, no docs or test data).
+- [ ] **Step 2: Check the CLI.** Run `vercel vcr build --help` and `vercel sandbox --help`. If `vcr build` accepts build args and `--target`, use `vercel vcr build docker . runner:<tag> --push`; otherwise build with buildx and push with the registry credentials the docs describe.
+- [ ] **Step 3: Wait for status Ready** in `vercel vcr ls` / `vercel vcr inspect`. If it reports Unoptimized or Error, fix the cause and push again.
+- [ ] **Step 4: Boot a sandbox** from the pushed digest with the CLI, or with a throwaway script outside the repo that calls `Sandbox.create({ image })`, and run `git --version`, `rg --version`, `pnpm --version`, `uv --version`. Expected: the four pinned versions.
+- [ ] **Step 5: Close** bead ai-review-bot-t5ef with the digest in the reason, and add a note to ai-review-bot-to32.
+
+## Findings
+
+(Filled in by Tasks 1 and 3.)
