@@ -11,6 +11,7 @@ import {
 let dir: string;
 let server: CredentialServer | undefined;
 let clock: number;
+const NONCE = "n".repeat(32);
 const mint = vi.fn();
 
 beforeEach(async () => {
@@ -35,6 +36,7 @@ const start = async () => {
 		socketPath: credentialSocketPath(dir),
 		owner: "Owner",
 		repo: "repo",
+		nonce: NONCE,
 		mintToken: mint,
 		now: () => clock,
 	});
@@ -55,7 +57,7 @@ const ask = (socketPath: string, request: string): Promise<string> =>
 	});
 
 const request = (path = "owner/repo.git", extra = "") =>
-	`protocol=https\nhost=github.com\npath=${path}\n${extra}\n`;
+	`ai-review-nonce=${NONCE}\nprotocol=https\nhost=github.com\npath=${path}\n${extra}\n`;
 
 describe("startCredentialServer", () => {
 	it("answers a github.com request for its repository with a token", async () => {
@@ -75,19 +77,25 @@ describe("startCredentialServer", () => {
 		["another owner", request("intruder/repo.git")],
 		[
 			"another host",
-			"protocol=https\nhost=evil.example\npath=owner/repo.git\n\n",
+			`ai-review-nonce=${NONCE}\nprotocol=https\nhost=evil.example\npath=owner/repo.git\n\n`,
 		],
-		["plain http", "protocol=http\nhost=github.com\npath=owner/repo.git\n\n"],
-		["no path", "protocol=https\nhost=github.com\n\n"],
+		[
+			"plain http",
+			`ai-review-nonce=${NONCE}\nprotocol=http\nhost=github.com\npath=owner/repo.git\n\n`,
+		],
+		[
+			"no path",
+			`ai-review-nonce=${NONCE}\nprotocol=https\nhost=github.com\n\n`,
+		],
 		["a path with an extra segment", request("owner/repo/extra")],
 		["a path with a trailing slash", request("owner/repo/")],
 		[
 			"a host with a port",
-			"protocol=https\nhost=github.com:443\npath=owner/repo.git\n\n",
+			`ai-review-nonce=${NONCE}\nprotocol=https\nhost=github.com:443\npath=owner/repo.git\n\n`,
 		],
 		[
 			"a subdomain",
-			"protocol=https\nhost=www.github.com\npath=owner/repo.git\n\n",
+			`ai-review-nonce=${NONCE}\nprotocol=https\nhost=www.github.com\npath=owner/repo.git\n\n`,
 		],
 	])("answers nothing for %s", async (_name, req) => {
 		const { socketPath } = await start();
@@ -129,7 +137,7 @@ describe("startCredentialServer", () => {
 		const { socketPath } = await start();
 		const reply = await ask(
 			socketPath,
-			"protocol=https\nhost=github.com\npath=owner/repo.git\n",
+			`ai-review-nonce=${NONCE}\nprotocol=https\nhost=github.com\npath=owner/repo.git\n`,
 		);
 		expect(reply).toContain("password=tok-1");
 	});
@@ -156,12 +164,75 @@ describe("startCredentialServer", () => {
 		const { socketPath } = await start();
 		await ask(socketPath, request("owner/other.git"));
 		expect(error).toHaveBeenCalledWith("git credential request refused", {
+			reason: "not the watched repository",
 			protocol: "https",
 			host: "github.com",
 			path: "owner/other.git",
 			expected: "Owner/repo",
 		});
 		error.mockRestore();
+	});
+
+	it("answers nothing for a request with no nonce or the wrong one, and never logs the nonce", async () => {
+		const error = vi.spyOn(console, "error").mockImplementation(() => {});
+		const { socketPath } = await start();
+		const bare = "protocol=https\nhost=github.com\npath=owner/repo.git\n\n";
+		const wrong = `ai-review-nonce=${"x".repeat(32)}\n${bare}`;
+
+		expect(await ask(socketPath, bare)).toBe("");
+		expect(await ask(socketPath, wrong)).toBe("");
+		expect(mint).not.toHaveBeenCalled();
+		expect(JSON.stringify(error.mock.calls)).not.toContain(NONCE);
+		expect(JSON.stringify(error.mock.calls)).not.toContain("x".repeat(32));
+		error.mockRestore();
+	});
+
+	it("rejects a nonce too short to be a secret", async () => {
+		await expect(
+			startCredentialServer({
+				socketPath: credentialSocketPath(dir),
+				owner: "o",
+				repo: "r",
+				nonce: "abc",
+				mintToken: mint,
+			}),
+		).rejects.toThrow("too short");
+	});
+
+	it("seeds its cache with the token it was given instead of minting", async () => {
+		server = await startCredentialServer({
+			socketPath: credentialSocketPath(dir),
+			owner: "Owner",
+			repo: "repo",
+			nonce: NONCE,
+			mintToken: mint,
+			initialToken: { token: "tok-seed", expiresAtMs: clock + 60 * 60_000 },
+			now: () => clock,
+		});
+		expect(await ask(server.socketPath, request())).toContain("tok-seed");
+		expect(mint).not.toHaveBeenCalled();
+	});
+
+	it("does not retry a failed refresh for 30 seconds", async () => {
+		const error = vi.spyOn(console, "error").mockImplementation(() => {});
+		mint.mockRejectedValue(new Error("rate limited"));
+		const { socketPath } = await start();
+
+		await ask(socketPath, request());
+		await ask(socketPath, request());
+		expect(mint).toHaveBeenCalledTimes(1);
+
+		clock += 31_000;
+		await ask(socketPath, request());
+		expect(mint).toHaveBeenCalledTimes(2);
+		error.mockRestore();
+	});
+
+	it("can be closed twice without an error", async () => {
+		const { close } = await start();
+		await close();
+		await expect(close()).resolves.toBeUndefined();
+		server = undefined;
 	});
 
 	it("keeps serving a token that has not expired when a refresh fails", async () => {
@@ -198,6 +269,7 @@ describe("startCredentialServer", () => {
 				socketPath,
 				owner: "Owner",
 				repo: "repo",
+				nonce: NONCE,
 				mintToken: mint,
 			}),
 		).rejects.toThrow("already serving git credentials");
@@ -209,6 +281,8 @@ describe("startCredentialServer", () => {
 		const { socketPath, close } = await start();
 		const held = connect(socketPath);
 		await new Promise((resolve) => held.once("connect", resolve));
+		held.write("protocol=https\n");
+		await new Promise((resolve) => setTimeout(resolve, 50));
 
 		const started = Date.now();
 		await close();
@@ -228,6 +302,7 @@ describe("startCredentialServer", () => {
 		mint.mockRejectedValueOnce(new Error("github down"));
 		const { socketPath } = await start();
 		expect(await ask(socketPath, request())).toBe("");
+		clock += 31_000;
 		expect(await ask(socketPath, request())).toContain("password=");
 		error.mockRestore();
 	});
@@ -253,6 +328,7 @@ describe("startCredentialServer", () => {
 				socketPath: join(dir, "x".repeat(120)),
 				owner: "o",
 				repo: "r",
+				nonce: NONCE,
 				mintToken: mint,
 			}),
 		).rejects.toThrow("over the 100");

@@ -35,6 +35,7 @@ const fill = (env: Record<string, string>, path: string) =>
 const serve = (b: LocalBackend, token = "ghs_secret") =>
 	startCredentialServer({
 		socketPath: b.credentialSocket ?? "",
+		nonce: b.credentialNonce ?? "",
 		owner: "owner",
 		repo: "repo",
 		mintToken: async () => ({ token, expiresAtMs: Date.now() + 3_600_000 }),
@@ -74,6 +75,35 @@ describe("git credential helper", () => {
 		await expect(fill(backend.env, "owner/repo.git")).rejects.toThrow();
 	});
 
+	it("refuses a child that has the credentialed gitconfig but not the nonce", async () => {
+		backend = await start();
+		server = await serve(backend);
+		const { AI_REVIEW_GIT_NONCE: _nonce, ...withoutNonce } = backend.gitEnv;
+
+		await expect(fill(withoutNonce, "owner/repo.git")).rejects.toThrow();
+		await expect(
+			fill(
+				{ ...backend.gitEnv, AI_REVIEW_GIT_NONCE: "0".repeat(32) },
+				"owner/repo.git",
+			),
+		).rejects.toThrow();
+		expect(backend.env.AI_REVIEW_GIT_NONCE).toBeUndefined();
+	});
+
+	it("keeps the nonce out of every file the backend wrote", async () => {
+		backend = await start();
+		const dir = dirname(backend.env.GIT_CONFIG_GLOBAL ?? "");
+		for (const name of [
+			"gitconfig",
+			"gitconfig-credentials",
+			"git-credential-helper.mjs",
+		]) {
+			expect(await readFile(join(dir, name), "utf8")).not.toContain(
+				backend.credentialNonce ?? "missing",
+			);
+		}
+	});
+
 	it("keeps an issued token out of every file the backend wrote", async () => {
 		backend = await start();
 		server = await serve(backend, "ghs_unique_marker_4711");
@@ -91,8 +121,8 @@ describe("git credential helper", () => {
 		}
 	});
 
-	it("runs the helper from a home whose path has a space, a quote and a hash", async () => {
-		const awkward = join(base, "ho me's #1");
+	it("runs the helper from a home whose path has a space, quotes and a hash", async () => {
+		const awkward = join(base, 'ho me\'s #1 "q"');
 		backend = await start(awkward);
 		server = await serve(backend);
 

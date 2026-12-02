@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 import { chmod, mkdir, rm } from "node:fs/promises";
 import { connect, createServer, type Server, type Socket } from "node:net";
 import { dirname, join } from "node:path";
@@ -6,6 +7,9 @@ const MAX_REQUEST_BYTES = 4096;
 const REQUEST_TIMEOUT_MS = 10_000;
 const REFRESH_MARGIN_MS = 15 * 60_000;
 const SOCKET_PATH_LIMIT = 100;
+const PROBE_TIMEOUT_MS = 2000;
+const FAILURE_BACKOFF_MS = 30_000;
+const NONCE_FIELD = "ai-review-nonce";
 
 /** A short-lived GitHub token and the time it stops working. */
 export interface MintedToken {
@@ -50,12 +54,20 @@ function matchesRepo(
 function isServed(socketPath: string): Promise<boolean> {
 	return new Promise((resolve) => {
 		const probe = connect(socketPath);
-		probe.once("connect", () => {
+		const settle = (served: boolean) => {
 			probe.destroy();
-			resolve(true);
-		});
-		probe.once("error", () => resolve(false));
+			resolve(served);
+		};
+		probe.setTimeout(PROBE_TIMEOUT_MS, () => settle(true));
+		probe.once("connect", () => settle(true));
+		probe.once("error", () => settle(false));
 	});
+}
+
+function nonceMatches(given: string | undefined, expected: string): boolean {
+	const a = Buffer.from(given ?? "");
+	const b = Buffer.from(expected);
+	return a.length === b.length && timingSafeEqual(a, b);
 }
 
 /**
@@ -63,19 +75,23 @@ function isServed(socketPath: string): Promise<boolean> {
  * read-only installation token minted on demand and reused until 15 minutes before it
  * expires; if a refresh fails, a token that has not yet expired is still served. A request
  * for any other host, protocol or repository gets an empty reply, so git falls back to no
- * credentials. The socket lives in a directory only the current user can enter, and
- * starting over a socket another process is serving is an error. Any process running as
- * the same user can still ask for the token, so nothing that runs code from a pull
- * request may inherit the gitconfig that names this socket.
+ * credentials. A request must also carry `nonce`, which the helper reads from the
+ * environment git gives it, so a process that knows the socket path but was never handed
+ * that environment gets nothing. The socket lives in a directory only the current user can
+ * enter, and starting over a socket another process is serving is an error. A process of
+ * the same user that can read another process's environment can still obtain the nonce.
  */
 export async function startCredentialServer(opts: {
 	socketPath: string;
 	owner: string;
 	repo: string;
+	nonce: string;
 	mintToken: () => Promise<MintedToken>;
+	initialToken?: MintedToken;
 	now?: () => number;
 }): Promise<CredentialServer> {
-	const { socketPath, owner, repo, mintToken, now = Date.now } = opts;
+	const { socketPath, owner, repo, nonce, mintToken, now = Date.now } = opts;
+	if (nonce.length < 16) throw new Error("credential nonce is too short");
 	const pathBytes = Buffer.byteLength(socketPath);
 	if (pathBytes > SOCKET_PATH_LIMIT) {
 		throw new Error(
@@ -92,34 +108,54 @@ export async function startCredentialServer(opts: {
 	}
 	await rm(socketPath, { force: true });
 
-	let cached: MintedToken | undefined;
+	let cached: MintedToken | undefined = opts.initialToken;
 	let minting: Promise<MintedToken> | undefined;
+	let lastFailure: { at: number; error: unknown } | undefined;
 	const currentToken = async (): Promise<string> => {
 		if (cached && cached.expiresAtMs - REFRESH_MARGIN_MS > now()) {
 			return cached.token;
+		}
+		const usable = cached && cached.expiresAtMs > now() ? cached : undefined;
+		if (lastFailure && now() - lastFailure.at < FAILURE_BACKOFF_MS) {
+			if (usable) return usable.token;
+			throw lastFailure.error;
 		}
 		minting ??= mintToken().finally(() => {
 			minting = undefined;
 		});
 		try {
 			cached = await minting;
-		} catch (err) {
-			if (cached && cached.expiresAtMs > now()) return cached.token;
-			throw err;
+			lastFailure = undefined;
+		} catch (error) {
+			lastFailure = { at: now(), error };
+			if (usable) return usable.token;
+			throw error;
 		}
 		return cached.token;
 	};
 
 	const answer = async (socket: Socket, raw: string) => {
+		if (raw.trim() === "") {
+			socket.end();
+			return;
+		}
 		const fields = parseRequest(raw);
-		if (!matchesRepo(fields, owner, repo)) {
+		const refuse = (reason: string) => {
 			console.error("git credential request refused", {
+				reason,
 				protocol: fields.get("protocol"),
 				host: fields.get("host"),
 				path: fields.get("path"),
 				expected: `${owner}/${repo}`,
 			});
 			socket.end();
+		};
+		if (!nonceMatches(fields.get(NONCE_FIELD), nonce)) {
+			refuse("missing or wrong nonce");
+			return;
+		}
+		if (!matchesRepo(fields, owner, repo)) {
+			refuse("not the watched repository");
 			return;
 		}
 		try {
@@ -170,16 +206,26 @@ export async function startCredentialServer(opts: {
 			resolve();
 		});
 	});
-	await chmod(socketPath, 0o600);
-
-	return {
-		socketPath,
-		close: async () => {
+	let closing: Promise<void> | undefined;
+	const close = (): Promise<void> => {
+		closing ??= (async () => {
 			for (const socket of open) socket.destroy();
-			await new Promise<void>((resolve, reject) => {
-				server.close((err) => (err ? reject(err) : resolve()));
-			});
-			await rm(socketPath, { force: true });
-		},
+			try {
+				await new Promise<void>((resolve, reject) => {
+					server.close((err) => (err ? reject(err) : resolve()));
+				});
+			} finally {
+				await rm(socketPath, { force: true });
+			}
+		})();
+		return closing;
 	};
+	try {
+		await chmod(socketPath, 0o600);
+	} catch (err) {
+		await close().catch(() => undefined);
+		throw err;
+	}
+
+	return { socketPath, close };
 }

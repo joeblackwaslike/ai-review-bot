@@ -528,16 +528,18 @@ async function startWatchCredentials(
 	owner: string,
 	repo: string,
 ): Promise<CredentialServer | null> {
-	if (!backend?.credentialSocket) return null;
+	if (!backend?.credentialSocket || !backend.credentialNonce) return null;
 	const mintToken = () =>
 		mintRepoToken(target.app, target.installationId, repo);
 	try {
-		await mintToken();
+		const initialToken = await mintToken();
 		const server = await startCredentialServer({
 			socketPath: backend.credentialSocket,
 			owner,
 			repo,
+			nonce: backend.credentialNonce,
 			mintToken,
+			initialToken,
 		});
 		console.log(
 			`git credentials for ${owner}/${repo} come from the ${target.reviewer} installation`,
@@ -649,7 +651,10 @@ export async function cmdWatch(args: string[]): Promise<void> {
 	const opener = backend
 		? watchToolOpener(backend, pr, { credentials: credentials !== null })
 		: null;
+	let stopping = false;
 	const stopOnSignal = (signal: NodeJS.Signals) => {
+		if (stopping) return;
+		stopping = true;
 		void Promise.resolve()
 			.then(() => credentials?.close())
 			.catch((err) => console.error("credential server close failed", err))

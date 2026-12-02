@@ -228,6 +228,7 @@ describe("cmdWatch reviewer tools", () => {
 				layout: {},
 				env: {},
 				credentialSocket: "/sock",
+				credentialNonce: "n".repeat(32),
 				stop,
 			} as never);
 		vi.mocked(watchToolOpener).mockClear();
@@ -358,6 +359,7 @@ describe("cmdWatch reviewer tools", () => {
 			layout: {},
 			env: {},
 			credentialSocket: null,
+			credentialNonce: null,
 			stop,
 		} as never);
 		await cmdWatch(args);
@@ -396,6 +398,28 @@ describe("cmdWatch reviewer tools", () => {
 		expect(watchToolOpener).toHaveBeenCalledWith(expect.anything(), 5, {
 			credentials: false,
 		});
+	});
+
+	it("on Ctrl-C closes credentials, stops the backend and exits once, even if SIGTERM follows", async () => {
+		REVIEWER_TUNING.toolLoop = true;
+		const exit = vi
+			.spyOn(process, "exit")
+			.mockImplementation((() => undefined) as never);
+		vi.mocked(watchPr).mockImplementation(async () => {
+			process.emit("SIGINT", "SIGINT");
+			process.emit("SIGTERM", "SIGTERM");
+			await new Promise((resolve) => setTimeout(resolve, 30));
+			return { cycles: 1, reason: "merged" };
+		});
+
+		await cmdWatch(args);
+
+		expect(exit).toHaveBeenCalledTimes(1);
+		expect(exit).toHaveBeenCalledWith(130);
+		expect(closeCredentials.mock.invocationCallOrder[0]).toBeLessThan(
+			stop.mock.invocationCallOrder[0] ?? 0,
+		);
+		exit.mockRestore();
 	});
 
 	it("stops the backend when watch throws, and keeps the watch error", async () => {

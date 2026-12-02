@@ -90,6 +90,8 @@ export interface LocalBackend {
 	 * when credentials were not requested.
 	 */
 	gitEnv: Record<string, string>;
+	/** Secret the credential helper must present, held only in memory and in `gitEnv`; null when credentials were not requested. Pass it to `startCredentialServer`. */
+	credentialNonce: string | null;
 	stop(): Promise<void>;
 }
 
@@ -339,6 +341,7 @@ export async function startLocalBackend(opts: {
 	}
 	let credentialSocket: string | null = null;
 	let gitEnv = env;
+	let credentialNonce: string | null = null;
 	try {
 		const gitconfig = env.GIT_CONFIG_GLOBAL;
 		if (!gitconfig) throw new Error("buildEnv did not set GIT_CONFIG_GLOBAL");
@@ -359,7 +362,12 @@ export async function startLocalBackend(opts: {
 					socketPath: credentialSocket,
 				}),
 			);
-			gitEnv = { ...env, GIT_CONFIG_GLOBAL: credentialConfig };
+			credentialNonce = randomBytes(16).toString("hex");
+			gitEnv = {
+				...env,
+				GIT_CONFIG_GLOBAL: credentialConfig,
+				AI_REVIEW_GIT_NONCE: credentialNonce,
+			};
 		}
 		await resumeCleanup(layout, env);
 		await writeFile(join(root, ".metadata_never_index"), "");
@@ -383,6 +391,7 @@ export async function startLocalBackend(opts: {
 		env,
 		credentialSocket,
 		gitEnv,
+		credentialNonce,
 		async stop() {
 			if (released) return;
 			releasing ??= lock.release().then(
