@@ -193,7 +193,7 @@ describe("serena pyright trust", () => {
 	});
 
 	it.todo(
-		"pins Pyright to the bot's interpreter with [tool.pyright] left in place (not true: Pyright honors the workspace venvPath, so the job layer must strip the table; Task 7 bead)",
+		"pins Pyright to the bot's interpreter with [tool.pyright] left in place (not true: Pyright honors the workspace venvPath, so the job layer must strip venvPath, venv and pythonPath on every run, trusted or not; Task 7 bead)",
 	);
 });
 
