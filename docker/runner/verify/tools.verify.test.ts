@@ -1,3 +1,4 @@
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { TOOL_VERSIONS } from "../../../src/materialize/tool-versions.js";
 import { inspectImage, runDocker, runnerImage } from "./docker.js";
@@ -82,5 +83,61 @@ describe("runner image tools", () => {
 	it("has no ENTRYPOINT dependency", async () => {
 		const inspected = await inspectImage(image);
 		expect(inspected.Config.Entrypoint ?? []).toEqual([]);
+	});
+});
+
+describe("runner image serena", () => {
+	const HOME = "/opt/ai-review-bot/serena-home";
+	const TS_LS = `${HOME}/language_servers/static/TypeScriptLanguageServer/ts-lsp/node_modules`;
+	const verifyDir = import.meta.dirname;
+	const sampleDir = path.resolve(verifyDir, "../sample");
+
+	it("serena home holds the bot config with an empty trusted_project_path_patterns", async () => {
+		const result = await bash(`cat ${HOME}/serena_config.yml`);
+		expect(result.exitCode, result.stderr).toBe(0);
+		expect(result.stdout).toMatch(/^trusted_project_path_patterns: \[\]$/m);
+		expect(result.stdout).toMatch(/^web_dashboard: false$/m);
+		expect(result.stdout).toMatch(/^web_dashboard_open_on_launch: false$/m);
+		expect(result.stdout).not.toContain("@");
+	});
+
+	it("serena home has the pinned language servers at fixed paths", async () => {
+		const result = await bash(
+			`/opt/ai-review-bot/pyright/node_modules/.bin/pyright --version; ${TS_LS}/.bin/typescript-language-server --version; node -p 'require("${TS_LS}/typescript/package.json").version'; /opt/ai-review-bot/serena/bin/serena --version`,
+		);
+		expect(result.exitCode, result.stderr).toBe(0);
+		expect(result.stdout.trim().split("\n")).toEqual([
+			`pyright ${TOOL_VERSIONS.pyright}`,
+			TOOL_VERSIONS.typescriptLanguageServer,
+			TOOL_VERSIONS.typescript,
+			`Serena ${TOOL_VERSIONS.serena}`,
+		]);
+	});
+
+	it.each([
+		["greet_python", "src/sample_pkg/greeter.py"],
+		["greetTypescript", "src/greeter.ts"],
+	])("serena finds %s with an empty uv cache and no network", async (symbol, file) => {
+		const result = await runDocker(
+			image,
+			[
+				"/bin/bash",
+				"-c",
+				`set -e; cp -r /sample-src /tmp/sample; mkdir /tmp/sample/.serena /tmp/uv-cache; cp /tmp/sample/serena-project.yml /tmp/sample/.serena/project.yml; cp -r ${HOME} /tmp/home; /opt/ai-review-bot/serena/bin/python /verify/find_symbol.py /opt/ai-review-bot/serena/bin/serena /tmp/sample ${symbol}`,
+			],
+			{
+				mounts: [`${verifyDir}:/verify:ro`, `${sampleDir}:/sample-src:ro`],
+				env: {
+					SERENA_HOME: "/tmp/home",
+					UV_CACHE_DIR: "/tmp/uv-cache",
+					UV_PYTHON_DOWNLOADS: "never",
+					UV_PYTHON_INSTALL_DIR: PYTHON_ROOT,
+				},
+			},
+		);
+		expect(result.exitCode, result.stderr).toBe(0);
+		const found = JSON.parse(result.stdout.trim().split("\n").at(-1) as string);
+		expect(found.result).toContain(`"name_path": "${symbol}"`);
+		expect(found.result).toContain(file);
 	});
 });

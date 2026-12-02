@@ -1,0 +1,4 @@
+project_name: sample
+language_servers: [python, typescript]
+read_only: true
+ignore_all_files_in_gitignore: false
