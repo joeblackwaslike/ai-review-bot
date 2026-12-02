@@ -23,7 +23,7 @@ beforeEach(async () => {
 	const layout = layoutFor(join(home, "root"));
 	backend = {
 		layout,
-		env: buildEnv({
+		gitEnv: buildEnv({
 			home,
 			root: layout.root,
 			extra: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
@@ -117,7 +117,7 @@ describe("watchToolOpener", () => {
 		const lease = await leaseWorktree(
 			{
 				layout: backend.layout,
-				env: backend.env,
+				env: backend.gitEnv,
 				repoId: 5,
 				url: origin.url,
 				defaultBranch: "main",

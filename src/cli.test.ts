@@ -95,6 +95,7 @@ import { getConfig, getOpenAIAppConfig } from "./config.js";
 import { installationApp, installationOctokit } from "./improve/octokit.js";
 import { startCredentialServer } from "./materialize/credential-server.js";
 import { startLocalBackend } from "./materialize/local-backend.js";
+import { mintRepoToken } from "./materialize/watch-credentials.js";
 import { watchToolOpener } from "./materialize/watch-tools.js";
 import { clearPriceTable, priceTableSize, primePrices } from "./pricing.js";
 import { runReplay } from "./replay/command.js";
@@ -299,6 +300,89 @@ describe("cmdWatch reviewer tools", () => {
 		expect(closeCredentials.mock.invocationCallOrder[0]).toBeLessThan(
 			stop.mock.invocationCallOrder[0] ?? 0,
 		);
+	});
+
+	it("asks the backend for git credentials", async () => {
+		REVIEWER_TUNING.toolLoop = true;
+
+		await cmdWatch(args);
+
+		expect(startLocalBackend).toHaveBeenCalledWith(
+			expect.objectContaining({ gitCredentials: true }),
+		);
+	});
+
+	it("mints tokens for the watched repository through the first reviewer's installation", async () => {
+		REVIEWER_TUNING.toolLoop = true;
+		vi.mocked(mintRepoToken).mockClear();
+
+		await cmdWatch(args);
+
+		const { mintToken } =
+			vi.mocked(startCredentialServer).mock.calls[0]?.[0] ?? {};
+		await mintToken?.();
+		expect(mintRepoToken).toHaveBeenLastCalledWith(
+			expect.objectContaining({ getInstallationOctokit: expect.any(Function) }),
+			1,
+			"r",
+		);
+	});
+
+	it("serves no credentials when the first token cannot be minted, and says why", async () => {
+		REVIEWER_TUNING.toolLoop = true;
+		const error = vi.spyOn(console, "error").mockImplementation(() => {});
+		vi.mocked(mintRepoToken).mockRejectedValueOnce(
+			new Error("Unprocessable Entity"),
+		);
+
+		await cmdWatch(args);
+
+		expect(startCredentialServer).not.toHaveBeenCalled();
+		expect(watchToolOpener).toHaveBeenCalledWith(expect.anything(), 5, {
+			credentials: false,
+		});
+		expect(error).toHaveBeenCalledWith(
+			expect.stringContaining("git credentials unavailable"),
+			expect.objectContaining({
+				repo: "o/r",
+				installationId: 1,
+				reason: "Unprocessable Entity",
+			}),
+		);
+		expect(closeCredentials).not.toHaveBeenCalled();
+	});
+
+	it("starts no credential server when the backend has no credential socket or did not start", async () => {
+		REVIEWER_TUNING.toolLoop = true;
+		vi.mocked(startLocalBackend).mockResolvedValueOnce({
+			layout: {},
+			env: {},
+			credentialSocket: null,
+			stop,
+		} as never);
+		await cmdWatch(args);
+		expect(startCredentialServer).not.toHaveBeenCalled();
+
+		vi.mocked(startLocalBackend).mockRejectedValueOnce(new Error("locked"));
+		await cmdWatch(args);
+		expect(startCredentialServer).not.toHaveBeenCalled();
+	});
+
+	it("drains openings, then closes credentials, then stops the backend, and still stops it when closing credentials fails", async () => {
+		REVIEWER_TUNING.toolLoop = true;
+		closeCredentials.mockRejectedValueOnce(new Error("close failed"));
+
+		await cmdWatch(args);
+
+		const [drained, closed, stopped] = [
+			drain.mock.invocationCallOrder[0] ?? 0,
+			closeCredentials.mock.invocationCallOrder[0] ?? 0,
+			stop.mock.invocationCallOrder[0] ?? 0,
+		];
+		expect(drained).toBeGreaterThan(0);
+		expect(drained).toBeLessThan(closed);
+		expect(closed).toBeLessThan(stopped);
+		expect(stop).toHaveBeenCalledTimes(1);
 	});
 
 	it("tells the opener there are no credentials when the credential server cannot start", async () => {

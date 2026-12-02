@@ -85,7 +85,7 @@ export async function openToolsForPr(
 				baseSha: mergeBase,
 				headSha: pr.headSha,
 				scratchDir: ctx.layout.tmpDir,
-				gitEnv: ctx.env,
+				gitEnv: { ...ctx.env, GIT_NO_REPLACE_OBJECTS: "1" },
 			},
 			files,
 		);

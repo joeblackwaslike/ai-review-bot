@@ -49,6 +49,24 @@ describe("gitShowReader failures", () => {
 	});
 });
 
+describe("gitShowReader environment", () => {
+	it("runs git in the env it was given, and in the isolated env when none is given", async () => {
+		const repo = await makeFixtureRepo({ "a.txt": "x\n" });
+		dirs.push(repo.dir);
+		const traced = join(repo.dir, "..", `trace-${Date.now()}`);
+		dirs.push(traced);
+
+		await gitShowReader(repo.dir, repo).read("head", "a.txt");
+		await expect(readFile(traced, "utf8")).rejects.toThrow();
+
+		await gitShowReader(repo.dir, repo, {
+			...isolatedEnv(),
+			GIT_TRACE: traced,
+		}).read("head", "a.txt");
+		expect(await readFile(traced, "utf8")).toContain("cat-file");
+	});
+});
+
 describe("gitShowReader absent paths", () => {
 	it("reports a deeply nested absent path as missing", async () => {
 		const { blobs } = await reader({ "a/b/c.txt": "x\n" });

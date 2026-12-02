@@ -1,5 +1,5 @@
 import { chmod, mkdir, rm } from "node:fs/promises";
-import { createServer, type Server, type Socket } from "node:net";
+import { connect, createServer, type Server, type Socket } from "node:net";
 import { dirname, join } from "node:path";
 
 const MAX_REQUEST_BYTES = 4096;
@@ -13,7 +13,7 @@ export interface MintedToken {
 	expiresAtMs: number;
 }
 
-/** Running credential server; `close` stops listening and removes the socket. */
+/** Running credential server; `close` stops listening, drops open connections and removes the socket. */
 export interface CredentialServer {
 	socketPath: string;
 	close(): Promise<void>;
@@ -47,12 +47,26 @@ function matchesRepo(
 	return path === `${owner}/${repo}`.toLowerCase();
 }
 
+function isServed(socketPath: string): Promise<boolean> {
+	return new Promise((resolve) => {
+		const probe = connect(socketPath);
+		probe.once("connect", () => {
+			probe.destroy();
+			resolve(true);
+		});
+		probe.once("error", () => resolve(false));
+	});
+}
+
 /**
  * Answers git credential requests for one repository over a Unix socket. The reply is a
  * read-only installation token minted on demand and reused until 15 minutes before it
- * expires. A request for any other host, protocol or repository gets an empty reply, so
- * git falls back to no credentials. The socket lives in a directory only the current user
- * can enter.
+ * expires; if a refresh fails, a token that has not yet expired is still served. A request
+ * for any other host, protocol or repository gets an empty reply, so git falls back to no
+ * credentials. The socket lives in a directory only the current user can enter, and
+ * starting over a socket another process is serving is an error. Any process running as
+ * the same user can still ask for the token, so nothing that runs code from a pull
+ * request may inherit the gitconfig that names this socket.
  */
 export async function startCredentialServer(opts: {
 	socketPath: string;
@@ -62,14 +76,20 @@ export async function startCredentialServer(opts: {
 	now?: () => number;
 }): Promise<CredentialServer> {
 	const { socketPath, owner, repo, mintToken, now = Date.now } = opts;
-	if (socketPath.length > SOCKET_PATH_LIMIT) {
+	const pathBytes = Buffer.byteLength(socketPath);
+	if (pathBytes > SOCKET_PATH_LIMIT) {
 		throw new Error(
-			`credential socket path is ${socketPath.length} characters, over the ${SOCKET_PATH_LIMIT} a Unix socket allows: ${socketPath}`,
+			`credential socket path is ${pathBytes} bytes, over the ${SOCKET_PATH_LIMIT} a Unix socket allows: ${socketPath}`,
 		);
 	}
 	const socketDir = dirname(socketPath);
 	await mkdir(socketDir, { recursive: true, mode: 0o700 });
 	await chmod(socketDir, 0o700);
+	if (await isServed(socketPath)) {
+		throw new Error(
+			`another process is already serving git credentials at ${socketPath}`,
+		);
+	}
 	await rm(socketPath, { force: true });
 
 	let cached: MintedToken | undefined;
@@ -81,13 +101,24 @@ export async function startCredentialServer(opts: {
 		minting ??= mintToken().finally(() => {
 			minting = undefined;
 		});
-		cached = await minting;
+		try {
+			cached = await minting;
+		} catch (err) {
+			if (cached && cached.expiresAtMs > now()) return cached.token;
+			throw err;
+		}
 		return cached.token;
 	};
 
 	const answer = async (socket: Socket, raw: string) => {
 		const fields = parseRequest(raw);
 		if (!matchesRepo(fields, owner, repo)) {
+			console.error("git credential request refused", {
+				protocol: fields.get("protocol"),
+				host: fields.get("host"),
+				path: fields.get("path"),
+				expected: `${owner}/${repo}`,
+			});
 			socket.end();
 			return;
 		}
@@ -95,12 +126,18 @@ export async function startCredentialServer(opts: {
 			const token = await currentToken();
 			socket.end(`username=x-access-token\npassword=${token}\n\n`);
 		} catch (err) {
-			console.error("git credential request failed", err);
+			console.error("git credential request failed", {
+				repo: `${owner}/${repo}`,
+				reason: err instanceof Error ? err.message : String(err),
+			});
 			socket.end();
 		}
 	};
 
+	const open = new Set<Socket>();
 	const server: Server = createServer({ allowHalfOpen: true }, (socket) => {
+		open.add(socket);
+		socket.on("close", () => open.delete(socket));
 		let raw = "";
 		let answered = false;
 		const finish = () => {
@@ -109,11 +146,15 @@ export async function startCredentialServer(opts: {
 			void answer(socket, raw);
 		};
 		socket.setEncoding("utf8");
-		socket.setTimeout(REQUEST_TIMEOUT_MS, () => socket.destroy());
+		socket.setTimeout(REQUEST_TIMEOUT_MS, () => {
+			console.error("git credential request timed out");
+			socket.destroy();
+		});
 		socket.on("error", () => socket.destroy());
 		socket.on("data", (chunk: string) => {
 			raw += chunk;
-			if (raw.length > MAX_REQUEST_BYTES) {
+			if (Buffer.byteLength(raw) > MAX_REQUEST_BYTES) {
+				console.error("git credential request over the size limit");
 				socket.destroy();
 				return;
 			}
@@ -129,11 +170,15 @@ export async function startCredentialServer(opts: {
 			resolve();
 		});
 	});
+	await chmod(socketPath, 0o600);
 
 	return {
 		socketPath,
 		close: async () => {
-			await new Promise<void>((resolve) => server.close(() => resolve()));
+			for (const socket of open) socket.destroy();
+			await new Promise<void>((resolve, reject) => {
+				server.close((err) => (err ? reject(err) : resolve()));
+			});
 			await rm(socketPath, { force: true });
 		},
 	};

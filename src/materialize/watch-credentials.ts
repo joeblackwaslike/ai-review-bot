@@ -6,13 +6,14 @@ export interface TokenMinter {
 		request: (
 			route: string,
 			params: Record<string, unknown>,
-		) => Promise<{ data: { token: string; expires_at: string } }>;
+		) => Promise<{ data: { token?: string; expires_at?: string } }>;
 	};
 }
 
 /**
- * Mints a read-only installation token scoped to one repository. The permissions are the
- * minimum a clone, a PR fetch and an on-demand blob fetch need.
+ * Mints a read-only installation token scoped to one repository. `contents: read` covers a
+ * clone, a `refs/pull/N/head` fetch and on-demand blob fetches; `metadata: read` is
+ * mandatory for any installation token.
  */
 export async function mintRepoToken(
 	app: TokenMinter,
@@ -24,12 +25,14 @@ export async function mintRepoToken(
 		{
 			installation_id: installationId,
 			repositories: [repo],
-			permissions: {
-				contents: "read",
-				pull_requests: "read",
-				metadata: "read",
-			},
+			permissions: { contents: "read", metadata: "read" },
 		},
 	);
-	return { token: data.token, expiresAtMs: Date.parse(data.expires_at) };
+	const expiresAtMs = Date.parse(data.expires_at ?? "");
+	if (!data.token || !Number.isFinite(expiresAtMs)) {
+		throw new Error(
+			"GitHub returned an installation token without a usable expiry",
+		);
+	}
+	return { token: data.token, expiresAtMs };
 }

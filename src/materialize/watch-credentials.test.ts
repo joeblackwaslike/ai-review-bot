@@ -16,7 +16,6 @@ describe("mintRepoToken", () => {
 				repositories: ["repo"],
 				permissions: {
 					contents: "read",
-					pull_requests: "read",
 					metadata: "read",
 				},
 			},
@@ -25,5 +24,25 @@ describe("mintRepoToken", () => {
 			token: "ghs_x",
 			expiresAtMs: Date.parse("2026-12-02T03:00:00Z"),
 		});
+	});
+
+	it.each([
+		["no token", { expires_at: "2026-12-02T03:00:00Z" }],
+		["no expiry", { token: "ghs_x" }],
+		["an unreadable expiry", { token: "ghs_x", expires_at: "soon" }],
+	])("rejects a response with %s", async (_name, data) => {
+		const request = vi.fn(async () => ({ data }));
+		await expect(
+			mintRepoToken({ octokit: { request } }, 42, "repo"),
+		).rejects.toThrow("usable expiry");
+	});
+
+	it("passes a failed request up", async () => {
+		const request = vi.fn(async () => {
+			throw new Error("Unprocessable Entity");
+		});
+		await expect(
+			mintRepoToken({ octokit: { request } }, 42, "repo"),
+		).rejects.toThrow("Unprocessable Entity");
 	});
 });

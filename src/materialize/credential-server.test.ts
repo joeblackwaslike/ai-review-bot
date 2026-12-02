@@ -16,6 +16,7 @@ const mint = vi.fn();
 beforeEach(async () => {
 	dir = await mkdtemp("/tmp/cred-");
 	clock = 1_000_000;
+	vi.spyOn(console, "error").mockImplementation(() => {});
 	mint.mockReset().mockImplementation(async () => ({
 		token: `tok-${mint.mock.calls.length}`,
 		expiresAtMs: clock + 60 * 60_000,
@@ -23,6 +24,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+	vi.restoreAllMocks();
 	await server?.close();
 	server = undefined;
 	await rm(dir, { recursive: true, force: true });
@@ -77,6 +79,16 @@ describe("startCredentialServer", () => {
 		],
 		["plain http", "protocol=http\nhost=github.com\npath=owner/repo.git\n\n"],
 		["no path", "protocol=https\nhost=github.com\n\n"],
+		["a path with an extra segment", request("owner/repo/extra")],
+		["a path with a trailing slash", request("owner/repo/")],
+		[
+			"a host with a port",
+			"protocol=https\nhost=github.com:443\npath=owner/repo.git\n\n",
+		],
+		[
+			"a subdomain",
+			"protocol=https\nhost=www.github.com\npath=owner/repo.git\n\n",
+		],
 	])("answers nothing for %s", async (_name, req) => {
 		const { socketPath } = await start();
 		expect(await ask(socketPath, req)).toBe("");
@@ -93,10 +105,122 @@ describe("startCredentialServer", () => {
 		expect(mint).toHaveBeenCalledTimes(2);
 	});
 
-	it("mints once for concurrent requests", async () => {
+	it("mints once for concurrent requests that arrive while the first mint is still running", async () => {
+		let release: (token: { token: string; expiresAtMs: number }) => void =
+			() => {};
+		mint.mockImplementation(
+			() =>
+				new Promise((resolve) => {
+					release = resolve;
+				}),
+		);
 		const { socketPath } = await start();
-		await Promise.all([1, 2, 3].map(() => ask(socketPath, request())));
+		const replies = [1, 2, 3].map(() => ask(socketPath, request()));
+		await vi.waitFor(() => expect(mint).toHaveBeenCalledTimes(1));
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		release({ token: "tok-shared", expiresAtMs: clock + 60 * 60_000 });
+
+		const answers = await Promise.all(replies);
+		expect(answers.every((a) => a.includes("password=tok-shared"))).toBe(true);
 		expect(mint).toHaveBeenCalledTimes(1);
+	});
+
+	it("answers a request that ends without a blank line", async () => {
+		const { socketPath } = await start();
+		const reply = await ask(
+			socketPath,
+			"protocol=https\nhost=github.com\npath=owner/repo.git\n",
+		);
+		expect(reply).toContain("password=tok-1");
+	});
+
+	it("drops a request over the size limit without minting", async () => {
+		const error = vi.spyOn(console, "error").mockImplementation(() => {});
+		const { socketPath } = await start();
+		expect(await ask(socketPath, `path=${"x".repeat(5000)}`)).toBe("");
+		expect(mint).not.toHaveBeenCalled();
+		expect(error).toHaveBeenCalledWith(
+			"git credential request over the size limit",
+		);
+		error.mockRestore();
+	});
+
+	it("counts the size limit in bytes, not characters", async () => {
+		const { socketPath } = await start();
+		expect(await ask(socketPath, `path=${"é".repeat(2100)}`)).toBe("");
+		expect(mint).not.toHaveBeenCalled();
+	});
+
+	it("logs which fields it refused, without any token", async () => {
+		const error = vi.spyOn(console, "error").mockImplementation(() => {});
+		const { socketPath } = await start();
+		await ask(socketPath, request("owner/other.git"));
+		expect(error).toHaveBeenCalledWith("git credential request refused", {
+			protocol: "https",
+			host: "github.com",
+			path: "owner/other.git",
+			expected: "Owner/repo",
+		});
+		error.mockRestore();
+	});
+
+	it("keeps serving a token that has not expired when a refresh fails", async () => {
+		const error = vi.spyOn(console, "error").mockImplementation(() => {});
+		const { socketPath } = await start();
+		await ask(socketPath, request());
+		clock += 50 * 60_000;
+		mint.mockRejectedValueOnce(new Error("rate limited"));
+
+		expect(await ask(socketPath, request())).toContain("password=tok-1");
+		error.mockRestore();
+	});
+
+	it("answers nothing when the refresh fails and the old token has expired", async () => {
+		const error = vi.spyOn(console, "error").mockImplementation(() => {});
+		const { socketPath } = await start();
+		await ask(socketPath, request());
+		clock += 61 * 60_000;
+		mint.mockRejectedValueOnce(new Error("rate limited"));
+
+		expect(await ask(socketPath, request())).toBe("");
+		expect(error).toHaveBeenCalledWith("git credential request failed", {
+			repo: "Owner/repo",
+			reason: "rate limited",
+		});
+		error.mockRestore();
+	});
+
+	it("refuses to start over a socket another process is serving, and leaves that server working", async () => {
+		const { socketPath } = await start();
+
+		await expect(
+			startCredentialServer({
+				socketPath,
+				owner: "Owner",
+				repo: "repo",
+				mintToken: mint,
+			}),
+		).rejects.toThrow("already serving git credentials");
+
+		expect(await ask(socketPath, request())).toContain("password=");
+	});
+
+	it("closes promptly while a client holds a connection open", async () => {
+		const { socketPath, close } = await start();
+		const held = connect(socketPath);
+		await new Promise((resolve) => held.once("connect", resolve));
+
+		const started = Date.now();
+		await close();
+		server = undefined;
+
+		expect(Date.now() - started).toBeLessThan(2000);
+		held.destroy();
+	});
+
+	it("restricts the socket itself to its owner", async () => {
+		const { socketPath } = await start();
+		expect((await stat(socketPath)).mode & 0o777).toBe(0o600);
 	});
 
 	it("answers nothing and keeps serving after a mint failure", async () => {

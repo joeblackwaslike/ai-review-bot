@@ -30,7 +30,7 @@ function notOpened(pullNumber: number, reason: string): null {
  * before releasing the backend.
  */
 export function watchToolOpener(
-	backend: Pick<LocalBackend, "layout" | "env">,
+	backend: Pick<LocalBackend, "layout" | "gitEnv">,
 	pullNumber: number,
 	options: { credentials?: boolean } = {},
 ): WatchToolOpener {
@@ -53,7 +53,7 @@ export function watchToolOpener(
 			}
 			const ctx: CacheContext = {
 				layout: backend.layout,
-				env: backend.env,
+				env: backend.gitEnv,
 				repoId: repo.id,
 				url: repo.clone_url,
 				defaultBranch: repo.default_branch,

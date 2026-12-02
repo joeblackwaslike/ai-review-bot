@@ -39,6 +39,9 @@ const BOT_GITCONFIG = [
 /** How a PR is materialized for review in local watch mode. */
 export type LocalReviewMode = "worktree" | "vercel" | "blob-only";
 
+const gitConfigQuote = (value: string): string =>
+	`"${value.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
+
 /** The bot gitconfig, with a github.com credential helper that asks the watcher over `socketPath` when given. Git calls a helper only after the host answers 401, so public repositories stay anonymous. */
 export function botGitconfig(helper?: {
 	execPath: string;
@@ -47,7 +50,7 @@ export function botGitconfig(helper?: {
 }): string {
 	if (!helper) return BOT_GITCONFIG;
 	const command = `!${shellQuote(helper.execPath)} ${shellQuote(helper.scriptPath)} ${shellQuote(helper.socketPath)}`;
-	return `${BOT_GITCONFIG}[credential "https://github.com"]\n\thelper = ${command}\n\tuseHttpPath = true\n`;
+	return `${BOT_GITCONFIG}[credential "https://github.com"]\n\thelper = ${gitConfigQuote(command)}\n\tuseHttpPath = true\n`;
 }
 
 function shellQuote(value: string): string {
@@ -80,6 +83,13 @@ export interface LocalBackend {
 	env: Record<string, string>;
 	/** Socket the watcher must serve git credentials on, or null when the backend was started without credentials. */
 	credentialSocket: string | null;
+	/**
+	 * `env` plus a gitconfig that carries the github.com credential helper. Use it only for
+	 * the bot's own git calls (clone, fetch, checkout, on-demand blob fetches). `env`, which
+	 * installs and every other child inherit, never points at the helper. Equal to `env`
+	 * when credentials were not requested.
+	 */
+	gitEnv: Record<string, string>;
 	stop(): Promise<void>;
 }
 
@@ -252,15 +262,11 @@ function assertSafeRoot(root: string, home: string, realHome: string): void {
 	}
 }
 
-async function writeBotGitconfig(
-	path: string,
-	content: string,
-	mode = 0o600,
-): Promise<void> {
+async function writePrivateFile(path: string, content: string): Promise<void> {
 	await mkdir(dirname(path), { recursive: true });
 	const tmp = `${path}.${randomBytes(6).toString("hex")}.tmp`;
 	try {
-		await writeFile(tmp, content, { mode });
+		await writeFile(tmp, content, { mode: 0o600 });
 		await rename(tmp, path);
 	} catch (err) {
 		await rm(tmp, { force: true });
@@ -332,23 +338,28 @@ export async function startLocalBackend(opts: {
 		throw new Error(`local backend already running for ${root}`);
 	}
 	let credentialSocket: string | null = null;
+	let gitEnv = env;
 	try {
 		const gitconfig = env.GIT_CONFIG_GLOBAL;
 		if (!gitconfig) throw new Error("buildEnv did not set GIT_CONFIG_GLOBAL");
+		await writePrivateFile(gitconfig, botGitconfig());
 		credentialSocket = opts.gitCredentials ? credentialSocketPath(root) : null;
 		if (credentialSocket) {
 			const scriptPath = join(dirname(gitconfig), "git-credential-helper.mjs");
-			await writeBotGitconfig(scriptPath, CREDENTIAL_HELPER_SOURCE, 0o600);
-			await writeBotGitconfig(
-				gitconfig,
+			const credentialConfig = join(
+				dirname(gitconfig),
+				"gitconfig-credentials",
+			);
+			await writePrivateFile(scriptPath, CREDENTIAL_HELPER_SOURCE);
+			await writePrivateFile(
+				credentialConfig,
 				botGitconfig({
 					execPath: process.execPath,
 					scriptPath,
 					socketPath: credentialSocket,
 				}),
 			);
-		} else {
-			await writeBotGitconfig(gitconfig, botGitconfig());
+			gitEnv = { ...env, GIT_CONFIG_GLOBAL: credentialConfig };
 		}
 		await resumeCleanup(layout, env);
 		await writeFile(join(root, ".metadata_never_index"), "");
@@ -371,6 +382,7 @@ export async function startLocalBackend(opts: {
 		layout,
 		env,
 		credentialSocket,
+		gitEnv,
 		async stop() {
 			if (released) return;
 			releasing ??= lock.release().then(

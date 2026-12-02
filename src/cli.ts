@@ -529,17 +529,28 @@ async function startWatchCredentials(
 	repo: string,
 ): Promise<CredentialServer | null> {
 	if (!backend?.credentialSocket) return null;
+	const mintToken = () =>
+		mintRepoToken(target.app, target.installationId, repo);
 	try {
-		return await startCredentialServer({
+		await mintToken();
+		const server = await startCredentialServer({
 			socketPath: backend.credentialSocket,
 			owner,
 			repo,
-			mintToken: () => mintRepoToken(target.app, target.installationId, repo),
+			mintToken,
 		});
+		console.log(
+			`git credentials for ${owner}/${repo} come from the ${target.reviewer} installation`,
+		);
+		return server;
 	} catch (err) {
 		console.error(
 			"git credentials unavailable for this watch; private repositories will be reviewed from the diff",
-			err,
+			{
+				repo: `${owner}/${repo}`,
+				installationId: target.installationId,
+				reason: err instanceof Error ? err.message : String(err),
+			},
 		);
 		return null;
 	}
@@ -639,8 +650,10 @@ export async function cmdWatch(args: string[]): Promise<void> {
 		? watchToolOpener(backend, pr, { credentials: credentials !== null })
 		: null;
 	const stopOnSignal = (signal: NodeJS.Signals) => {
-		void (backend as LocalBackend)
-			.stop()
+		void Promise.resolve()
+			.then(() => credentials?.close())
+			.catch((err) => console.error("credential server close failed", err))
+			.then(() => backend?.stop())
 			.catch((err) => console.error("backend stop failed", err))
 			.finally(() => process.exit(signal === "SIGINT" ? 130 : 143));
 	};
@@ -664,7 +677,9 @@ export async function cmdWatch(args: string[]): Promise<void> {
 	} finally {
 		process.off("SIGINT", stopOnSignal);
 		process.off("SIGTERM", stopOnSignal);
-		await opener?.drain();
+		await opener
+			?.drain()
+			.catch((err) => console.error("tool opener drain failed", err));
 		await credentials
 			?.close()
 			.catch((err) => console.error("credential server close failed", err));
