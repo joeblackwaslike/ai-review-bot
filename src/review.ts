@@ -267,8 +267,11 @@ export interface ReviewContext {
 	 * createAIModel's own fallback); supplied by `ai-review watch` for local,
 	 * subscription-authenticated review of an already-open PR. */
 	auth?: ResolvedAuth;
-	/** Opens reviewer tools over a checkout of the PR once the changed files are known; used only with `REVIEWER_TUNING.toolLoop`. Returning null, or rejecting, runs the review diff-only. The session is disposed when the review ends however it ends. */
-	openTools?: (files: PullFile[]) => Promise<ToolSession | null>;
+	/** Opens reviewer tools over a checkout of the PR once the changed files are known; used only with `REVIEWER_TUNING.toolLoop`. Returning null, or rejecting, runs the review diff-only. The signal aborts when the review stops waiting; an opener that finishes after that should dispose what it built. The session is disposed when the review ends however it ends. */
+	openTools?: (
+		files: PullFile[],
+		signal?: AbortSignal,
+	) => Promise<ToolSession | null>;
 	/** Receives every finding the run dropped or held back, once, after the run
 	 * ends however it ends. A rejection is logged and never changes the review.
 	 * Callers open the corpus inside it, so a connection failure rejects here
@@ -2230,7 +2233,10 @@ async function openToolSession(
 		console.warn("reviewer tools skipped: no time left before the deadline");
 		return undefined;
 	}
-	const opening = Promise.resolve().then(() => context.openTools?.(files));
+	const abandoned = new AbortController();
+	const opening = Promise.resolve().then(() =>
+		context.openTools?.(files, abandoned.signal),
+	);
 	let timer: NodeJS.Timeout | undefined;
 	const timedOut = new Promise<"timeout">((resolve) => {
 		timer = setTimeout(() => resolve("timeout"), budgetMs);
@@ -2238,6 +2244,7 @@ async function openToolSession(
 	try {
 		const opened = await Promise.race([opening, timedOut]);
 		if (opened === "timeout") {
+			abandoned.abort();
 			console.warn(
 				"reviewer tools timed out opening; reviewing from the diff",
 				{

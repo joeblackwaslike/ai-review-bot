@@ -66,7 +66,10 @@ export async function openToolsForPr(
 		});
 		if (updated.status !== "ok") {
 			await releaseQuietly(wt);
-			return notOpened(pr, `worktree checkout failed: ${updated.status}`);
+			return notOpened(
+				pr,
+				`worktree checkout failed: ${updated.status}: ${updated.error.message}`,
+			);
 		}
 		session = toolEnvForCheckout(
 			{

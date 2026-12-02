@@ -600,6 +600,7 @@ export async function cmdWatch(args: string[]): Promise<void> {
 	);
 
 	const backend = await startToolBackend();
+	const opener = backend ? watchToolOpener(backend, pr) : null;
 	const stopOnSignal = (signal: NodeJS.Signals) => {
 		void (backend as LocalBackend)
 			.stop()
@@ -620,12 +621,13 @@ export async function cmdWatch(args: string[]): Promise<void> {
 			targets,
 			resolveAuthFor: subscriptionAuthFor(tree, resolveSubscriptionAuth),
 			intervalMs: intervalSeconds * 1000,
-			...(backend ? { openTools: watchToolOpener(backend, pr) } : {}),
+			...(opener ? { openTools: opener } : {}),
 			...(noCircuitBreaker ? { circuitBreaker: false as const } : {}),
 		});
 	} finally {
 		process.off("SIGINT", stopOnSignal);
 		process.off("SIGTERM", stopOnSignal);
+		await opener?.drain();
 		await backend
 			?.stop()
 			.catch((err) => console.error("backend stop failed", err));

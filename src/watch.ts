@@ -55,6 +55,7 @@ export interface WatchPrOptions {
 	openTools?: (
 		pr: PolledPullRequest,
 		files: PullFile[],
+		signal?: AbortSignal,
 	) => Promise<ToolSession | null>;
 	/** Test-only escape hatch: stop after this many poll cycles regardless of
 	 * PR state. Unset in production — the loop runs until merged/closed. */
@@ -255,7 +256,10 @@ export async function watchPr(opts: WatchPrOptions): Promise<WatchResult> {
 					config: target.config,
 					auth,
 					...(openTools
-						? { openTools: (files: PullFile[]) => openTools(pr, files) }
+						? {
+								openTools: (files: PullFile[], signal?: AbortSignal) =>
+									openTools(pr, files, signal),
+							}
 						: {}),
 				});
 				if (outcome.status === "posted") {

@@ -6,47 +6,79 @@ import type { CacheContext } from "./cache.js";
 import type { LocalBackend } from "./local-backend.js";
 import { openToolsForPr } from "./open-tools.js";
 
+/** Opens tools for a polled PR; `drain` resolves once every opening still in flight has finished and cleaned up after itself. */
+export type WatchToolOpener = ((
+	pr: PolledPullRequest,
+	files: PullFile[],
+	signal?: AbortSignal,
+) => Promise<ToolSession | null>) & { drain(): Promise<void> };
+
+function notOpened(pullNumber: number, reason: string): null {
+	console.log("reviewer tools not opened", { pr: pullNumber, reason });
+	return null;
+}
+
 /**
  * Builds the `openTools` callback for `ai-review watch` from a running local backend.
  * Private repositories get no tools yet: the cache clones over anonymous HTTPS and the
- * job layer has no per-command git credential.
+ * job layer has no per-command git credential. An opening whose caller stopped waiting
+ * (`signal` aborted) disposes its own session, and `drain` lets the caller wait for that
+ * before releasing the backend.
  */
 export function watchToolOpener(
 	backend: Pick<LocalBackend, "layout" | "env">,
 	pullNumber: number,
-): (pr: PolledPullRequest, files: PullFile[]) => Promise<ToolSession | null> {
-	return async (pr, files) => {
-		const repo = pr.base?.repo;
-		if (!pr.base || !repo) {
-			console.log("reviewer tools not opened", {
-				pr: pullNumber,
-				reason: "polled PR has no base repository",
+): WatchToolOpener {
+	const inFlight = new Set<Promise<unknown>>();
+	const open: WatchToolOpener = Object.assign(
+		async (
+			pr: PolledPullRequest,
+			files: PullFile[],
+			signal?: AbortSignal,
+		): Promise<ToolSession | null> => {
+			const repo = pr.base?.repo;
+			if (!pr.base || !repo) {
+				return notOpened(pullNumber, "polled PR has no base repository");
+			}
+			if (repo.private !== false) {
+				return notOpened(
+					pullNumber,
+					"private repositories are not supported yet",
+				);
+			}
+			const ctx: CacheContext = {
+				layout: backend.layout,
+				env: backend.env,
+				repoId: repo.id,
+				url: repo.clone_url,
+				defaultBranch: repo.default_branch,
+			};
+			const opening = openToolsForPr(
+				ctx,
+				{
+					number: pullNumber,
+					headSha: pr.head.sha,
+					baseSha: pr.base.sha,
+					trusted: isTrustedAuthorAssociation(pr.author_association ?? "NONE"),
+				},
+				files,
+			).then(async (session) => {
+				if (session && signal?.aborted) {
+					await session.dispose();
+					return null;
+				}
+				return session;
 			});
-			return null;
-		}
-		if (repo.private !== false) {
-			console.log("reviewer tools not opened", {
-				pr: pullNumber,
-				reason: "private repositories are not supported yet",
-			});
-			return null;
-		}
-		const ctx: CacheContext = {
-			layout: backend.layout,
-			env: backend.env,
-			repoId: repo.id,
-			url: repo.clone_url,
-			defaultBranch: repo.default_branch,
-		};
-		return openToolsForPr(
-			ctx,
-			{
-				number: pullNumber,
-				headSha: pr.head.sha,
-				baseSha: pr.base.sha,
-				trusted: isTrustedAuthorAssociation(pr.author_association ?? "NONE"),
+			inFlight.add(opening);
+			const forget = () => inFlight.delete(opening);
+			opening.then(forget, forget);
+			return opening;
+		},
+		{
+			drain: async () => {
+				await Promise.allSettled([...inFlight]);
 			},
-			files,
-		);
-	};
+		},
+	);
+	return open;
 }

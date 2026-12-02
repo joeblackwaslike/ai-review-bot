@@ -13333,10 +13333,14 @@ describe("buildReview reviewer tools", () => {
 		expect(openTools).toHaveBeenCalledTimes(1);
 		const files = openTools.mock.calls[0]?.[0] ?? [];
 		expect(files.map((f) => f.filename)).toContain("src/review.ts");
-		expect(mockRunToolAgent).toHaveBeenCalled();
+		expect(mockRunToolAgent).toHaveBeenCalledTimes(TIER1_SKILLS.length);
+		const deadlines = new Set(
+			mockRunToolAgent.mock.calls.map(([args]) => args.deadlineAtMs),
+		);
+		expect(deadlines.size).toBe(1);
+		expect([...deadlines][0]).toBeGreaterThan(Date.now());
 		for (const [args] of mockRunToolAgent.mock.calls) {
 			expect(args.tools).toBeDefined();
-			expect(args.deadlineAtMs).toBeGreaterThan(Date.now());
 			expect(args.signal).toBeDefined();
 		}
 		expect(opened.dispose).toHaveBeenCalledTimes(1);
@@ -13446,11 +13450,13 @@ describe("buildReview reviewer tools", () => {
 		REVIEWER_TUNING.toolLoop = true;
 		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 		const late = session();
+		let openSignal: AbortSignal | undefined;
 		const openTools = vi.fn(
-			() =>
-				new Promise<typeof late>((resolve) =>
-					setTimeout(() => resolve(late), 300),
-				),
+			(_files: PullFile[], signal?: AbortSignal) =>
+				new Promise<typeof late>((resolve) => {
+					openSignal = signal;
+					setTimeout(() => resolve(late), 300);
+				}),
 		);
 
 		await buildReview({
@@ -13461,6 +13467,7 @@ describe("buildReview reviewer tools", () => {
 		}).catch(() => undefined);
 
 		expect(mockRunToolAgent).not.toHaveBeenCalled();
+		expect(openSignal?.aborted).toBe(true);
 		await vi.waitFor(() => expect(late.dispose).toHaveBeenCalledTimes(1));
 		warn.mockRestore();
 	});

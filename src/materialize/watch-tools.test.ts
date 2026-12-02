@@ -7,6 +7,7 @@ import { buildEnv } from "./env.js";
 import { layoutFor } from "./paths.js";
 import { makeOrigin, type Origin } from "./test-fixture.js";
 import { watchToolOpener } from "./watch-tools.js";
+import { leaseWorktree } from "./worktree.js";
 
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
 
@@ -91,5 +92,38 @@ describe("watchToolOpener", () => {
 	it("opens nothing when the polled PR carries no base repo", async () => {
 		const open = watchToolOpener(backend, 1);
 		expect(await open(polled({ base: undefined }), [])).toBeNull();
+	});
+
+	it("disposes its own session and returns null when the caller stopped waiting", async () => {
+		const open = watchToolOpener(backend, 1);
+		const abandoned = new AbortController();
+		const opening = open(polled(), [], abandoned.signal);
+		abandoned.abort();
+		expect(await opening).toBeNull();
+		const lease = await leaseWorktree(
+			{
+				layout: backend.layout,
+				env: backend.env,
+				repoId: 5,
+				url: origin.url,
+				defaultBranch: "main",
+			},
+			{ number: 2, mergeBase: baseSha },
+			1,
+		);
+		expect(lease).not.toBeNull();
+		await lease?.release();
+	});
+
+	it("drain waits for an opening that is still running", async () => {
+		const open = watchToolOpener(backend, 1);
+		let settled = false;
+		const opening = open(polled(), []).then((session) => {
+			settled = true;
+			return session;
+		});
+		await open.drain();
+		expect(settled).toBe(true);
+		await (await opening)?.dispose();
 	});
 });

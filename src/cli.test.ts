@@ -37,8 +37,9 @@ vi.mock("./materialize/local-backend.js", async (orig) => {
 	const actual = await orig<typeof import("./materialize/local-backend.js")>();
 	return { ...actual, startLocalBackend: vi.fn() };
 });
+const drain = vi.hoisted(() => vi.fn(async () => {}));
 vi.mock("./materialize/watch-tools.js", () => ({
-	watchToolOpener: vi.fn(() => "opener"),
+	watchToolOpener: vi.fn(() => Object.assign(() => null, { drain })),
 }));
 vi.mock("./pricing.js", async (orig) => {
 	const actual = await orig<typeof import("./pricing.js")>();
@@ -206,6 +207,7 @@ describe("cmdWatch reviewer tools", () => {
 			.mockReset()
 			.mockResolvedValue({ cycles: 1, reason: "merged" });
 		stop.mockClear();
+		drain.mockClear();
 		vi.mocked(startLocalBackend)
 			.mockReset()
 			.mockResolvedValue({ layout: {}, env: {}, stop } as never);
@@ -235,8 +237,14 @@ describe("cmdWatch reviewer tools", () => {
 		await cmdWatch(args);
 
 		expect(watchToolOpener).toHaveBeenCalledWith(expect.anything(), 5);
-		expect(vi.mocked(watchPr).mock.calls[0]?.[0].openTools).toBe("opener");
+		expect(vi.mocked(watchPr).mock.calls[0]?.[0].openTools).toBeTypeOf(
+			"function",
+		);
+		expect(drain).toHaveBeenCalledTimes(1);
 		expect(stop).toHaveBeenCalledTimes(1);
+		expect(drain.mock.invocationCallOrder[0]).toBeLessThan(
+			stop.mock.invocationCallOrder[0] ?? 0,
+		);
 	});
 
 	it("leaves Ctrl-C alone when there is no backend, and removes its handlers after a backend run", async () => {

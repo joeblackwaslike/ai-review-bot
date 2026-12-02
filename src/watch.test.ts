@@ -109,10 +109,12 @@ describe("watchPr", () => {
 
 		await watchPr({ ...base, openTools });
 		const bound = submitReview.mock.calls[0]?.[0].openTools;
-		expect(await bound([])).toBe(session);
+		const signal = new AbortController().signal;
+		expect(await bound([], signal)).toBe(session);
 		expect(openTools).toHaveBeenCalledWith(
 			expect.objectContaining({ head: { sha: "sha9" } }),
 			[],
+			signal,
 		);
 
 		submitReview.mockClear();
