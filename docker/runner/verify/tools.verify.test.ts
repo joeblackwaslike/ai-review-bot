@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { TOOL_VERSIONS } from "../../../src/materialize/tool-versions.js";
@@ -90,6 +91,13 @@ describe("runner image serena", () => {
 	const HOME = "/opt/ai-review-bot/serena-home";
 	const TS_LS = `${HOME}/language_servers/static/TypeScriptLanguageServer/ts-lsp/node_modules`;
 	const verifyDir = import.meta.dirname;
+	const renderedConfig = () =>
+		readFileSync(path.resolve(verifyDir, "../serena-config.yml"), "utf8")
+			.replace("@TYPESCRIPT_VERSION@", TOOL_VERSIONS.typescript)
+			.replace(
+				"@TYPESCRIPT_LANGUAGE_SERVER_VERSION@",
+				TOOL_VERSIONS.typescriptLanguageServer,
+			);
 	const sampleDir = path.resolve(verifyDir, "../sample");
 
 	it("serena home holds the bot config with an empty trusted_project_path_patterns", async () => {
@@ -98,7 +106,9 @@ describe("runner image serena", () => {
 		expect(result.stdout).toMatch(/^trusted_project_path_patterns: \[\]$/m);
 		expect(result.stdout).toMatch(/^web_dashboard: false$/m);
 		expect(result.stdout).toMatch(/^web_dashboard_open_on_launch: false$/m);
-		expect(result.stdout).not.toContain("@");
+		expect(result.stdout).toMatch(/^gui_log_window: false$/m);
+		expect(result.stdout).not.toContain("auth_secret");
+		expect(result.stdout).toBe(renderedConfig());
 	});
 
 	it("serena home has the pinned language servers at fixed paths", async () => {

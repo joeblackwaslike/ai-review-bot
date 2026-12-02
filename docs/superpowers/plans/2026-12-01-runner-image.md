@@ -86,7 +86,7 @@
 
 **Interfaces:**
 - Consumes: `runDocker`, `RUNNER_IMAGE`, pins from Task 1.
-- Produces: `/opt/ai-review-bot/serena` (Serena in its own uv environment), `/opt/ai-review-bot/serena-home` (config plus language servers), Pyright and typescript-language-server at fixed paths under `/opt`. Task 5 consumes the exact Serena launch command and the language-server path setting names, which this task records in a Findings section at the end of this task.
+- Produces: `/opt/ai-review-bot/serena` (Serena in its own uv environment), `/opt/ai-review-bot/serena-home` (config plus language servers), Pyright at `/opt/ai-review-bot/pyright` (the TypeScript language server lives in the Serena home). Task 5 consumes the exact Serena launch command and the language-server path setting names, which this task records in a Findings section at the end of this task.
 
 - [ ] **Step 1: Spike.** In a throwaway container from `runner:dev` with network on, install the pinned Serena and answer: the headless launch command and a way to do a symbol lookup from the command line, the key names for `trusted_project_path_patterns`, `web_dashboard`, `ls_specific_settings` and the language-server path settings, and whether Pyright can be launched from a fixed path instead of `uvx`. Write the answers into this task's Findings section. If Serena cannot be pointed at fixed language-server paths, stop and report, because the offline design depends on it.
 - [ ] **Step 2: Write the failing tests:** `serena home holds the bot config with an empty trusted_project_path_patterns`, `serena home has the pinned language servers at fixed paths`, `serena launches with an empty uv cache and no network`.

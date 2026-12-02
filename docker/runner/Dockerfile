@@ -62,7 +62,7 @@ RUN export UV_PYTHON_INSTALL_DIR=/opt/ai-review-bot/python UV_PYTHON_DOWNLOADS=n
  && npm install --prefix /opt/ai-review-bot/pyright --no-audit --no-fund "pyright@${PYRIGHT_VERSION}" \
  && mkdir -p "${SERENA_HOME}" \
  && cp /tmp/serena-config.rendered "${SERENA_HOME}/serena_config.yml" \
- && /opt/ai-review-bot/serena/bin/serena download-ls-dependencies typescript python \
+ && /opt/ai-review-bot/serena/bin/serena download-ls-dependencies typescript \
  && cp /tmp/serena-config.rendered "${SERENA_HOME}/serena_config.yml" \
  && rm -rf /root/.npm /root/.cache /tmp/serena-config.yml /tmp/serena-config.rendered \
  && chown -R root:root /opt/ai-review-bot/serena /opt/ai-review-bot/pyright /opt/ai-review-bot/serena-home \
