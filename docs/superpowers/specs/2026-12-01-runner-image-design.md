@@ -1,0 +1,94 @@
+# Runner image and bring-up verification
+
+Bead: ai-review-bot-t5ef. Parent epic: ai-review-bot-to32. Source spec: `docs/architecture/repo-materialization-caching-and-dependencies.md` section 4 and every item marked Verify.
+
+## Intent
+
+The job layer (git cache, worktrees, ripgrep, uv and pnpm installs, Serena) is merged and runs on a developer machine. It has never run in the environment production uses. This bead builds the one Linux image that environment boots from, and proves the pieces work inside it with no network. q8gu (orchestration), gm2e (network policy) and t0c.24 (Serena on Vercel) all build on it, so none of them can start before it exists.
+
+## Goals
+
+- One image, `ai-review-bot-runner`, built `linux/amd64` from `joeblackwaslike/debian:trixie`. Every tool is pinned to an exact version.
+- Contents: git 2.49 or newer, ripgrep, uv, pnpm 12.25.1, Node LTS, GNU `timeout`, CPython versions under `/opt/ai-review-bot/python`, Serena at a pinned version, and a pre-built Serena home at `/opt/ai-review-bot/serena-home` holding every language server Serena would otherwise install on first use.
+- CI builds the image and, inside it with `--network none`, runs the pnpm hardening suite, the `node-install` tests, and a Serena session against a small Python plus TypeScript sample project.
+- Each Verify item in the source spec ends up answered in that doc or recorded in a bead.
+- The same image is pushed once to Vercel Container Registry and a real sandbox boots from it.
+
+## Non-goals
+
+- Orchestration, slots, retries and cancellation (q8gu).
+- Firewall policy, credential injection and the install-phase egress allowlist (gm2e).
+- Seeding a per-worktree Serena home. That is job-layer code (spec section 11), not image content.
+- A local-development image. The source spec keeps Nix and Homebrew for local runs.
+- Pushing to Vercel Container Registry from CI.
+
+## Anti-goals
+
+- Anything fetched from the network after the image is built. A tool that needs a runtime download means the image is wrong.
+- Weakening a pnpm flag to make a test pass. The spec's fallback is the newest pnpm 11.x, never a weaker argv.
+- An image that boots in Docker but that Vercel Container Registry cannot prepare as `linux/amd64`.
+
+## Constraints
+
+- Vercel runs no `ENTRYPOINT` or `CMD` from a custom image. Every process starts through `runCommand`, and commands start in the Dockerfile's `WORKDIR` or `/`.
+- The image needs `/bin/bash`. Checked on the base: present at `/usr/bin/bash`, the image runs as root, and has no `sudo` or `curl`.
+- Debian trixie ships git 2.47.3, below the 2.49 floor. git has to come from somewhere else.
+- Versions live in `src/materialize/tool-versions.ts` today (pnpm only). The Dockerfile must read from that file, not repeat the numbers.
+
+## Approaches considered
+
+1. Multi-stage Dockerfile on the Debian base (chosen). A builder stage compiles git from a pinned, checksummed source tarball. The final stage installs ripgrep and coreutils from apt, and uv, pnpm, Node and Serena from pinned upstream releases. It matches how Vercel documents custom images and uses the base you picked.
+2. Nix-built image. Same pins, reproducible by construction, and matches the local setup the spec describes. Rejected: it adds a toolchain this repo doesn't use and a second way to build the image, and the checksum pins already give the same reproducibility.
+3. Extend `vercel/sandbox/ubuntu`. What the source spec assumed. Rejected: you chose the Debian base, and the docs don't require the Vercel one.
+
+## Design
+
+- Location. `docker/runner/Dockerfile` plus `docker/runner/build.ts`, a script that reads `TOOL_VERSIONS` and passes each value as a `--build-arg`. `TOOL_VERSIONS` grows to cover git, uv, Node, Serena and the language servers, so one file is the source of truth.
+- git. Check `trixie-backports` first for 2.49 or newer. If it isn't there, build from the upstream tarball with a pinned sha256, in a builder stage, and copy only the install tree into the final image.
+- Python. uv installs the CPython versions into `/opt/ai-review-bot/python` at build time. The set is 3.11, 3.12 and 3.13 (my call; widen when a target repo needs another). `UV_PYTHON_DOWNLOADS=never` is part of the runtime base environment, so a missing version fails fast.
+- Serena home. At build time, run Serena once against `docker/runner/sample/` (a tiny Python and TypeScript project) with `SERENA_HOME=/opt/ai-review-bot/serena-home`, language-server versions pinned in `ls_specific_settings`. The bot-owned `serena_config.yml` from spec section 11 is written into that home.
+- Permissions. Everything under `/opt/ai-review-bot` is root-owned and world-readable, not world-writable. Which user a sandbox runs commands as is a Verify item, and the permissions are chosen so any user can read and none can write.
+- Base environment. The image does not set `ENV` for the spec's base environment. The job layer passes it explicitly to every command, as the spec requires.
+- CI. A new `runner-image` job, path-filtered to `docker/` and `src/materialize/`. It builds with `docker buildx build --platform linux/amd64 --load`, then runs three commands in the image with `--network none`: the hardening suite, the `node-install` tests, and the Serena sample session. It does not push.
+- Registry. ai-listings pushes its image to GHCR, but Vercel Sandbox pulls custom images only from Vercel Container Registry, so VCR is the one registry here. A GHCR copy would add a second place to keep in sync for no use.
+- Vercel push and boot. A manual step, run once at the end of the bead: `vercel vcr build docker . ai-review-bot-runner:<tag> --push`, wait for VCR to report Ready, then boot a sandbox from it with the Vercel CLI and run `git --version`, `rg --version`, `pnpm --version` and `uv --version`. The CLI subcommands for this get checked against the installed CLI before use.
+
+## Verify items
+
+Answered locally, in the image, by the CI job:
+
+- pnpm hardening flags on 12.25.1 (done in #167, re-run in the image).
+- `--ignore-pnpmfile` and pnpmfiles that arrive through `configDependencies`.
+- `uv sync` on a uv workspace with sparse checkout.
+- Serena key names against the pinned version's templates.
+- The four Serena trust checks in spec section 11 (tsserver from Serena's own install, no workspace plugins, Automatic Type Acquisition off, Pyright on the bot's interpreter).
+
+Answered only by a live sandbox, recorded as one follow-up bead (child of the epic) that lists each question, the test to run, and the bead it blocks:
+
+- TLS behind header injection, one request per client (git, uv, the Python model SDK, pnpm). Blocks gm2e.
+- Sandbox vCPU and memory limits. Blocks q8gu admission sizing.
+- The 24-hour session cap. Blocks q8gu rotation.
+- Whether the Python Workflow SDK covers sleep, cancellation and compensation steps. Blocks q8gu.
+- Exact firewall policy syntax for method matching and `Host` pinning. Blocks gm2e.
+- Which user commands run as in a custom image. Checked in the boot step above if the CLI exposes it.
+
+## Acceptance
+
+- `docker/runner/build.ts` builds the image on a clean machine from the pins in `tool-versions.ts`.
+- The CI `runner-image` job is green: hardening suite, `node-install` tests and the Serena sample session pass with `--network none`.
+- Every local Verify item above has an answer in the source spec or a bead.
+- The image is in VCR with status Ready, and a sandbox booted from it prints the four tool versions.
+- The sandbox-only Verify items are in one bead.
+
+## Left to the builder
+
+- Exact Node LTS, Serena, uv and language-server versions, chosen at build time and written to `tool-versions.ts`.
+- How the build script caches layers in CI.
+- The contents of the sample Python and TypeScript project, as long as it exercises both language servers.
+
+## Calls I made (change any of these)
+
+- Base is your Debian image; the source spec's Ubuntu line gets updated to match.
+- CPython 3.11, 3.12 and 3.13.
+- CI builds and tests but does not push; the VCR push is manual, once.
+- Sandbox-only Verify items become one bead instead of a blocker for this one.
