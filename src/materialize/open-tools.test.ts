@@ -2,12 +2,23 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as checkoutEnv from "../reviewer-tools/checkout-env.js";
 import type { CacheContext } from "./cache.js";
 import { buildEnv } from "./env.js";
 import { openToolsForPr } from "./open-tools.js";
 import { layoutFor } from "./paths.js";
 import { makeOrigin, type Origin } from "./test-fixture.js";
-import { leaseWorktree } from "./worktree.js";
+import { leaseWorktree, updateWorktree } from "./worktree.js";
+
+vi.mock("./worktree.js", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("./worktree.js")>();
+	return { ...actual, updateWorktree: vi.fn(actual.updateWorktree) };
+});
+vi.mock("../reviewer-tools/checkout-env.js", async (importOriginal) => {
+	const actual =
+		await importOriginal<typeof import("../reviewer-tools/checkout-env.js")>();
+	return { ...actual, toolEnvForCheckout: vi.fn(actual.toolEnvForCheckout) };
+});
 
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
 
@@ -83,5 +94,96 @@ describe("openToolsForPr", () => {
 	it("opens nothing when the head SHA is gone from the remote", async () => {
 		const gone = await openToolsForPr(ctx, pr({ headSha: "f".repeat(40) }), []);
 		expect(gone).toBeNull();
+	});
+
+	it("reads the merge base as the base side when the base branch has moved on", async () => {
+		await origin.branch("main", baseSha);
+		const tipSha = await origin.commit({ "a.txt": "tip\n" }, "main moved");
+		const session = await openToolsForPr(ctx, pr({ baseSha: tipSha }), []);
+		const base = await session?.env.blobs.read("base", "a.txt");
+		expect(base).toMatchObject({ kind: "text", text: "base\n" });
+		await session?.dispose();
+	});
+
+	it("opens nothing when every pooled worktree is leased", async () => {
+		const first = await openToolsForPr(ctx, pr(), []);
+		const second = await openToolsForPr(ctx, pr({ number: 2 }), []);
+		const third = await openToolsForPr(ctx, pr({ number: 3 }), []);
+		expect(first).not.toBeNull();
+		expect(second).not.toBeNull();
+		expect(third).toBeNull();
+		await first?.dispose();
+		await second?.dispose();
+	});
+
+	it("opens nothing and frees the lease when the worktree checkout is broken", async () => {
+		vi.mocked(updateWorktree).mockResolvedValueOnce({
+			status: "worktree_broken",
+			error: new Error("checkout failed") as never,
+		});
+		expect(await openToolsForPr(ctx, pr(), [])).toBeNull();
+		const after = await leaseWorktree(
+			ctx,
+			{ number: 2, mergeBase: baseSha },
+			1,
+		);
+		expect(after).not.toBeNull();
+		await after?.release();
+	});
+
+	it("frees the lease and rethrows when updating the worktree throws", async () => {
+		vi.mocked(updateWorktree).mockRejectedValueOnce(new Error("disk full"));
+		await expect(openToolsForPr(ctx, pr(), [])).rejects.toThrow("disk full");
+		const after = await leaseWorktree(
+			ctx,
+			{ number: 2, mergeBase: baseSha },
+			1,
+		);
+		expect(after).not.toBeNull();
+		await after?.release();
+	});
+
+	it("frees the lease and rethrows when building the tools throws", async () => {
+		vi.mocked(checkoutEnv.toolEnvForCheckout).mockImplementationOnce(() => {
+			throw new Error("tools failed");
+		});
+		await expect(openToolsForPr(ctx, pr(), [])).rejects.toThrow("tools failed");
+		const after = await leaseWorktree(
+			ctx,
+			{ number: 2, mergeBase: baseSha },
+			1,
+		);
+		expect(after).not.toBeNull();
+		await after?.release();
+	});
+
+	it("releases the lease even when disposing the tools throws", async () => {
+		vi.mocked(checkoutEnv.toolEnvForCheckout).mockImplementationOnce(
+			(checkout, files, signal) => ({
+				...checkoutEnv.toolEnvForCheckout(checkout, files, signal),
+				dispose: async () => {
+					throw new Error("rm failed");
+				},
+			}),
+		);
+		const session = await openToolsForPr(ctx, pr(), []);
+		await expect(session?.dispose()).rejects.toThrow("rm failed");
+		const after = await leaseWorktree(
+			ctx,
+			{ number: 2, mergeBase: baseSha },
+			1,
+		);
+		expect(after).not.toBeNull();
+		await after?.release();
+	});
+
+	it("logs why no tools were opened", async () => {
+		const log = vi.spyOn(console, "log").mockImplementation(() => {});
+		await openToolsForPr(ctx, pr({ trusted: false }), []);
+		expect(log).toHaveBeenCalledWith("reviewer tools not opened", {
+			pr: 1,
+			reason: "author is not trusted",
+		});
+		log.mockRestore();
 	});
 });

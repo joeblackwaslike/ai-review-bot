@@ -13337,6 +13337,7 @@ describe("buildReview reviewer tools", () => {
 		for (const [args] of mockRunToolAgent.mock.calls) {
 			expect(args.tools).toBeDefined();
 			expect(args.deadlineAtMs).toBeGreaterThan(Date.now());
+			expect(args.signal).toBeDefined();
 		}
 		expect(opened.dispose).toHaveBeenCalledTimes(1);
 	});
@@ -13349,6 +13350,20 @@ describe("buildReview reviewer tools", () => {
 
 		expect(openTools).not.toHaveBeenCalled();
 		expect(mockRunToolAgent).not.toHaveBeenCalled();
+		expect(mockGenerateObject).toHaveBeenCalled();
+	});
+
+	it("reviews diff-only with the flag on when the caller supplies no openTools", async () => {
+		REVIEWER_TUNING.toolLoop = true;
+
+		const decision = await buildReview({
+			octokit: buildOctokit(),
+			...baseContext,
+		});
+
+		expect(decision).not.toBeNull();
+		expect(mockRunToolAgent).not.toHaveBeenCalled();
+		expect(mockGenerateObject).toHaveBeenCalled();
 	});
 
 	it("reviews from the diff alone when opening tools rejects", async () => {
@@ -13390,14 +13405,63 @@ describe("buildReview reviewer tools", () => {
 	it("disposes the tools even when the review throws afterwards", async () => {
 		REVIEWER_TUNING.toolLoop = true;
 		const opened = session();
-		mockGenerateObject.mockRejectedValue(new Error("summary down"));
+		mockRunToolAgent.mockRejectedValue(new Error("model down"));
+
+		await expect(
+			buildReview({
+				octokit: buildOctokit(),
+				...baseContext,
+				openTools: async () => opened,
+			}),
+		).rejects.toThrow("All review agents failed");
+
+		expect(opened.dispose).toHaveBeenCalledTimes(1);
+	});
+
+	it("still returns the review and logs when disposing the tools fails", async () => {
+		REVIEWER_TUNING.toolLoop = true;
+		const error = vi.spyOn(console, "error").mockImplementation(() => {});
+		const opened = {
+			env: toolEnv,
+			dispose: vi.fn(async () => {
+				throw new Error("rm failed");
+			}),
+		};
+
+		const decision = await buildReview({
+			octokit: buildOctokit(),
+			...baseContext,
+			openTools: async () => opened,
+		});
+
+		expect(decision).not.toBeNull();
+		expect(error).toHaveBeenCalledWith(
+			"reviewer tool session cleanup failed",
+			expect.any(Error),
+		);
+		error.mockRestore();
+	});
+
+	it("reviews from the diff alone and disposes a session that opens after the time budget", async () => {
+		REVIEWER_TUNING.toolLoop = true;
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const late = session();
+		const openTools = vi.fn(
+			() =>
+				new Promise<typeof late>((resolve) =>
+					setTimeout(() => resolve(late), 300),
+				),
+		);
 
 		await buildReview({
 			octokit: buildOctokit(),
 			...baseContext,
-			openTools: async () => opened,
+			agentBudgetMs: 100,
+			openTools,
 		}).catch(() => undefined);
 
-		expect(opened.dispose).toHaveBeenCalledTimes(1);
+		expect(mockRunToolAgent).not.toHaveBeenCalled();
+		await vi.waitFor(() => expect(late.dispose).toHaveBeenCalledTimes(1));
+		warn.mockRestore();
 	});
 });

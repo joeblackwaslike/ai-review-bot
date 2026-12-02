@@ -2216,19 +2216,48 @@ export async function buildReview(
 	}
 }
 
+const OPEN_TOOLS_TIMEOUT_MS = 60_000;
+
 async function openToolSession(
 	context: ReviewContext,
 	files: PullFile[],
 	sessions: ToolSession[],
+	deadlineAtMs: number,
 ): Promise<ToolSession | undefined> {
 	if (!REVIEWER_TUNING.toolLoop || !context.openTools) return undefined;
+	const budgetMs = Math.min(OPEN_TOOLS_TIMEOUT_MS, deadlineAtMs - Date.now());
+	if (budgetMs <= 0) {
+		console.warn("reviewer tools skipped: no time left before the deadline");
+		return undefined;
+	}
+	const opening = context.openTools(files);
+	let timer: NodeJS.Timeout | undefined;
+	const timedOut = new Promise<"timeout">((resolve) => {
+		timer = setTimeout(() => resolve("timeout"), budgetMs);
+	});
 	try {
-		const session = await context.openTools(files);
-		if (session) sessions.push(session);
-		return session ?? undefined;
+		const opened = await Promise.race([opening, timedOut]);
+		if (opened === "timeout") {
+			console.warn(
+				"reviewer tools timed out opening; reviewing from the diff",
+				{
+					budgetMs,
+				},
+			);
+			opening
+				.then((late) => late?.dispose())
+				.catch((err) => {
+					console.error("late reviewer tool session cleanup failed", err);
+				});
+			return undefined;
+		}
+		if (opened) sessions.push(opened);
+		return opened ?? undefined;
 	} catch (err) {
 		console.error("reviewer tools unavailable; reviewing from the diff", err);
 		return undefined;
+	} finally {
+		clearTimeout(timer);
 	}
 }
 
@@ -2890,9 +2919,15 @@ async function buildReviewInner(
 		agentBudgetMs: context.agentBudgetMs,
 		requestStartedAtMs: context.requestStartedAtMs,
 	});
-	const toolSession = await openToolSession(context, files, toolSessions);
+	const toolSession = await openToolSession(
+		context,
+		files,
+		toolSessions,
+		deadline,
+	);
 	const logSetup = deadline <= agentStartMs ? console.warn : console.log;
 	logSetup("review setup done", {
+		tools: toolSession !== undefined,
 		...(context.requestStartedAtMs !== undefined && {
 			setupMs: agentStartMs - context.requestStartedAtMs,
 		}),

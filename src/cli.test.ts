@@ -33,6 +33,13 @@ vi.mock("./watch.js", async (orig) => {
 	const actual = await orig<typeof import("./watch.js")>();
 	return { ...actual, watchPr: vi.fn() };
 });
+vi.mock("./materialize/local-backend.js", async (orig) => {
+	const actual = await orig<typeof import("./materialize/local-backend.js")>();
+	return { ...actual, startLocalBackend: vi.fn() };
+});
+vi.mock("./materialize/watch-tools.js", () => ({
+	watchToolOpener: vi.fn(() => "opener"),
+}));
 vi.mock("./pricing.js", async (orig) => {
 	const actual = await orig<typeof import("./pricing.js")>();
 	return {
@@ -75,8 +82,11 @@ import {
 } from "./cli-creds.js";
 import { getConfig, getOpenAIAppConfig } from "./config.js";
 import { installationApp, installationOctokit } from "./improve/octokit.js";
+import { startLocalBackend } from "./materialize/local-backend.js";
+import { watchToolOpener } from "./materialize/watch-tools.js";
 import { clearPriceTable, priceTableSize, primePrices } from "./pricing.js";
 import { runReplay } from "./replay/command.js";
+import { REVIEWER_TUNING } from "./reviewer-tuning.js";
 import {
 	getReviewerAppConfig,
 	listReviewerIds,
@@ -166,6 +176,90 @@ describe("cmdAudit credential validation", () => {
 
 		expect(getConfig).not.toHaveBeenCalled();
 		expect(process.exit).not.toHaveBeenCalled();
+	});
+});
+
+describe("cmdWatch reviewer tools", () => {
+	const originalToolLoop = REVIEWER_TUNING.toolLoop;
+	const stop = vi.fn(async () => {});
+	const args = ["--pr", "5", "--repo", "o/r", "--reviewer", "claude"];
+
+	beforeEach(() => {
+		vi.mocked(listReviewerIds).mockReset().mockReturnValue(["claude"]);
+		vi.mocked(reviewerReadiness)
+			.mockReset()
+			.mockReturnValue({ ready: true, missing: [] });
+		vi.mocked(getReviewerAppConfig)
+			.mockReset()
+			.mockReturnValue({ appId: "a", privateKey: "k" } as never);
+		vi.mocked(installationApp)
+			.mockReset()
+			.mockResolvedValue({
+				app: {
+					getInstallationOctokit: vi
+						.fn()
+						.mockResolvedValue({ request: vi.fn() }),
+				} as never,
+				installationId: 1,
+			});
+		vi.mocked(watchPr)
+			.mockReset()
+			.mockResolvedValue({ cycles: 1, reason: "merged" });
+		stop.mockClear();
+		vi.mocked(startLocalBackend)
+			.mockReset()
+			.mockResolvedValue({ layout: {}, env: {}, stop } as never);
+		vi.mocked(watchToolOpener).mockClear();
+		vi.spyOn(console, "log").mockImplementation(() => {});
+		vi.spyOn(console, "error").mockImplementation(() => {});
+	});
+
+	afterEach(() => {
+		REVIEWER_TUNING.toolLoop = originalToolLoop;
+	});
+
+	it("starts no backend and passes no openTools while the tool loop is off", async () => {
+		REVIEWER_TUNING.toolLoop = false;
+
+		await cmdWatch(args);
+
+		expect(startLocalBackend).not.toHaveBeenCalled();
+		expect(vi.mocked(watchPr).mock.calls[0]?.[0]).not.toHaveProperty(
+			"openTools",
+		);
+	});
+
+	it("starts the backend, hands watch an opener for the PR, and stops the backend after", async () => {
+		REVIEWER_TUNING.toolLoop = true;
+
+		await cmdWatch(args);
+
+		expect(watchToolOpener).toHaveBeenCalledWith(expect.anything(), 5);
+		expect(vi.mocked(watchPr).mock.calls[0]?.[0].openTools).toBe("opener");
+		expect(stop).toHaveBeenCalledTimes(1);
+	});
+
+	it("stops the backend when watch throws, and keeps the watch error", async () => {
+		REVIEWER_TUNING.toolLoop = true;
+		vi.mocked(watchPr).mockRejectedValue(new Error("poll failed"));
+		stop.mockRejectedValueOnce(new Error("lock release failed"));
+
+		await expect(cmdWatch(args)).rejects.toThrow("poll failed");
+
+		expect(stop).toHaveBeenCalledTimes(1);
+	});
+
+	it("watches from the diff alone when the backend cannot start", async () => {
+		REVIEWER_TUNING.toolLoop = true;
+		vi.mocked(startLocalBackend).mockRejectedValue(
+			new Error("local backend already running"),
+		);
+
+		await cmdWatch(args);
+
+		expect(vi.mocked(watchPr).mock.calls[0]?.[0]).not.toHaveProperty(
+			"openTools",
+		);
 	});
 });
 

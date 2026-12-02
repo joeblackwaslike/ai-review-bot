@@ -17,7 +17,20 @@ export function watchToolOpener(
 ): (pr: PolledPullRequest, files: PullFile[]) => Promise<ToolSession | null> {
 	return async (pr, files) => {
 		const repo = pr.base?.repo;
-		if (!pr.base || !repo || repo.private !== false) return null;
+		if (!pr.base || !repo) {
+			console.log("reviewer tools not opened", {
+				pr: pullNumber,
+				reason: "polled PR has no base repository",
+			});
+			return null;
+		}
+		if (repo.private !== false) {
+			console.log("reviewer tools not opened", {
+				pr: pullNumber,
+				reason: "private repositories are not supported yet",
+			});
+			return null;
+		}
 		const ctx: CacheContext = {
 			layout: backend.layout,
 			env: backend.env,

@@ -21,53 +21,74 @@ export interface ToolPr {
 	trusted: boolean;
 }
 
+function notOpened(pr: ToolPr, reason: string): null {
+	console.log("reviewer tools not opened", { pr: pr.number, reason });
+	return null;
+}
+
+const releaseQuietly = (wt: { release(): Promise<void> }) =>
+	wt.release().catch((err) => {
+		console.error("worktree lease release failed", err);
+	});
+
 /**
  * Checks out a PR into the worktree pool and opens reviewer tools over it. Returns null
  * when the PR should be reviewed from the diff alone: untrusted author, a head SHA the
  * remote no longer has, no merge base, a full pool, or a checkout that did not complete.
- * `dispose` removes the base-side worktree and releases the lease.
+ * Each of those logs its reason. The tools' base side is the merge base, the commit the
+ * PR's diff is anchored to, not the current tip of the base branch. `dispose` removes the
+ * base-side worktree and always releases the lease.
  */
 export async function openToolsForPr(
 	ctx: CacheContext,
 	pr: ToolPr,
 	files: PullFile[],
 ): Promise<ToolSession | null> {
-	if (!pr.trusted) return null;
+	if (!pr.trusted) return notOpened(pr, "author is not trusted");
 	await ensureCache(ctx);
 	const fetched = await fetchPr(ctx, pr);
-	if (fetched.status === "stale") return null;
+	if (fetched.status === "stale") return notOpened(pr, "head SHA is gone");
 	const mergeBase = await resolveMergeBase(ctx, pr.baseSha, pr.headSha);
-	if (mergeBase === null) return null;
+	if (mergeBase === null) return notOpened(pr, "no merge base");
 	const wt = await leaseWorktree(
 		ctx,
 		{ number: pr.number, mergeBase },
 		MAX_WORKTREES,
 	);
-	if (wt === null) return null;
+	if (wt === null) return notOpened(pr, "worktree pool is full");
+	let session: ToolSession;
 	try {
 		const updated = await updateWorktree(wt, ctx, {
 			headSha: pr.headSha,
 			mergeBase,
 			prNumber: pr.number,
-			untrusted: false,
+			untrusted: true,
 		});
 		if (updated.status !== "ok") {
-			await wt.release();
-			return null;
+			await releaseQuietly(wt);
+			return notOpened(pr, `worktree checkout failed: ${updated.status}`);
 		}
-		const session = toolEnvForCheckout(
-			{ path: wt.path, baseSha: pr.baseSha, headSha: pr.headSha },
+		session = toolEnvForCheckout(
+			{
+				path: wt.path,
+				baseSha: mergeBase,
+				headSha: pr.headSha,
+				scratchDir: ctx.layout.tmpDir,
+			},
 			files,
 		);
-		return {
-			env: session.env,
-			dispose: async () => {
-				await session.dispose();
-				await wt.release();
-			},
-		};
 	} catch (err) {
-		await wt.release().catch(() => undefined);
+		await releaseQuietly(wt);
 		throw err;
 	}
+	return {
+		env: session.env,
+		dispose: async () => {
+			try {
+				await session.dispose();
+			} finally {
+				await wt.release();
+			}
+		},
+	};
 }

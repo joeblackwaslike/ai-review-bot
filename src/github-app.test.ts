@@ -212,6 +212,20 @@ describe("maybeSubmitReview", () => {
 			expect(kvStore.size).toBe(0);
 		});
 
+		it("passes openTools into buildReview only when the caller supplies it", async () => {
+			const { app } = buildMockApp();
+			const openTools = vi.fn(async () => null);
+
+			await maybeSubmitReview({ app, ...baseArgs, openTools });
+			expect(mockBuildReview.mock.calls[0]?.[0].openTools).toBe(openTools);
+
+			mockBuildReview.mockClear();
+			await maybeSubmitReview({ app, ...baseArgs, force: true });
+			expect(mockBuildReview.mock.calls[0]?.[0]).not.toHaveProperty(
+				"openTools",
+			);
+		});
+
 		it("passes the repo overrides and note into buildReview", async () => {
 			mockFetchRepoConfig.mockResolvedValue({
 				config: {

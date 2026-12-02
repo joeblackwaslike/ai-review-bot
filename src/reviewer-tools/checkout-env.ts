@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -11,11 +11,14 @@ import type { SymbolBackend } from "./types.js";
 
 const git = promisify(execFile);
 
-/** A checkout of the PR head at `path`, with the SHAs of both sides of the diff. */
+const BASE_WORKTREE_TIMEOUT_MS = 60_000;
+
+/** A checkout of the PR head at `path`, with the SHAs of both sides of the diff. The base-side worktree is built under `scratchDir` when given, else the OS temp directory. */
 export interface Checkout {
 	path: string;
 	baseSha: string;
 	headSha: string;
+	scratchDir?: string;
 }
 
 /** Tools plus the cleanup that releases what they hold; call `dispose` once the review ends. */
@@ -39,11 +42,15 @@ const renames = (files: PullFile[]): Map<string, string> =>
 	);
 
 async function addBaseWorktree(checkout: Checkout): Promise<string> {
-	const dir = await mkdtemp(join(tmpdir(), "ai-review-base-"));
+	const parent = checkout.scratchDir ?? tmpdir();
+	await mkdir(parent, { recursive: true });
+	const dir = await mkdtemp(join(parent, "ai-review-base-"));
 	try {
 		await git("git", ["worktree", "add", "--detach", dir, checkout.baseSha], {
 			cwd: checkout.path,
 			env: isolatedEnv(),
+			timeout: BASE_WORKTREE_TIMEOUT_MS,
+			killSignal: "SIGKILL",
 		});
 	} catch (err) {
 		await rm(dir, { recursive: true, force: true });
@@ -72,7 +79,10 @@ export function toolEnvForCheckout(
 		ws: {
 			headRoot: checkout.path,
 			baseRoot: () => {
-				base ??= addBaseWorktree(checkout);
+				base ??= addBaseWorktree(checkout).catch((err) => {
+					base = undefined;
+					throw err;
+				});
 				return base;
 			},
 			renamedFrom: (path) => renamed.get(path),

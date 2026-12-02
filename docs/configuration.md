@@ -86,7 +86,7 @@ These flags live in `REVIEWER_TUNING` in `src/reviewer-tuning.ts` and are outsid
 - `diffModel` (off by default) adds computed diff-model notes (moves, renames, mechanical changes, stated intent) to the reviewer prompt.
 - `toolLoop` (off by default) runs each agent as a tool loop that can read the repository (`read_file`, `search` and the symbol tools) instead of one diff-only call. Findings that rest on a tool call cite it in `evidence`, and the posted comment shows that line in italics after it is checked against the call's results.
 
-  The flag does nothing in production yet. The production dispatch does not pass `tools`, `deadline` or `flush` to the agents, so every agent still makes the single diff-only call until the job-layer wiring lands.
+  The flag only takes effect in `ai-review watch`. With it on, watch starts the local backend, checks out the PR into the worktree pool and gives every agent the tools over that checkout, with the shared agent deadline. A review runs diff-only, and logs `reviewer tools not opened` with the reason, when the PR author is not an owner, member or collaborator, when the repository is private, when the head SHA is gone, when the worktree pool is full or the checkout fails, or when opening the tools takes longer than 60 seconds. The hosted webhook path never opens tools. Only the lexical symbol tools are available.
 
   Exposure: `read_file` and `search` can read any committed file in the repository, including files such as `.env`. Turning the flag on therefore sends committed secrets to the model provider. A path denylist is a follow-up.
 
