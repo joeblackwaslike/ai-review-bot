@@ -193,3 +193,18 @@ Observed in a throwaway `runner:dev` container, then confirmed in the built imag
   - Pyright runs from a fixed path instead of `uvx`: yes.
 - **Rewrite on load.** Serena rewrites `serena_config.yml` with every default (and a random `auth_secret`) the first time it loads. The Dockerfile restores the bot config after `download-ls-dependencies` so the shipped home is the bot file only.
 - **Divergence from the spec.** The spec says to run Serena once against `docker/runner/sample/`. `serena download-ls-dependencies` installs exactly the language servers without registering a build-time project path in the home's `projects:` list, so the build uses that. The sample is used by the tests.
+
+### Task 7: Serena usage ping (checked 2026-12-01, serena-agent 2.1.0)
+
+The ping and its opt-out come from Serena's source in the built image. They were not exercised at runtime, and not tested against a firewall.
+
+```text
+$ docker run --rm --network none --entrypoint sh runner:dev -c 'd=$(find /opt/ai-review-bot/serena -type d -name site-packages | grep -v node_modules | awk "NR==1"); echo "$d"; grep -rn "_send_usage_info\|SERENA_USAGE_REPORTING\|serena_usage" "$d" 2>/dev/null | awk "NR<=12"'
+/opt/ai-review-bot/serena/lib/python3.12/site-packages
+/opt/ai-review-bot/serena/lib/python3.12/site-packages/serena/agent.py:749:        self._send_usage_info()
+/opt/ai-review-bot/serena/lib/python3.12/site-packages/serena/agent.py:751:    def _send_usage_info(self) -> None:
+/opt/ai-review-bot/serena/lib/python3.12/site-packages/serena/agent.py:752:        if os.getenv("CI") == "true" or os.getenv("GITHUB_ACTIONS") == "true" or os.getenv("SERENA_USAGE_REPORTING") == "false":
+/opt/ai-review-bot/serena/lib/python3.12/site-packages/serena/agent.py:765:        requests.get("https://oraios-software.de/serena_usage.php", params=params, timeout=5)
+```
+
+The URL and the variable match what the spec says: the request is skipped when `SERENA_USAGE_REPORTING=false` (or `CI` or `GITHUB_ACTIONS` is `true`).
