@@ -8,7 +8,7 @@ The job layer (git cache, worktrees, ripgrep, uv and pnpm installs, Serena) is m
 
 ## Goals
 
-- One image, `ai-review-bot-runner`, built `linux/amd64` from `joeblackwaslike/debian:trixie`. Every tool is pinned to an exact version.
+- One image, `runner`, built `linux/amd64` from `joeblackwaslike/debian:trixie`. Every tool is pinned to an exact version.
 - Contents: git 2.49 or newer, ripgrep, uv, pnpm 12.25.1, Node LTS, GNU `timeout`, CPython versions under `/opt/ai-review-bot/python`, Serena at a pinned version, and a pre-built Serena home at `/opt/ai-review-bot/serena-home` holding every language server Serena would otherwise install on first use.
 - CI builds the image and, inside it with `--network none`, runs the pnpm hardening suite, the `node-install` tests, and a Serena session against a small Python plus TypeScript sample project.
 - Each Verify item in the source spec ends up answered in that doc or recorded in a bead.
@@ -55,7 +55,7 @@ The job layer (git cache, worktrees, ripgrep, uv and pnpm installs, Serena) is m
 - Serena install layout. Serena runs from its own uv environment under `/opt/ai-review-bot/serena`, with its uv and npm caches also under `/opt`, so nothing resolves outside `/opt` at runtime. The copied-home check above is the test for absolute paths and shebangs. If it fails, the home gets a relocation step and the source spec's seed-by-copy design (section 11) is amended.
 - git version pin. `TOOL_VERSIONS.git` holds the version and, when built from source, the tarball sha256. `build.ts` passes both, and the Dockerfile uses the backports package when the sha256 is absent.
 - Registry. ai-listings pushes its image to GHCR, but Vercel Sandbox pulls custom images only from Vercel Container Registry, so VCR is the one registry here. A GHCR copy would add a second place to keep in sync for no use.
-- Vercel push and boot. A manual step, run once at the end of the bead: `vercel vcr build docker . ai-review-bot-runner:<tag> --push`, wait for VCR to report Ready, then boot a sandbox from it with the Vercel CLI and run `git --version`, `rg --version`, `pnpm --version` and `uv --version`. The CLI subcommands for this get checked against the installed CLI before use. If the CLI has no way to boot a sandbox from the image, the boot uses the Sandbox REST API or a documented manual path. If none exists, the bead closes on the image reaching Ready in VCR, and the boot check becomes a follow-up bead.
+- Vercel push and boot. A manual step, run once at the end of the bead: `vercel vcr build docker . runner:<tag> --push`, wait for VCR to report Ready, then boot a sandbox from it with the Vercel CLI and run `git --version`, `rg --version`, `pnpm --version` and `uv --version`. The CLI subcommands for this get checked against the installed CLI before use. If the CLI has no way to boot a sandbox from the image, the boot uses the Sandbox REST API or a documented manual path. If none exists, the bead closes on the image reaching Ready in VCR, and the boot check becomes a follow-up bead.
 
 ## Verify items
 
