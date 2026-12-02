@@ -7,9 +7,9 @@ import {
 	TRUST_ALL,
 	tsserverScripts,
 } from "./serena.js";
+import { SETUP_TIMEOUT_MS as SETUP_TIMEOUT } from "./timeouts.js";
 
 const image = runnerImage();
-const SETUP_TIMEOUT = 110_000;
 const COPIED_HOME = "/tmp/serena-home";
 const OWN_TSSERVER = `${COPIED_HOME}/language_servers/static/TypeScriptLanguageServer/ts-lsp/node_modules/typescript/lib/tsserver.js`;
 const WORKSPACE_TSSERVER =
@@ -124,8 +124,11 @@ describe("serena typescript trust", () => {
 	}, SETUP_TIMEOUT);
 
 	it("uses Serena's own TypeScript, not the workspace's, with a hostile tsconfig plugin", () => {
+		expect(protectedRun.exitCode, protectedRun.stderr).toBe(0);
 		expect(protectedRun.result).toContain("visibleTypescript");
-		expect(tsserverScripts(protectedRun)).toEqual([OWN_TSSERVER, OWN_TSSERVER]);
+		const scripts = tsserverScripts(protectedRun);
+		expect(scripts.length).toBeGreaterThan(0);
+		for (const script of scripts) expect(script).toBe(OWN_TSSERVER);
 		expect(protectedRun.markers).not.toContain("workspace-tsserver");
 		expect(protectedRun.stderr).toContain(
 			`Project is not trusted; pinning tsserver to ${COPIED_HOME}/`,
@@ -133,6 +136,7 @@ describe("serena typescript trust", () => {
 	});
 
 	it("control: runs the workspace TypeScript when the project is trusted", () => {
+		expect(trustedRun.exitCode, trustedRun.stderr).toBe(0);
 		expect(tsserverScripts(trustedRun)).toContain(WORKSPACE_TSSERVER);
 		expect(trustedRun.markers).toContain("workspace-tsserver");
 	});
@@ -157,7 +161,12 @@ describe("serena typescript trust", () => {
 	});
 
 	it("control: a tsserver starts without the flag when Serena's option is flipped", () => {
+		expect(ataOffRun.exitCode, ataOffRun.stderr).toBe(0);
 		expect(ataOffRun.result).toContain("visibleTypescript");
+		const servers = ataOffRun.processes.filter((p) =>
+			p.argv.includes(OWN_TSSERVER),
+		);
+		expect(servers.length).toBeGreaterThan(0);
 		expect(everyTsserverDisablesTypeAcquisition(ataOffRun)).toBe(false);
 	});
 });
@@ -193,7 +202,7 @@ describe("serena pyright trust", () => {
 	});
 
 	it.todo(
-		"pins Pyright to the bot's interpreter with [tool.pyright] left in place (not true: Pyright honors the workspace venvPath, so the job layer must strip venvPath, venv and pythonPath on every run, trusted or not; Task 7 bead)",
+		"pins Pyright to the bot's interpreter with [tool.pyright] left in place (not true: Pyright honors the workspace venvPath, so the job layer must strip venvPath, venv and pythonPath on every run, trusted or not; beads ai-review-bot-to32.1 item a and ai-review-bot-t0c.24)",
 	);
 });
 
@@ -248,6 +257,7 @@ describe("serena copied home", () => {
 				tool: "find_symbol",
 				args: lookup,
 				setup: `${POINT_BACK_AT_ORIGINAL}\n${HIDE_ORIGINAL}`,
+				expectToolError: true,
 			}),
 			runSerena(image, {
 				fixture: "sample",

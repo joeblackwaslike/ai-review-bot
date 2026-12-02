@@ -62,11 +62,17 @@ beforeAll(async () => {
 	server = createServer((req, res) => {
 		const path = decodeURIComponent(req.url ?? "");
 		requests.push(path);
-		if (path.startsWith("/registry/node-mirror/")) {
-			void readNodeMirrorFile(path).then((body) => {
-				res.statusCode = body ? 200 : 404;
-				res.end(body ?? "{}");
-			});
+		if (isMirrorRequest(path)) {
+			void readNodeMirrorFile(path).then(
+				(body) => {
+					res.statusCode = body ? 200 : 404;
+					res.end(body ?? "{}");
+				},
+				(error: unknown) => {
+					res.statusCode = 500;
+					res.end(String(error));
+				},
+			);
 			return;
 		}
 		const meta = packages.find((p) => path === `/registry/${p.name}`);
@@ -111,7 +117,10 @@ afterAll(async () => {
 	await new Promise<void>((r) => server.close(() => r()));
 });
 
+const NODE_MIRROR_REQUEST_PREFIX = "/registry/node-mirror/";
 const isCanaryRequest = (path: string) => !path.startsWith("/registry/");
+const isMirrorRequest = (path: string) =>
+	path.startsWith(NODE_MIRROR_REQUEST_PREFIX);
 
 async function walk(dir: string): Promise<string[]> {
 	const out: string[] = [];
@@ -144,6 +153,7 @@ interface Outcome {
 	canaryFiles: string[];
 	canaryRequests: string[];
 	registryRequests: string[];
+	mirrorRequests: string[];
 	allRequests: string[];
 	base: string;
 	repo: string;
@@ -288,7 +298,10 @@ async function runScenario(
 		reason,
 		canaryFiles: await readdir(canaryDir).catch(() => []),
 		canaryRequests: requests.filter(isCanaryRequest),
-		registryRequests: requests.filter((r) => !isCanaryRequest(r)),
+		registryRequests: requests.filter(
+			(r) => !isCanaryRequest(r) && !isMirrorRequest(r),
+		),
+		mirrorRequests: requests.filter(isMirrorRequest),
 		allRequests: [...requests],
 		base,
 		repo,
@@ -305,10 +318,19 @@ const without = (flag: string) => (argv: string[]) =>
 const withoutPrefix = (prefix: string) => (argv: string[]) =>
 	argv.filter((a) => !a.startsWith(prefix));
 
-const expectInstalled = (o: Outcome) =>
+const DOCUMENTED_MIRROR_REQUESTS = [
+	"/registry/node-mirror/v17.9.1/SHASUMS256.txt",
+	"/registry/node-mirror/v17.9.1/SHASUMS256.txt.sig",
+];
+
+const expectInstalled = (o: Outcome) => {
 	expect(o.status, `${o.reason}\n${JSON.stringify(o.allRequests)}`).toBe(
 		"installed",
 	);
+	expect(
+		o.mirrorRequests.filter((r) => !DOCUMENTED_MIRROR_REQUESTS.includes(r)),
+	).toEqual([]);
+};
 
 const expectRegistryReached = (o: Outcome) =>
 	expect(

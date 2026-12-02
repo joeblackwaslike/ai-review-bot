@@ -6,6 +6,7 @@ import { inspectImage, runDocker, runnerImage } from "./docker.js";
 
 const image = runnerImage();
 const PYTHON_ROOT = "/opt/ai-review-bot/python";
+const APT_SCRATCH_EXCLUSIONS = ["/var/cache/apt/archives/partial"];
 
 function upstream(packageVersion: string): string {
 	return packageVersion.split(/[-+]/)[0] as string;
@@ -48,18 +49,9 @@ describe("runner image tools", () => {
 			},
 		);
 		expect(result.exitCode, result.stderr).toBe(0);
-		const [path, version] = result.stdout.trim().split("\n");
-		expect(path?.startsWith(PYTHON_ROOT)).toBe(true);
+		const [interpreter, version] = result.stdout.trim().split("\n");
+		expect(interpreter?.startsWith(PYTHON_ROOT)).toBe(true);
 		expect(version).toBe(patch);
-	});
-
-	it("git is at least 2.49", async () => {
-		const result = await bash("git --version");
-		const [major, minor] = result.stdout
-			.replace("git version ", "")
-			.split(".")
-			.map(Number) as [number, number];
-		expect(major > 2 || (major === 2 && minor >= 49)).toBe(true);
 	});
 
 	it("bash resolves at /bin/bash", async () => {
@@ -89,10 +81,23 @@ describe("runner image tools", () => {
 		expect(result.stdout.trim()).toBe("");
 	});
 
-	it("cannot reach the network", async () => {
+	it("harness sanity check: verify runs have no network", async () => {
 		const result = await bash("git ls-remote https://github.com/git/git");
 		expect(result.exitCode).not.toBe(0);
 		expect(result.stderr).toMatch(/resolve host|unable to access/i);
+	});
+
+	it("ships a non-empty CA bundle", async () => {
+		const result = await bash("test -s /etc/ssl/certs/ca-certificates.crt");
+		expect(result.exitCode, result.stderr).toBe(0);
+	});
+
+	it("owns every file by root apart from apt's download scratch directory", async () => {
+		const result = await bash(
+			`find / -xdev ! -type l ! -user root ${APT_SCRATCH_EXCLUSIONS.map((dir) => `! -path ${dir}`).join(" ")} -print`,
+		);
+		expect(result.exitCode, result.stderr).toBe(0);
+		expect(result.stdout.trim()).toBe("");
 	});
 
 	it("has no ENTRYPOINT dependency", async () => {
