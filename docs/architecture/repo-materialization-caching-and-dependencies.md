@@ -43,7 +43,7 @@ Vercel Functions alone cannot run this: their filesystem is ephemeral and small,
 | Concern | Vercel product |
 |---|---|
 | GitHub webhook receiver | Vercel Function: verify the signature, dedupe deliveries, start the workflow, return 202 within GitHub's 10s timeout (§5) |
-| Orchestration, retries, cancellation | Vercel Workflows: durable steps that are replayed and auto-retried (§2c.1). The Workflow SDK documents Python support; **Verify** it covers the features used here (sleep, cancellation, compensation steps). |
+| Orchestration, retries, cancellation | Vercel Workflows: durable steps that are replayed and auto-retried (§2c.1). The Workflow SDK documents Python support; **Verify** it covers the features used here (sleep, cancellation, compensation steps). Open, tracked in bead ai-review-bot-to32.1. |
 | Execution and persistence | Vercel Sandbox: persistent named sandboxes, one per repo by default |
 | Runner image | Custom OCI image in Vercel Container Registry (§4) |
 | Leases, job registry, sandbox state, dedupe, run tracking | Redis (Upstash via Vercel Marketplace) |
@@ -55,7 +55,7 @@ Vercel Functions alone cannot run this: their filesystem is ephemeral and small,
 - One persistent named sandbox per repo, `rb-<REPO_ID>`. It is a long-lived worker for that repo, not a per-job VM.
 - Everything lives on the sandbox's root filesystem: the git cache, the uv cache, the pnpm store, Python envs, the worktree pool, per-worktree `node_modules`, Serena homes and Serena caches. Because it's all one filesystem, worktrees link from the shared caches instead of duplicating them.
 - Concurrent trusted PRs on the same repo run as concurrent jobs in the same VM, each in its own leased worktree (§7). Shared caches are protected by `with_lock` (§3).
-- Sizing: each concurrent job runs its own Pyright and tsserver. Budget roughly 3–4 GB RAM per concurrent job. A Pro sandbox maxes out at 8 vCPU / 16 GB (**Verify** current limits), which is about 4 concurrent jobs. Set the per-sandbox worktree maximum to match.
+- Sizing: each concurrent job runs its own Pyright and tsserver. Budget roughly 3–4 GB RAM per concurrent job. A Pro sandbox maxes out at 8 vCPU / 16 GB (**Verify** current limits; open, tracked in bead ai-review-bot-to32.1), which is about 4 concurrent jobs. Set the per-sandbox worktree maximum to match.
 - Snapshots: Vercel snapshots on every stop. Set `keepLastSnapshots: {count: 2, deleteEvicted: true}`, so storage stays bounded and an untrusted run creating from the previous snapshot never hits an evicted one. Set `snapshotExpiration` to 90 days.
 - Filesystem cap: 64 GB per sandbox. Alert at 80% (§14). Moving caches to a Vercel Drive is a last resort. If you do it, untrusted sandboxes can't share those caches (a Drive allows only one read-write mount), so they run with fresh local caches.
 - Do not go coarser (one sandbox for all repos): it puts every repo under one 64 GB cap, mixes repos' private data into one snapshot, and one crash takes down every review.
@@ -77,7 +77,7 @@ Rules:
   1. Remove dead entries from `jobs:<sandbox>` (heartbeat older than 3 minutes).
   2. If the state is `starting`, `stopping`, `draining` or `maintenance`, release the lock, wait, and retry.
   3. If the state is `stopped`, set `starting`, create or resume the sandbox (`getOrCreate` with `resume: true`), run the resume cleanup (below), and set `running` with the new `session_id`. If resume fails with `snapshot_not_found`, recreate from the image and cold-bootstrap (§6, §7).
-  4. If `session_started_at` is within 1 hour of the platform session cap (24 hours; **Verify**), set `draining` and drain-and-rotate: new jobs wait, live jobs finish, then stop, resume and set `running`.
+  4. If `session_started_at` is within 1 hour of the platform session cap (24 hours; **Verify**, open, tracked in bead ai-review-bot-to32.1), set `draining` and drain-and-rotate: new jobs wait, live jobs finish, then stop, resume and set `running`.
   5. Refresh the network policy if the token is older than 45 minutes (§9).
   6. Add `RUN_ID` to `jobs:<sandbox>`.
 - **Heartbeat**: the workflow's poll step updates the run's score every minute. It also extends the sandbox session timeout and renews the worktree lease (§7).
@@ -249,12 +249,14 @@ Rules:
 
 ## 4. Runner image (baked, never installed at runtime)
 
-Vercel: a custom image built `linux/amd64` on top of `vercel/sandbox/ubuntu` and pushed to Vercel Container Registry. It must include `/bin/bash`. Local: the same tools via Nix or Homebrew, at the same pinned versions. Homebrew doesn't ship pnpm 12 yet: install it with Nix, or with `pnpm self-update <pinned 12.x version>`.
+Vercel: a custom image built `linux/amd64` on top of `joeblackwaslike/debian` (trixie), pinned by index digest, and pushed to Vercel Container Registry. Vercel only pulls custom images from Vercel Container Registry, so a build that lands anywhere else cannot boot. The image must include `/bin/bash`. The base ships a `dumb-init` ENTRYPOINT and Vercel runs none, so the image clears it. `docker/runner/` holds the Dockerfile, the Serena config template and the verify tests; `docker/runner/verify/run-suites.sh` runs the offline suites in the `test` target. Local: the same tools via Nix or Homebrew, at the same pinned versions. Homebrew doesn't ship pnpm 12 yet: install it with Nix, or with `pnpm self-update <pinned 12.x version>`.
 
-- git >= 2.49 (no git-lfs installed: LFS files stay as pointer text), ripgrep, uv, pnpm, Node LTS, GNU coreutils `timeout`. Pin every version.
-- **pnpm 12.x** (pin an exact version). pnpm 12 is a Rust rewrite that keeps pnpm 11's commands, flags, settings and lockfile format, and installs much faster from a warm store. npm's `latest` tag points at 12.25.1 as of 2026-12-01; pin the exact version anyway (`src/materialize/tool-versions.ts`). Because it's a reimplementation, the §10b pnpm hardening test must pass against the pinned 12.x version before it ships, and again on every pnpm upgrade. If a security flag fails on 12, fall back to the newest pnpm 11.x for that image release; never weaken the flags.
-- The CPython versions the target repos need, installed via uv into `/opt/ai-review-bot/python` (read-only at runtime).
-- Serena (pinned), plus a pre-provisioned Serena home template at `/opt/ai-review-bot/serena-home`. It contains the bot's `serena_config.yml` (§11) and every language server Serena would otherwise install on first use (it installs Pyright via `uvx` and TypeScript plus typescript-language-server via `npm` into `language_servers/`). Build the template by running Serena once against a sample Python+TS project at image build time, with the language-server versions pinned in `ls_specific_settings` (§11).
+- git >= 2.49 (no git-lfs installed: LFS files stay as pointer text), ripgrep, uv, pnpm, Node LTS, GNU coreutils `timeout`. Pin every version in `src/materialize/tool-versions.ts`; the Dockerfile reads them from there.
+- git comes from a source tarball pinned by sha256 and checked at build time. Trixie ships 2.47.3 and trixie-backports has no git package, so apt cannot meet the 2.49 floor. ripgrep and coreutils come from apt.
+- apt reads a dated snapshot of snapshot.debian.org (`TOOL_VERSIONS`), so a rebuild gets the same packages. Snapshot Release files are expired by now, so apt needs `Acquire::Check-Valid-Until=false`.
+- **pnpm 12.x** (pin an exact version). pnpm 12 is a Rust rewrite that keeps pnpm 11's commands, flags, settings and lockfile format, and installs much faster from a warm store. npm's `latest` tag points at 12.25.1 as of 2026-12-01; pin the exact version anyway (`src/materialize/tool-versions.ts`). Because it's a reimplementation, the §10b pnpm hardening test must pass against the pinned 12.x version before it ships, and again on every pnpm upgrade. It passes against 12.25.1 in the image: 35 of 35 in the `test` target, offline (`docker/runner/verify/run-suites.sh`). If a security flag fails on 12, fall back to the newest pnpm 11.x for that image release; never weaken the flags.
+- CPython 3.11, 3.12 and 3.13, each pinned to an exact patch release, installed via uv into `/opt/ai-review-bot/python` (read-only at runtime).
+- Serena (pinned), plus a pre-provisioned Serena home template at `/opt/ai-review-bot/serena-home`. It contains the bot's `serena_config.yml` (§11) and the TypeScript language-server pair that untrusted projects require (§11). Pyright is not in the home: it is installed with npm at the fixed path `/opt/ai-review-bot/pyright` and reached through `ls_path`. The image build runs `serena download-ls-dependencies typescript` to fill the home, with the versions pinned in `ls_specific_settings` (§11), instead of running Serena against a sample project: that command installs the language servers without registering a project path in the home. The sample project in `docker/runner/sample/` is used by the verify tests.
 
 **Base environment**: pass this explicitly to every command (`runCommand` doesn't source a profile) and to every child process. Never inherit the host or VM environment wholesale.
 
@@ -278,7 +280,7 @@ NODE_EXTRA_CA_CERTS=<system CA bundle>
 
 - `UV_PYTHON_DOWNLOADS=never`: a repo that needs a Python version not in the image fails fast (skip Python deps and log it). Nothing is downloaded at runtime.
 - `UV_NO_CONFIG=1`: uv ignores `uv.toml` and user-level config files. It does not ignore `[tool.uv]` in the repo's `pyproject.toml`. Verified with uv 0.13.7 (security review of the TypeScript port): `no-build=false`, `index-url`, `python-install-mirror`, `cache-dir`, `compile-bytecode` and `extra-build-dependencies` in `[tool.uv]` had no effect on `uv sync --frozen --no-build`, which installs from `uv.lock` alone. `--frozen` and `--no-sources` cannot be combined, and a frozen sync does not consult `[tool.uv.sources]`. `uv pip compile` takes `--no-sources`.
-- TLS: header injection terminates TLS at the sandbox firewall for injected hosts. git uses the system store; Python, uv and Node use the bundles set above. **Verify** with one test request per client (git, uv, the Python model SDK, pnpm) during image bring-up.
+- TLS: header injection terminates TLS at the sandbox firewall for injected hosts. git uses the system store; Python, uv and Node use the bundles set above. **Verify** with one test request per client (git, uv, the Python model SDK, pnpm). Not answered by the image build, which has no firewall; it needs a live Vercel Sandbox. Tracked in bead ai-review-bot-to32.1.
 - Model SDKs that refuse to start without an API key get a placeholder (for example, `ANTHROPIC_API_KEY=injected`) on Vercel. The firewall replaces the header.
 
 ## 5. Events, trust and merge-base (orchestrator)
@@ -473,7 +475,7 @@ No shell, no file writes, no network tools. The model never chooses command line
 | `registry.npmjs.org` | `GET`/`HEAD` only, `Host` header pinned; everything else answered with 403 | none |
 | Model endpoint | all methods | API key header |
 
-- Method matching blocks exfiltration via package publish (`PUT`). `Host` pinning blocks domain fronting through the CDNs behind the registries. Implement both with the firewall's request matchers and transforms (**Verify** the exact policy syntax against the firewall docs).
+- Method matching blocks exfiltration via package publish (`PUT`). `Host` pinning blocks domain fronting through the CDNs behind the registries. Implement both with the firewall's request matchers and transforms (**Verify** the exact policy syntax against the firewall docs; open, tracked in bead ai-review-bot-to32.1).
 - **Network phases** (untrusted sandboxes): when the job's `status.json` reports `phase: deps_done`, the next `poll_job` replaces the policy with one that drops both registry rows. Agent tools never need the registries.
 - `TOKEN`: a GitHub App installation token requested with `repositories: [REPO]` and `permissions: {contents: read, pull_requests: read, metadata: read}`.
 - Token refresh: installation tokens expire after 1 hour, and lazy blob fetches happen mid-job. During admission (§2a), re-mint and update the policy if the token is older than 45 minutes; `poll_job` does the same. Policy updates replace the whole policy and aren't atomic, so serialize them under `lock:sbx:<sandbox>` and always write the complete policy.
@@ -523,7 +525,7 @@ UV_PROJECT_ENVIRONMENT="$ENV" uv sync --project "$TMP/<PYROOT>" \
 # finally: git -C "$CACHE" worktree remove --force "$TMP"
 ```
 
-- The sparse checkout pulls every `pyproject.toml` (workspace members included) plus the lockfile, so workspace resolution works without source. **Verify** on a uv workspace repo. If `uv sync` needs files that aren't checked out (for example, a member's `README` referenced from metadata), add them to the sparse patterns rather than checking out source.
+- The sparse checkout pulls every `pyproject.toml` (workspace members included) plus the lockfile, so workspace resolution works without source. `python-env.test.ts` builds a two-member uv workspace from this sparse checkout (lockfile, every `pyproject.toml`, `.python-version`) and `uv sync --frozen` resolves it with no source checked out. That suite passes 152 of 152 in the image with the network off (`docker/runner/verify/run-suites.sh`). If `uv sync` needs files that aren't checked out (for example, a member's `README` referenced from metadata), add them to the sparse patterns rather than checking out source.
 - `--no-install-local` skips the project, workspace members and path dependencies, none of which can be installed without source and a build. First-party code resolves from the worktree.
 - `--no-build` installs wheels only. If sync fails because a package has no wheel, retry with `--no-install-package <pkg>` for each such package (up to 5), then give up and skip Python deps. Builds are never enabled, for either trust level.
 - If `--all-extras` conflicts with the project's `tool.uv.conflicts`, retry once without it.
@@ -540,7 +542,7 @@ uv pip install --python "$ENV" --no-build -r <staged files>
 
 Compile path: stage `pyproject.toml` the same way, run `uv pip compile --no-build <staged pyproject> -o <staged>/requirements.txt`, then continue as the requirements path. Add the current date to `envkey`, since unpinned resolution drifts.
 
-**After**: `touch "$ENV/.last-used"`. Serena and Pyright get `VIRTUAL_ENV="$ENV"` and `PATH="<image tool dirs>:$ENV/bin"` (the env goes last so a wheel script cannot shadow `git`, `rg` or `pyright`; `VIRTUAL_ENV` alone does not select the executable, so Serena and Pyright must be pointed at `$ENV/bin/python` explicitly). If no env was built, they get the image Python first on `PATH` and no `VIRTUAL_ENV`. If `PYROOT` isn't the repo root, add `PYROOT` and `PYROOT/src` to Pyright's extra paths via Serena's language-server settings (**Verify** that Serena passes them through).
+**After**: `touch "$ENV/.last-used"`. Serena and Pyright get `VIRTUAL_ENV="$ENV"` and `PATH="<image tool dirs>:$ENV/bin"` (the env goes last so a wheel script cannot shadow `git`, `rg` or `pyright`; `VIRTUAL_ENV` alone does not select the executable, so Serena and Pyright must be pointed at `$ENV/bin/python` explicitly). If no env was built, they get the image Python first on `PATH` and no `VIRTUAL_ENV`. If `PYROOT` isn't the repo root, add `PYROOT` and `PYROOT/src` to Pyright's extra paths via Serena's language-server settings (**Verify** that Serena passes them through; not tested by the image work, tracked in bead ai-review-bot-to32.1).
 
 ### 10b. Node (pnpm)
 
@@ -566,7 +568,7 @@ pnpm install --dir "<root>" --frozen-lockfile --prefer-offline \
 Then, **only if pnpm exited 0**, write `nodekey` to `MARK.tmp` and rename it to `MARK`. On failure, delete `MARK`, log it, and continue without that root's deps.
 
 - `--ignore-scripts`: no lifecycle scripts.
-- `--ignore-pnpmfile`: pnpmfiles are JavaScript that runs inside pnpm during install, even with `--ignore-scripts`. This flag is required. **Verify** it also suppresses pnpmfiles that arrive via `configDependencies`.
+- `--ignore-pnpmfile`: pnpmfiles are JavaScript that runs inside pnpm during install, even with `--ignore-scripts`. This flag is required. On pnpm 12.25.1 it also suppresses a pnpmfile that arrives via `configDependencies`, whether found by naming convention or an explicit `pnpmfile:` path. The package is still downloaded and its `pnpm.config` settings are still read, but no code runs. The hardening suite (35 of 35 in the image) holds the test, with a control that drops the flag and sees the pnpmfile fire. Details in `docs/superpowers/plans/2026-12-01-materialize-dependencies.md`, Task 3 findings.
 - `--pm-on-fail=ignore`: pnpm otherwise downloads and runs the pnpm version named in `packageManager` / `devEngines.packageManager`.
 - `--store-dir`: the repo's `pnpm-workspace.yaml` can't redirect the store.
 - `confirm-modules-purge=false`: without a TTY, pnpm otherwise aborts when it wants to purge `node_modules` after settings change between PRs.
@@ -601,20 +603,28 @@ Then, **only if pnpm exited 0**, write `nodekey` to `MARK.tmp` and rename it to 
 **`serena_config.yml`** (bot-owned, in the template):
 - `trusted_project_path_patterns: []`. Serena's default is `["**"]`, which trusts every project. In trusted mode it lets typescript-language-server run the workspace's own `node_modules/typescript`, which is code from the PR. With an empty list, every project is untrusted, and Serena pins tsserver to its own install. Never mark worktrees trusted.
 - `web_dashboard: false`, `web_dashboard_open_on_launch: false`, GUI log window off.
-- Language servers pinned in `ls_specific_settings` (for example, `pyright_version`, `typescript_version`) to exactly the versions pre-provisioned in the image, so nothing is installed at runtime.
+- Language servers pinned in `ls_specific_settings` so nothing is installed at runtime. The key names below are verified against Serena 2.1.0 (`docker/runner/serena-config.yml`):
+  - `python.ls_path`: `/opt/ai-review-bot/pyright/node_modules/.bin/pyright-langserver`. Pyright is installed with npm at that fixed path, pinned in `TOOL_VERSIONS`. Serena launches the file directly and bypasses `uvx`, and appends `--stdio` itself. The PyPI `pyright` package downloads its npm bundle on first use, so it cannot be baked.
+  - `typescript.typescript_version` and `typescript.typescript_language_server_version`. TypeScript and typescript-language-server are not given an `ls_path`: for an untrusted project Serena refuses to start unless its own managed install exists under `<SERENA_HOME>/language_servers/static/TypeScriptLanguageServer/`. The image build creates it with `serena download-ls-dependencies typescript`, so the seeded home is no longer config-only. The install is plain files with relative symlinks, so copying the home relocates it.
+- Serena rewrites `serena_config.yml` with every default and a random `auth_secret` the first time it loads it, so the Dockerfile restores the bot file after `download-ls-dependencies`.
+- `projects: []` must be present or Serena fails with `projects key not found`.
 
 **`.serena/project.yml`** (bot-owned, written at worktree creation, never from the repo):
 - `read_only: true` (no editing tools).
 - `excluded_tools: [execute_shell_command]`. Expose to the agent only symbol, reference, overview and search tools.
 - No `activation_command`, no `initial_prompt`, onboarding off, memories off.
 - `ignore_all_files_in_gitignore: false`. Otherwise a PR can hide tracked files from Serena by editing `.gitignore`. Use explicit `ignored_paths` instead: `node_modules`, `.serena`, `.venv`, `dist`, `build`, and configured generated or vendored paths.
-- **Verify** every key name against the pinned Serena version's templates; they change between releases.
+- Serena 2.1.0 accepts these keys: `language_servers: [python, typescript]` (not `languages`; without it Serena auto-detects and the sample came up Python only), `read_only: true` and `ignore_all_files_in_gitignore: false` (`docker/runner/sample/serena-project.yml`; the gitignore tests in `serena.verify.test.ts` show a tracked file hidden by `.gitignore` is still found, with a control for `true`). Project-level `ls_specific_settings` overrides the global one per language. Still **Verify**: `excluded_tools`, `ignored_paths` and the onboarding and memory switches, which the image tests do not exercise (tracked in bead ai-review-bot-to32.1).
 
 **Verify during rollout** (an untrusted run on a TS+Python test repo):
-- typescript-language-server reports its TypeScript source as Serena's own install, not `workspace`.
-- No tsserver plugins load from the workspace (`compilerOptions.plugins` in `tsconfig.json`).
-- Automatic Type Acquisition is off (it would try to download `@types` packages).
-- Pyright uses the bot's interpreter, even when the repo contains `[tool.pyright]` with `venvPath`/`pythonPath` (trusted runs) and after stripping (untrusted runs).
+The image answers these against the hostile fixture in `docker/runner/fixtures/hostile/`, by `docker/runner/verify/serena.verify.test.ts` (27 passed, 1 todo). Each check has a control that fails when the protection is removed.
+- typescript-language-server runs Serena's own TypeScript, not the workspace's. Test "uses Serena's own TypeScript, not the workspace's, with a hostile tsconfig plugin" checks the tsserver argv and the log line "Project is not trusted; pinning tsserver". The control with `trusted_project_path_patterns: ["**"]` runs the workspace tsserver.
+- No tsserver plugin loads from the workspace ("loads no tsserver plugin from the workspace", with a trusted-run control that does load it).
+- Automatic Type Acquisition is off ("keeps automatic type acquisition off": every tsserver gets `--disableAutomaticTypingAcquisition`).
+- Pyright uses the bot's interpreter once the job layer removes `[tool.pyright]` from the workspace `pyproject.toml` ("pins Pyright to the bot's interpreter once the workspace [tool.pyright] table is stripped"). This holds only after stripping.
+- With the table left in, Pyright honors the workspace `venvPath` and `venv`, and Serena has no setting to override them. The control test shows the hostile venv's packages replacing the bot interpreter's. So the job layer must strip `[tool.pyright]` before Serena starts on every untrusted run, which is what this spec already assumes. This does not hold. The unstripped case stays as an `it.todo` in `serena.verify.test.ts`. Tracked in bead ai-review-bot-to32.1.
+- A copied home works with the original hidden, and no launched process points back at the original ("works from a copied home with the original hidden and reports the executable paths it launched").
+- Serena sends a usage ping to `https://oraios-software.de/serena_usage.php` at startup. The job layer must set `SERENA_USAGE_REPORTING=false`, and the §9 egress allowlist must not include that host. Not tested against a firewall; tracked in bead ai-review-bot-to32.1.
 
 If any check fails and can't be fixed through configuration, run untrusted reviews without that language server.
 
