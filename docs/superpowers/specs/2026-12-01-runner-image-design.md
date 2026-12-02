@@ -33,6 +33,7 @@ The job layer (git cache, worktrees, ripgrep, uv and pnpm installs) is merged an
 - Vercel runs no `ENTRYPOINT` or `CMD` from a custom image. Every process starts through `runCommand`, and commands start in the Dockerfile's `WORKDIR` or `/`.
 - The image needs `/bin/bash`. Checked on the base: `/bin/bash` resolves (`/bin` links to `/usr/bin`), the image runs as root, and has no `sudo` or `curl`.
 - Debian trixie ships git 2.47.3, below the 2.49 floor. git has to come from somewhere else.
+- VCR marks an image `Error` when it exceeds its optimization limits, and the image then can't be used in Sandbox. The limits are not in the docs page checked so far. The bead looks them up, records the built image's size, and trims (fewer CPython versions, no build caches, no docs or test data from installed tools) if it is near them.
 - Versions live in `src/materialize/tool-versions.ts` today (pnpm only). The Dockerfile must read from that file, not repeat the numbers.
 
 ## Approaches considered
@@ -44,6 +45,7 @@ The job layer (git cache, worktrees, ripgrep, uv and pnpm installs) is merged an
 ## Design
 
 - Location. `docker/runner/Dockerfile` plus `docker/runner/build.ts`, a script that reads `TOOL_VERSIONS` and passes each value as a `--build-arg`. `TOOL_VERSIONS` grows to cover git, uv, Node, Serena and the language servers, so one file is the source of truth.
+- Base pin. `joeblackwaslike/debian:trixie` is a mutable tag, so `TOOL_VERSIONS` records its digest and the Dockerfile uses `FROM joeblackwaslike/debian@sha256:<digest>`. Bumping it is a deliberate commit.
 - git. Check `trixie-backports` first for 2.49 or newer. If it isn't there, build from the upstream tarball with a pinned sha256, in a builder stage, and copy only the install tree into the final image.
 - Python. uv installs the CPython versions into `/opt/ai-review-bot/python` at build time. The set is 3.11, 3.12 and 3.13 (my call; widen when a target repo needs another). `UV_PYTHON_DOWNLOADS=never` is part of the runtime base environment, so a missing version fails fast.
 - Serena home. At build time, run Serena once against `docker/runner/sample/` (a tiny Python and TypeScript project) with `SERENA_HOME=/opt/ai-review-bot/serena-home`, language-server versions pinned in `ls_specific_settings`. The bot-owned `serena_config.yml` from spec section 11 is written into that home.
