@@ -159,4 +159,21 @@
 
 ## Findings
 
-(Filled in by Tasks 1 and 3.)
+### Task 1: pins (resolved 2026-12-01)
+
+| Pin | Value | Command and result |
+|---|---|---|
+| Base digest (index) | `sha256:f15486ca8bf38bda35713e6e166384d121a23f0215947793e49d595ccc04362b` | `docker buildx imagetools inspect joeblackwaslike/debian:trixie` (amd64 manifest `sha256:125e6473...`, arm64 `sha256:7c0fcb38...`). The index digest is pinned. |
+| Debian snapshot | `20261130T210532Z` | `curl -s 'https://snapshot.debian.org/archive/debian/?year=2026&month=11'`, newest timestamp on 2026-11-30. `apt-get update` against `http://snapshot.debian.org/archive/debian/20261130T210532Z trixie main` succeeded in the pinned base (needs `Acquire::Check-Valid-Until=false`). |
+| ripgrep | `14.1.1-1+b4` | `apt-cache policy ripgrep` in the base with the snapshot source. |
+| coreutils | `9.7-3` | `apt-cache policy coreutils` (same as installed in the base). |
+| git | `2.56.1`, sha256 `f0b0bf89264b9bd2e1c640363e7529643989da76281600473c50745cd34a607f` | Trixie ships `1:2.47.3-0+deb13u1`. `apt-cache policy -t trixie-backports git` with the snapshot backports source (`apt-get update` ok, 321 kB Packages) returned `Candidate: (none)`: backports has no git package, so the tarball path applies. Newest tarball from `curl -s https://mirrors.edge.kernel.org/pub/software/scm/git/` is 2.56.1; sha256 computed with `curl -sL .../git-2.56.1.tar.xz \| shasum -a 256` and equals the entry in `sha256sums.asc` on the same mirror. |
+| uv | `0.13.12` | `gh release view -R astral-sh/uv --json tagName -q .tagName` |
+| Node | `26.14.0` (LTS "Lithium") | `curl -s https://nodejs.org/dist/index.json \| jq` first entry with `lts != false` |
+| CPython | 3.11.18, 3.12.16, 3.13.18 | `uv python list --only-downloads --all-platforms --all-arches \| grep linux-x86_64-gnu`. Without `--all-arches` the host (arm64) list hides x86_64 entries. |
+| Serena | `2.1.0` | `gh release list -R oraios/serena --limit 5`; v2.1.0 is Latest (2026-10-19). `requires-python = ">=3.11, <3.15"`. |
+| Pyright | `1.1.403` | `src/solidlsp/language_servers/pyright_server.py` at tag v2.1.0: `PYRIGHT_VERSION = "1.1.403"` (npm latest is 1.1.414). |
+| TypeScript | `5.9.3` | `typescript_language_server.py` at v2.1.0: `DEFAULT_TYPESCRIPT_VERSION = "5.9.3"` (npm latest is 7.0.2). |
+| typescript-language-server | `5.1.3` | same file: `DEFAULT_TYPESCRIPT_LANGUAGE_SERVER_VERSION = "5.1.3"` (npm latest is 6.1.0). |
+
+Notes for later tasks: the Serena pins come from the Serena source, not npm latest, so the image matches what Serena expects. The Python 3.13 and uv pins were not yet installed in an image; Task 2 confirms them.

@@ -1,2 +1,27 @@
+interface GitPin {
+	version: string;
+	sha256?: string;
+}
+
 /** Pinned versions of the tools the runner image provides (spec section 4). uv's version is read at runtime. */
-export const TOOL_VERSIONS = { pnpm: "12.25.1" } as const;
+export const TOOL_VERSIONS = {
+	baseDigest:
+		"sha256:f15486ca8bf38bda35713e6e166384d121a23f0215947793e49d595ccc04362b",
+	debianSnapshot: "20261130T210532Z",
+	git: {
+		version: "2.56.1",
+		sha256: "f0b0bf89264b9bd2e1c640363e7529643989da76281600473c50745cd34a607f",
+	} as GitPin,
+	ripgrep: "14.1.1-1+b4",
+	coreutils: "9.7-3",
+	uv: "0.13.12",
+	node: "26.14.0",
+	pnpm: "12.25.1",
+	python: { "3.11": "3.11.18", "3.12": "3.12.16", "3.13": "3.13.18" },
+	serena: "2.1.0",
+	pyright: "1.1.403",
+	typescript: "5.9.3",
+	typescriptLanguageServer: "5.1.3",
+};
+
+export type ToolVersions = typeof TOOL_VERSIONS;
