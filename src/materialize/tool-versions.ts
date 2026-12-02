@@ -1,17 +1,32 @@
-interface GitPin {
-	version: string;
-	sha256?: string;
+export interface ToolVersions {
+	readonly baseDigest: string;
+	readonly debianSnapshot: string;
+	readonly git: { readonly version: string; readonly sha256?: string };
+	readonly ripgrep: string;
+	readonly coreutils: string;
+	readonly uv: string;
+	readonly node: string;
+	readonly pnpm: string;
+	readonly python: {
+		readonly "3.11": string;
+		readonly "3.12": string;
+		readonly "3.13": string;
+	};
+	readonly serena: string;
+	readonly pyright: string;
+	readonly typescript: string;
+	readonly typescriptLanguageServer: string;
 }
 
 /** Pinned versions of the tools the runner image provides (spec section 4). uv's version is read at runtime. */
-export const TOOL_VERSIONS = {
+export const TOOL_VERSIONS: ToolVersions = {
 	baseDigest:
 		"sha256:f15486ca8bf38bda35713e6e166384d121a23f0215947793e49d595ccc04362b",
 	debianSnapshot: "20261130T210532Z",
 	git: {
 		version: "2.56.1",
 		sha256: "f0b0bf89264b9bd2e1c640363e7529643989da76281600473c50745cd34a607f",
-	} as GitPin,
+	},
 	ripgrep: "14.1.1-1+b4",
 	coreutils: "9.7-3",
 	uv: "0.13.12",
@@ -23,5 +38,3 @@ export const TOOL_VERSIONS = {
 	typescript: "5.9.3",
 	typescriptLanguageServer: "5.1.3",
 };
-
-export type ToolVersions = typeof TOOL_VERSIONS;

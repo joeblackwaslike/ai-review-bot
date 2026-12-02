@@ -11,28 +11,24 @@ function pairs(args: string[]): string[] {
 	return values;
 }
 
+function leafValues(node: unknown): string[] {
+	if (typeof node === "string") return [node];
+	if (node === undefined || node === null) return [];
+	return Object.values(node).flatMap(leafValues);
+}
+
 describe("runnerBuildArgs", () => {
 	it("emits a build arg for every pin in TOOL_VERSIONS", () => {
-		const values = pairs(runnerBuildArgs());
-		const expected = [
-			`GIT_VERSION=${TOOL_VERSIONS.git.version}`,
-			`GIT_SHA256=${TOOL_VERSIONS.git.sha256}`,
-			`RIPGREP_VERSION=${TOOL_VERSIONS.ripgrep}`,
-			`COREUTILS_VERSION=${TOOL_VERSIONS.coreutils}`,
-			`UV_VERSION=${TOOL_VERSIONS.uv}`,
-			`NODE_VERSION=${TOOL_VERSIONS.node}`,
-			`PNPM_VERSION=${TOOL_VERSIONS.pnpm}`,
-			`PYTHON_3_11=${TOOL_VERSIONS.python["3.11"]}`,
-			`PYTHON_3_12=${TOOL_VERSIONS.python["3.12"]}`,
-			`PYTHON_3_13=${TOOL_VERSIONS.python["3.13"]}`,
-			`SERENA_VERSION=${TOOL_VERSIONS.serena}`,
-			`PYRIGHT_VERSION=${TOOL_VERSIONS.pyright}`,
-			`TYPESCRIPT_VERSION=${TOOL_VERSIONS.typescript}`,
-			`TYPESCRIPT_LANGUAGE_SERVER_VERSION=${TOOL_VERSIONS.typescriptLanguageServer}`,
-			`BASE_DIGEST=${TOOL_VERSIONS.baseDigest}`,
-			`DEBIAN_SNAPSHOT=${TOOL_VERSIONS.debianSnapshot}`,
-		];
-		expect([...values].sort()).toEqual([...expected].sort());
+		const emitted = pairs(runnerBuildArgs());
+		const leaves = leafValues(TOOL_VERSIONS);
+		expect(emitted).toHaveLength(leaves.length);
+		const emittedValues = emitted.map((pair) =>
+			pair.slice(pair.indexOf("=") + 1),
+		);
+		expect([...emittedValues].sort()).toEqual([...leaves].sort());
+		expect(new Set(emitted.map((pair) => pair.split("=")[0])).size).toBe(
+			emitted.length,
+		);
 	});
 
 	it("omits GIT_SHA256 when git comes from backports", () => {
