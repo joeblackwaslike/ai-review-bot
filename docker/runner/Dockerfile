@@ -23,7 +23,7 @@ FROM apt-base AS fetch
 ARG NODE_VERSION
 ARG UV_VERSION
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates curl passwd xz-utils
+ && apt-get install -y --no-install-recommends ca-certificates curl xz-utils
 RUN mkdir -p /out/node /out/uv \
  && curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz" \
     | tar -xJ -C /out/node --strip-components=1 --exclude='*/include' --exclude='*/share' \

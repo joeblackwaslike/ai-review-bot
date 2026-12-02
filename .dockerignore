@@ -11,3 +11,15 @@
 dist
 **/dist
 docs/.vitepress
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+.npmrc
+**/.env
+**/.env.*
+!**/.env.example
+**/*.pem
+**/*.key
+**/.npmrc
