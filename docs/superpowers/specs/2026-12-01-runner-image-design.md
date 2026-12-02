@@ -10,7 +10,7 @@ The job layer (git cache, worktrees, ripgrep, uv and pnpm installs) is merged an
 
 ## Goals
 
-- One image, `runner`, built `linux/amd64` from `joeblackwaslike/debian:trixie`. Every tool is pinned to an exact version.
+- One image, `runner`, built `linux/amd64` from `joeblackwaslike/debian:trixie`. Every tool is pinned to an exact version. The npm installs (pnpm, Pyright and the TypeScript pair) are pinned by version only, with no integrity hash.
 - Contents: git 2.49 or newer, ripgrep, uv, pnpm 12.25.1, Node LTS, GNU `timeout`, CPython versions under `/opt/ai-review-bot/python`, Serena at a pinned version, and a pre-built Serena home at `/opt/ai-review-bot/serena-home` holding the TypeScript language-server pair Serena would otherwise install on first use. Pyright is installed with npm at `/opt/ai-review-bot/pyright`, outside the home.
 - CI builds the image and, inside the `test` image with `--network none`, runs the pnpm hardening suite and the `node-install` and `python-env` tests. The Serena checks run from the host against the `runner` image, on a small Python plus TypeScript sample project.
 - Each Verify item in the source spec ends up answered in that doc or recorded in a bead.
@@ -104,4 +104,4 @@ Answered only by a live sandbox, recorded as one follow-up bead (child of the ep
 - Repo tests run in a separate `test` stage, so the image that ships holds no repo code.
 - The Serena checks use a hostile fixture with controls, the same pattern as the pnpm hardening test.
 - A real boot from the pushed image is required to close the bead. If the Vercel CLI can't do it, a throwaway SDK script does.
-- Debian packages come from a dated snapshot.debian.org snapshot, and CPython is pinned to exact patch releases, so rebuilding later gives the same tools, apart from Serena's transitive Python dependencies, which are resolved at build time until the stacked follow-up PR adds the hash-lock.
+- Debian packages come from a dated snapshot.debian.org snapshot, and CPython is pinned to exact patch releases, so rebuilding later gives the same tools, apart from two gaps. Serena's transitive Python dependencies are resolved at build time until the stacked follow-up PR adds the hash-lock. The npm installs (pnpm, Pyright, typescript and typescript-language-server) trust the registry by version, with no lockfile or integrity hash; ai-review-bot-s854 tracks closing that.
