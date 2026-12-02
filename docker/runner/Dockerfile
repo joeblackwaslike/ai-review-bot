@@ -60,18 +60,17 @@ ARG PYRIGHT_VERSION
 ARG TYPESCRIPT_VERSION
 ARG TYPESCRIPT_LANGUAGE_SERVER_VERSION
 RUN --mount=type=bind,source=docker/runner/serena-config.yml,target=/tmp/serena-config.yml \
-    --mount=type=bind,source=docker/runner/serena-requirements.txt,target=/tmp/serena-requirements.txt \
     export UV_PYTHON_INSTALL_DIR=/opt/ai-review-bot/python UV_PYTHON_DOWNLOADS=never SERENA_HOME=/opt/ai-review-bot/serena-home \
  && sed -e "s/@TYPESCRIPT_VERSION@/${TYPESCRIPT_VERSION}/" -e "s/@TYPESCRIPT_LANGUAGE_SERVER_VERSION@/${TYPESCRIPT_LANGUAGE_SERVER_VERSION}/" /tmp/serena-config.yml > /tmp/serena-config.rendered \
  && uv venv --no-cache --python "${PYTHON_3_12}" /opt/ai-review-bot/serena \
- && uv pip install --no-cache --compile-bytecode --python /opt/ai-review-bot/serena/bin/python --require-hashes --no-deps -r /tmp/serena-requirements.txt \
+ && uv pip install --no-cache --compile-bytecode --python /opt/ai-review-bot/serena/bin/python "serena-agent==${SERENA_VERSION}" \
  && npm install --prefix /opt/ai-review-bot/pyright --no-audit --no-fund "pyright@${PYRIGHT_VERSION}" \
  && mkdir -p "${SERENA_HOME}" \
  && cp /tmp/serena-config.rendered "${SERENA_HOME}/serena_config.yml" \
  && /opt/ai-review-bot/serena/bin/serena download-ls-dependencies typescript \
  && cp /tmp/serena-config.rendered "${SERENA_HOME}/serena_config.yml" \
  && rm -rf /root/.npm /root/.cache /tmp/serena-config.rendered \
- && find /tmp -mindepth 1 -maxdepth 1 ! -name serena-config.yml ! -name serena-requirements.txt -exec rm -rf {} + \
+ && find /tmp -mindepth 1 -maxdepth 1 ! -name serena-config.yml -exec rm -rf {} + \
  && chown -R root:root /opt/ai-review-bot/serena /opt/ai-review-bot/pyright /opt/ai-review-bot/serena-home \
  && chmod -R go-w,a+rX /opt/ai-review-bot/serena /opt/ai-review-bot/pyright /opt/ai-review-bot/serena-home
 ENTRYPOINT []
