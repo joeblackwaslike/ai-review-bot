@@ -258,7 +258,13 @@ Both sandboxes used `--rm` and the CLI listed none afterwards. The image's `ENTR
 
 ### Final fixes (whole-branch review, 2026-12-02)
 
-The Node tarball, the uv archive and the git tarball are pinned by sha256. Serena's transitive Python dependencies are not yet pinned by hash. The Dockerfile installs `serena-agent==<TOOL_VERSIONS.serena>` and uv resolves its transitive dependencies at build time, so they are not pinned by hash. A stacked follow-up PR adds a hash-locked requirements file for them.
+The Node tarball, the uv archive and the git tarball are pinned by sha256, and Serena's transitive Python dependencies are pinned by hash. `docker/runner/serena-requirements.txt` pins all 74 distributions with hashes, and the Dockerfile installs it with `uv pip install --require-hashes --no-deps -r`. The venv uses CPython 3.12.16, so the file was compiled for that interpreter on linux x86_64. To regenerate it after a Serena bump:
+
+```text
+echo "serena-agent==<TOOL_VERSIONS.serena>" | uv pip compile - --generate-hashes --python-platform x86_64-unknown-linux-gnu --python-version 3.12.16 --no-header --output-file docker/runner/serena-requirements.txt
+```
+
+`src/runner-image/serena-requirements.test.ts` fails when the file does not pin `serena-agent==<TOOL_VERSIONS.serena>` with a hash, so a bump forces the regeneration. The resolver reported `Resolved 74 packages` in the image build, matching the 74 pins.
 
 Node and uv checksums. Both values were read from the publishers and are stored as `nodeSha256` and `uvSha256` in `TOOL_VERSIONS`, passed as `NODE_SHA256` and `UV_SHA256`, and checked with `sha256sum -c` before extraction.
 
@@ -271,7 +277,7 @@ $ curl -fsSL https://github.com/astral-sh/uv/releases/download/0.13.12/uv-x86_64
 
 The image build printed `/tmp/node.tar.xz: OK` and `/tmp/uv.tar.gz: OK`. The `fetch` stage downloads the `linux-x64` Node tarball and the `x86_64-unknown-linux-gnu` uv archive, the same asset names as above.
 
-Leftovers in `/tmp`. Before the change, `ls -A /tmp` in `runner:dev` printed `node-compile-cache` and `uv-setuptools-b556a622dea60f45.lock`, and the new `tmp is empty` assertion failed against it (`expected 'node-compile-cache\nuv-setuptools-b55…' to be ''`). The other new assertion, `find /opt/ai-review-bot ! -type l ! -perm -0004` printing nothing, passed on the old image, so it is a guard and has no RED. After the change both pass and `ls -A /tmp` prints nothing with `/tmp` still `drwxrwxrwt`. The two runner RUN steps clear `/tmp`, and the Serena config template is bind-mounted (`RUN --mount=type=bind`) so no layer holds it. The bind mount leaves nothing behind in `/tmp`.
+Leftovers in `/tmp`. Before the change, `ls -A /tmp` in `runner:dev` printed `node-compile-cache` and `uv-setuptools-b556a622dea60f45.lock`, and the new `tmp is empty` assertion failed against it (`expected 'node-compile-cache\nuv-setuptools-b55…' to be ''`). The other new assertion, `find /opt/ai-review-bot ! -type l ! -perm -0004` printing nothing, passed on the old image, so it is a guard and has no RED. After the change both pass and `ls -A /tmp` prints nothing with `/tmp` still `drwxrwxrwt`. The two runner RUN steps clear `/tmp`, and the Serena config template and requirements file are bind-mounted (`RUN --mount=type=bind`) so no layer holds them. The bind mounts leave nothing behind in `/tmp`.
 
 Results after the rebuild. `RUNNER_IMAGE=runner:dev pnpm test:runner` passed 29 tests with 1 todo (the earlier 27 plus the two new assertions). `docker/runner/verify/run-suites.sh runner-test:dev` exited 0 (hardening, 35 `node-install` and 152 `python-env` tests passed). `pnpm test` passed 6611 tests, and `pnpm typecheck` and `pnpm lint` are clean apart from two existing lint warnings.
 
