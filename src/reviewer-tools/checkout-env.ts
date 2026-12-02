@@ -13,12 +13,13 @@ const git = promisify(execFile);
 
 const BASE_WORKTREE_TIMEOUT_MS = 60_000;
 
-/** A checkout of the PR head at `path`, with the SHAs of both sides of the diff. The base-side worktree is built under `scratchDir` when given, else the OS temp directory. */
+/** A checkout of the PR head at `path`, with the SHAs of both sides of the diff. The base-side worktree is built under `scratchDir` when given, else the OS temp directory. `gitEnv` replaces the minimal isolated git environment when the clone is blobless and must fetch missing blobs, for example with credentials. */
 export interface Checkout {
 	path: string;
 	baseSha: string;
 	headSha: string;
 	scratchDir?: string;
+	gitEnv?: NodeJS.ProcessEnv;
 }
 
 /** Tools plus the cleanup that releases what they hold; call `dispose` once the review ends. */
@@ -48,7 +49,7 @@ async function addBaseWorktree(checkout: Checkout): Promise<string> {
 	try {
 		await git("git", ["worktree", "add", "--detach", dir, checkout.baseSha], {
 			cwd: checkout.path,
-			env: isolatedEnv(),
+			env: checkout.gitEnv ?? isolatedEnv(),
 			timeout: BASE_WORKTREE_TIMEOUT_MS,
 			killSignal: "SIGKILL",
 		});
@@ -72,7 +73,7 @@ export function toolEnvForCheckout(
 	const renamed = renames(files);
 	let base: Promise<string> | undefined;
 	const env: ToolEnv = {
-		blobs: gitShowReader(checkout.path, checkout),
+		blobs: gitShowReader(checkout.path, checkout, checkout.gitEnv),
 		symbols: lexicalOnly,
 		onToolError: (info) => console.log("tool_error", info),
 		...(signal ? { signal } : {}),

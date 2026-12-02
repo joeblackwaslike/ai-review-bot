@@ -23,7 +23,7 @@ beforeEach(async () => {
 	const layout = layoutFor(join(home, "root"));
 	backend = {
 		layout,
-		env: buildEnv({
+		gitEnv: buildEnv({
 			home,
 			root: layout.root,
 			extra: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
@@ -89,6 +89,20 @@ describe("watchToolOpener", () => {
 		expect(await open(privateRepo, [])).toBeNull();
 	});
 
+	it("opens tools for a private repository when git credentials are available", async () => {
+		const open = watchToolOpener(backend, 1, { credentials: true });
+		const base = polled().base;
+		const privateRepo = polled({
+			base: base && {
+				...base,
+				repo: base.repo && { ...base.repo, private: true },
+			},
+		});
+		const session = await open(privateRepo, []);
+		expect(session).not.toBeNull();
+		await session?.dispose();
+	});
+
 	it("opens nothing when the polled PR carries no base repo", async () => {
 		const open = watchToolOpener(backend, 1);
 		expect(await open(polled({ base: undefined }), [])).toBeNull();
@@ -103,7 +117,7 @@ describe("watchToolOpener", () => {
 		const lease = await leaseWorktree(
 			{
 				layout: backend.layout,
-				env: backend.env,
+				env: backend.gitEnv,
 				repoId: 5,
 				url: origin.url,
 				defaultBranch: "main",

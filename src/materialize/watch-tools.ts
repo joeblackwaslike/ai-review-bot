@@ -24,14 +24,15 @@ function notOpened(pullNumber: number, reason: string): null {
 
 /**
  * Builds the `openTools` callback for `ai-review watch` from a running local backend.
- * Private repositories get no tools yet: the cache clones over anonymous HTTPS and the
- * job layer has no per-command git credential. An opening whose caller stopped waiting
+ * Private repositories get tools only when `credentials` says the watcher serves git
+ * credentials for this repository; without them the clone would fail. An opening whose caller stopped waiting
  * (`signal` aborted) disposes its own session, and `drain` lets the caller wait for that
  * before releasing the backend.
  */
 export function watchToolOpener(
-	backend: Pick<LocalBackend, "layout" | "env">,
+	backend: Pick<LocalBackend, "layout" | "gitEnv">,
 	pullNumber: number,
+	options: { credentials?: boolean } = {},
 ): WatchToolOpener {
 	const inFlight = new Set<Promise<unknown>>();
 	const open: WatchToolOpener = Object.assign(
@@ -44,15 +45,15 @@ export function watchToolOpener(
 			if (!pr.base || !repo) {
 				return notOpened(pullNumber, "polled PR has no base repository");
 			}
-			if (repo.private !== false) {
+			if (repo.private !== false && !options.credentials) {
 				return notOpened(
 					pullNumber,
-					"private repositories are not supported yet",
+					"private repository and no git credentials are available",
 				);
 			}
 			const ctx: CacheContext = {
 				layout: backend.layout,
-				env: backend.env,
+				env: backend.gitEnv,
 				repoId: repo.id,
 				url: repo.clone_url,
 				defaultBranch: repo.default_branch,

@@ -199,4 +199,19 @@ describe("openToolsForPr", () => {
 		expect(lease).not.toBeNull();
 		await lease?.release();
 	});
+
+	it("hands the tools the bot's git env with replace objects off, and the scratch dir", async () => {
+		const session = await openToolsForPr(ctx, pr(), []);
+		expect(vi.mocked(checkoutEnv.toolEnvForCheckout)).toHaveBeenCalledWith(
+			expect.objectContaining({
+				scratchDir: ctx.layout.tmpDir,
+				gitEnv: expect.objectContaining({
+					GIT_CONFIG_GLOBAL: ctx.env.GIT_CONFIG_GLOBAL,
+					GIT_NO_REPLACE_OBJECTS: "1",
+				}),
+			}),
+			[],
+		);
+		await session?.dispose();
+	});
 });

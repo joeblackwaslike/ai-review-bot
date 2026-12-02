@@ -73,9 +73,14 @@ import {
 	type RequestLike,
 } from "./ledger/github.js";
 import {
+	type CredentialServer,
+	startCredentialServer,
+} from "./materialize/credential-server.js";
+import {
 	type LocalBackend,
 	startLocalBackend,
 } from "./materialize/local-backend.js";
+import { mintRepoToken } from "./materialize/watch-credentials.js";
 import { watchToolOpener } from "./materialize/watch-tools.js";
 import { ingest } from "./mistakes/ingest.js";
 import { mistakesRoot, openMistakeLog } from "./mistakes/log.js";
@@ -506,11 +511,52 @@ async function startToolBackend(): Promise<LocalBackend | null> {
 		return await startLocalBackend({
 			root: join(homedir(), ".ai-review", "materialize"),
 			home: join(homedir(), ".ai-review", "materialize-home"),
+			gitCredentials: true,
 		});
 	} catch (err) {
 		console.error(
 			"reviewer tools unavailable for this watch; reviewing from the diff",
 			err,
+		);
+		return null;
+	}
+}
+
+const MINT_STARTUP_TIMEOUT_MS = 8000;
+
+async function startWatchCredentials(
+	backend: LocalBackend | null,
+	target: ReviewerTarget,
+	owner: string,
+	repo: string,
+): Promise<CredentialServer | null> {
+	if (!backend?.credentialSocket || !backend.credentialNonce) return null;
+	const mintToken = (signal: AbortSignal) =>
+		mintRepoToken(target.app, target.installationId, repo, signal);
+	try {
+		const initialToken = await mintToken(
+			AbortSignal.timeout(MINT_STARTUP_TIMEOUT_MS),
+		);
+		const server = await startCredentialServer({
+			socketPath: backend.credentialSocket,
+			owner,
+			repo,
+			nonce: backend.credentialNonce,
+			mintToken,
+			initialToken,
+		});
+		console.log(
+			`git credentials for ${owner}/${repo} come from the ${target.reviewer} installation`,
+		);
+		return server;
+	} catch (err) {
+		console.error(
+			"git credentials unavailable for this watch; private repositories will be reviewed from the diff",
+			{
+				repo: `${owner}/${repo}`,
+				installationId: target.installationId,
+				reason: err instanceof Error ? err.message : String(err),
+			},
 		);
 		return null;
 	}
@@ -600,10 +646,15 @@ export async function cmdWatch(args: string[]): Promise<void> {
 	);
 
 	const backend = await startToolBackend();
-	const opener = backend ? watchToolOpener(backend, pr) : null;
+	let credentials: CredentialServer | null = null;
+	let stopping = false;
 	const stopOnSignal = (signal: NodeJS.Signals) => {
-		void (backend as LocalBackend)
-			.stop()
+		if (stopping) return;
+		stopping = true;
+		void Promise.resolve()
+			.then(() => credentials?.close())
+			.catch((err) => console.error("credential server close failed", err))
+			.then(() => backend?.stop())
 			.catch((err) => console.error("backend stop failed", err))
 			.finally(() => process.exit(signal === "SIGINT" ? 130 : 143));
 	};
@@ -611,6 +662,10 @@ export async function cmdWatch(args: string[]): Promise<void> {
 		process.once("SIGINT", stopOnSignal);
 		process.once("SIGTERM", stopOnSignal);
 	}
+	credentials = await startWatchCredentials(backend, targets[0], owner, repo);
+	const opener = backend
+		? watchToolOpener(backend, pr, { credentials: credentials !== null })
+		: null;
 	let result: Awaited<ReturnType<typeof watchPr>>;
 	try {
 		result = await watchPr({
@@ -627,7 +682,12 @@ export async function cmdWatch(args: string[]): Promise<void> {
 	} finally {
 		process.off("SIGINT", stopOnSignal);
 		process.off("SIGTERM", stopOnSignal);
-		await opener?.drain();
+		await opener
+			?.drain()
+			.catch((err) => console.error("tool opener drain failed", err));
+		await credentials
+			?.close()
+			.catch((err) => console.error("credential server close failed", err));
 		await backend
 			?.stop()
 			.catch((err) => console.error("backend stop failed", err));

@@ -190,6 +190,8 @@ describe("startLocalBackend", () => {
 			await writeFile(join(layout.root, "jobs", "run1", "f"), "x");
 			await mkdir(layout.tmpDir, { recursive: true });
 			await writeFile(join(layout.tmpDir, "leftover"), "x");
+			await mkdir(join(layout.root, "run"), { recursive: true });
+			await writeFile(join(layout.root, "run", "git-credential.sock"), "x");
 
 			const backend = await start();
 
@@ -197,6 +199,7 @@ describe("startLocalBackend", () => {
 			expect(await exists(join(cache, "worktrees", `wt-${wt.n}`))).toBe(false);
 			expect(await readdir(join(layout.root, "jobs"))).toEqual([]);
 			expect(await readdir(layout.tmpDir)).toEqual([]);
+			expect(await readdir(join(layout.root, "run"))).toEqual([]);
 			expect(await readdir(layout.lockDir)).toEqual(["watch.lock"]);
 			expect(await tryLock(layout.lockDir, "watch")).toBeNull();
 			expect(backend.layout.root).toBe(root);
@@ -227,8 +230,31 @@ describe("root safety", () => {
 		expect(await exists(join(root, "jobs", "keep"))).toBe(true);
 	});
 
+	it("unlinks a symlinked run directory instead of emptying what it points at", async () => {
+		const outside = join(base, "outside");
+		await mkdir(outside, { recursive: true });
+		await writeFile(join(outside, "precious"), "keep");
+		await mkdir(root, { recursive: true });
+		await writeFile(join(root, MARKER), "");
+		await symlink(outside, join(root, "run"));
+
+		await start();
+
+		expect(await exists(join(outside, "precious"))).toBe(true);
+		expect(await exists(join(root, "run"))).toBe(false);
+	});
+
 	it("adopts an unmarked root made only of known layout entries", async () => {
-		for (const d of ["git", "wt", "meta", "locks", "jobs", "tmp", "uv-cache"]) {
+		for (const d of [
+			"git",
+			"wt",
+			"meta",
+			"locks",
+			"jobs",
+			"tmp",
+			"run",
+			"uv-cache",
+		]) {
 			await mkdir(join(root, d), { recursive: true });
 		}
 		await writeFile(join(root, ".metadata_never_index"), "");
