@@ -601,8 +601,8 @@ export async function cmdWatch(args: string[]): Promise<void> {
 
 	const backend = await startToolBackend();
 	const stopOnSignal = (signal: NodeJS.Signals) => {
-		void backend
-			?.stop()
+		void (backend as LocalBackend)
+			.stop()
 			.catch((err) => console.error("backend stop failed", err))
 			.finally(() => process.exit(signal === "SIGINT" ? 130 : 143));
 	};

@@ -262,9 +262,18 @@ describe("cmdWatch reviewer tools", () => {
 		vi.mocked(watchPr).mockRejectedValue(new Error("poll failed"));
 		stop.mockRejectedValueOnce(new Error("lock release failed"));
 
+		const before = [
+			process.listenerCount("SIGINT"),
+			process.listenerCount("SIGTERM"),
+		];
+
 		await expect(cmdWatch(args)).rejects.toThrow("poll failed");
 
 		expect(stop).toHaveBeenCalledTimes(1);
+		expect([
+			process.listenerCount("SIGINT"),
+			process.listenerCount("SIGTERM"),
+		]).toEqual(before);
 	});
 
 	it("watches from the diff alone when the backend cannot start", async () => {
