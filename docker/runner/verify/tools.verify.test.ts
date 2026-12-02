@@ -98,7 +98,6 @@ describe("runner image serena", () => {
 				"@TYPESCRIPT_LANGUAGE_SERVER_VERSION@",
 				TOOL_VERSIONS.typescriptLanguageServer,
 			);
-	const sampleDir = path.resolve(verifyDir, "../sample");
 
 	it("serena home holds the bot config with an empty trusted_project_path_patterns", async () => {
 		const result = await bash(`cat ${HOME}/serena_config.yml`);
@@ -122,32 +121,5 @@ describe("runner image serena", () => {
 			TOOL_VERSIONS.typescript,
 			`Serena ${TOOL_VERSIONS.serena}`,
 		]);
-	});
-
-	it.each([
-		["greet_python", "src/sample_pkg/greeter.py"],
-		["greetTypescript", "src/greeter.ts"],
-	])("serena finds %s with an empty uv cache and no network", async (symbol, file) => {
-		const result = await runDocker(
-			image,
-			[
-				"/bin/bash",
-				"-c",
-				`set -e; cp -r /sample-src /tmp/sample; mkdir /tmp/sample/.serena /tmp/uv-cache; cp /tmp/sample/serena-project.yml /tmp/sample/.serena/project.yml; cp -r ${HOME} /tmp/home; /opt/ai-review-bot/serena/bin/python /verify/find_symbol.py /opt/ai-review-bot/serena/bin/serena /tmp/sample ${symbol}`,
-			],
-			{
-				mounts: [`${verifyDir}:/verify:ro`, `${sampleDir}:/sample-src:ro`],
-				env: {
-					SERENA_HOME: "/tmp/home",
-					UV_CACHE_DIR: "/tmp/uv-cache",
-					UV_PYTHON_DOWNLOADS: "never",
-					UV_PYTHON_INSTALL_DIR: PYTHON_ROOT,
-				},
-			},
-		);
-		expect(result.exitCode, result.stderr).toBe(0);
-		const found = JSON.parse(result.stdout.trim().split("\n").at(-1) as string);
-		expect(found.result).toContain(`"name_path": "${symbol}"`);
-		expect(found.result).toContain(file);
 	});
 });

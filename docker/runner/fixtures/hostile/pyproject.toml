@@ -1,0 +1,9 @@
+[project]
+name = "hostile-pkg"
+version = "0.0.0"
+requires-python = ">=3.11"
+
+[tool.pyright]
+venvPath = "."
+venv = "hostile-venv"
+pythonPath = "hostile-venv/bin/python"
