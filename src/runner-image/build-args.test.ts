@@ -75,6 +75,22 @@ describe("runnerBuildArgs", () => {
 		}
 	});
 
+	it("emits a build arg for every ARG the Dockerfile declares", () => {
+		const dockerfile = readFileSync(
+			path.resolve(import.meta.dirname, "../../docker/runner/Dockerfile"),
+			"utf8",
+		);
+		const declared = [...dockerfile.matchAll(/^ARG (\w+)$/gm)].map(
+			(match) => match[1],
+		);
+		const emitted = new Set(
+			pairs(runnerBuildArgs()).map((pair) => splitPair(pair)[0]),
+		);
+		for (const name of declared) {
+			expect(emitted, `--build-arg ${name}`).toContain(name);
+		}
+	});
+
 	it("throws naming the pin when a pin is an empty string", () => {
 		expect(() => runnerBuildArgs({ ...TOOL_VERSIONS, uv: "" })).toThrow(
 			/UV_VERSION/,
