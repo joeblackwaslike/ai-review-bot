@@ -69,3 +69,9 @@ RUN export UV_PYTHON_INSTALL_DIR=/opt/ai-review-bot/python UV_PYTHON_DOWNLOADS=n
  && chmod -R go-w,a+rX /opt/ai-review-bot/serena /opt/ai-review-bot/pyright /opt/ai-review-bot/serena-home
 ENTRYPOINT []
 CMD []
+
+FROM runner AS test
+ENV pnpm_config_pm_on_fail=ignore
+WORKDIR /repo
+COPY . .
+RUN pnpm install --frozen-lockfile
