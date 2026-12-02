@@ -16,10 +16,13 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { buildEnv } from "./env.js";
 import {
 	buildHostileRepo,
+	nodeMirrorEnv,
 	PLAIN_DEP_NAME,
 	pointLockfileAtCanary,
 	type RegistryPackage,
+	readNodeMirrorFile,
 	redirectRuntimeDownloads,
+	seedRuntimeLockfile,
 	writeHostileNpmrc,
 	writeHostilePackageLock,
 	writeHostilePaths,
@@ -59,6 +62,13 @@ beforeAll(async () => {
 	server = createServer((req, res) => {
 		const path = decodeURIComponent(req.url ?? "");
 		requests.push(path);
+		if (path.startsWith("/registry/node-mirror/")) {
+			void readNodeMirrorFile(path).then((body) => {
+				res.statusCode = body ? 200 : 404;
+				res.end(body ?? "{}");
+			});
+			return;
+		}
 		const meta = packages.find((p) => path === `/registry/${p.name}`);
 		if (meta) {
 			res.setHeader("content-type", "application/json");
@@ -181,16 +191,18 @@ async function runScenario(
 	).packages;
 	const plain = packages.find((p) => p.name === PLAIN_DEP_NAME);
 	if (plain === undefined) throw new Error("fixture has no plain dependency");
+	const kind = opts.kind ?? "pnpm";
 	const extra = {
 		PATH: `${dirname(process.execPath)}:/usr/local/bin:/usr/bin:/bin`,
+		...(kind === "npm" ? nodeMirrorEnv(origin) : {}),
 	};
 	const userRc = `registry=${origin}/registry/\n${opts.userNpmrc?.(origin) ?? ""}`;
 	const setupHome = join(base, "setup-home");
 	await mkdir(setupHome, { recursive: true });
 	await writeFile(join(setupHome, ".npmrc"), userRc);
 	await writeFile(join(home, ".npmrc"), userRc);
-	const kind = opts.kind ?? "pnpm";
 	if (kind === "pnpm") {
+		await seedRuntimeLockfile(repo);
 		await runTool(
 			pnpmBin,
 			[

@@ -80,7 +80,7 @@ let uvVersion = "";
 function useLocalIndex(links: string): void {
 	ctx = {
 		...ctx,
-		env: envFor(ctx.layout.root, { UV_NO_INDEX: "1", UV_FIND_LINKS: links }),
+		env: envFor(ctx.layout.root, { UV_OFFLINE: "1", UV_FIND_LINKS: links }),
 	};
 }
 
@@ -664,7 +664,7 @@ describe("ensurePythonEnv requirements path", () => {
 	});
 
 	it("reports a failing install as a skip and leaves no env behind", async () => {
-		ctx = { ...ctx, env: envFor(ctx.layout.root, { UV_NO_INDEX: "1" }) };
+		ctx = { ...ctx, env: envFor(ctx.layout.root, { UV_OFFLINE: "1" }) };
 		const sha = await publish({
 			"requirements.txt": "not-a-real-package-xyz==1.0\n",
 		});
@@ -690,7 +690,7 @@ describe("ensurePythonEnv compile path", () => {
 		ctx = {
 			...ctx,
 			env: envFor(ctx.layout.root, {
-				UV_NO_INDEX: "1",
+				UV_OFFLINE: "1",
 				UV_FIND_LINKS: links,
 			}),
 		};

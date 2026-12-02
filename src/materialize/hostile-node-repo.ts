@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import {
 	appendFile,
+	copyFile,
 	mkdir,
 	mkdtemp,
 	readFile,
@@ -336,4 +337,52 @@ export async function redirectRuntimeDownloads(
 		path,
 		text.replaceAll("https://nodejs.org/download/release", `${base}/nodejs`),
 	);
+}
+
+/**
+ * When `HOSTILE_FIXTURE_DIR` names a directory holding `runtime-seed.lock.yaml`,
+ * copies it to `pnpm-lock.yaml` in `dir`, so the lockfile step reuses the
+ * already-resolved `node@runtime` entry instead of fetching nodejs.org. Without
+ * the variable nothing changes and the lockfile step resolves everything itself.
+ */
+export async function seedRuntimeLockfile(dir: string): Promise<void> {
+	const fixtures = process.env.HOSTILE_FIXTURE_DIR?.trim();
+	if (!fixtures) return;
+	await copyFile(
+		join(fixtures, "runtime-seed.lock.yaml"),
+		join(dir, "pnpm-lock.yaml"),
+	);
+}
+
+const NODE_MIRROR_PREFIX = "/registry/node-mirror/";
+
+/**
+ * With `HOSTILE_FIXTURE_DIR` set, returns the environment that points pnpm's Node
+ * release lookups at the test registry's `node-mirror` path, or an empty object
+ * when it is unset. `pnpm import` resolves the pinned Node runtime without a
+ * lockfile to reuse, so it needs `SHASUMS256.txt` from somewhere.
+ */
+export function nodeMirrorEnv(origin: string): Record<string, string> {
+	return process.env.HOSTILE_FIXTURE_DIR?.trim()
+		? {
+				PNPM_CONFIG_NODE_DOWNLOAD_MIRRORS: JSON.stringify({
+					release: `${origin}${NODE_MIRROR_PREFIX}`,
+				}),
+			}
+		: {};
+}
+
+/**
+ * Reads the baked `SHASUMS256.txt` that a request under the test registry's
+ * `node-mirror` path asks for, or null when the path is elsewhere or the file
+ * is not in `HOSTILE_FIXTURE_DIR/node-mirror`.
+ */
+export async function readNodeMirrorFile(
+	requestPath: string,
+): Promise<Buffer | null> {
+	const fixtures = process.env.HOSTILE_FIXTURE_DIR?.trim();
+	if (!fixtures || !requestPath.startsWith(NODE_MIRROR_PREFIX)) return null;
+	const relative = requestPath.slice(NODE_MIRROR_PREFIX.length);
+	if (relative.split("/").includes("..")) return null;
+	return readFile(join(fixtures, "node-mirror", relative)).catch(() => null);
 }

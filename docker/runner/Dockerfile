@@ -23,7 +23,7 @@ FROM apt-base AS fetch
 ARG NODE_VERSION
 ARG UV_VERSION
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates curl xz-utils
+ && apt-get install -y --no-install-recommends ca-certificates curl passwd xz-utils
 RUN mkdir -p /out/node /out/uv \
  && curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz" \
     | tar -xJ -C /out/node --strip-components=1 --exclude='*/include' --exclude='*/share' \
@@ -72,6 +72,20 @@ CMD []
 
 FROM runner AS test
 ENV pnpm_config_pm_on_fail=ignore
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl passwd \
+ && rm -rf /var/lib/apt/lists/* \
+ && useradd --create-home --uid 1000 tester \
+ && mkdir -p /repo /opt/hostile-fixtures/node-mirror/v17.9.1 \
+ && chown -R tester /repo /opt/hostile-fixtures
+USER tester
 WORKDIR /repo
-COPY . .
+COPY --chown=tester . .
 RUN pnpm install --frozen-lockfile
+RUN curl -fsSL --output-dir /opt/hostile-fixtures/node-mirror/v17.9.1 -O https://nodejs.org/download/release/v17.9.1/SHASUMS256.txt -O https://nodejs.org/download/release/v17.9.1/SHASUMS256.txt.sig \
+ && mkdir /tmp/seed \
+ && cp docker/runner/hostile-seed/package.json /tmp/seed/ \
+ && pnpm install --dir /tmp/seed --lockfile-only --ignore-scripts --ignore-pnpmfile --pm-on-fail=ignore --store-dir /tmp/seed-store \
+ && cp /tmp/seed/pnpm-lock.yaml /opt/hostile-fixtures/runtime-seed.lock.yaml \
+ && rm -rf /tmp/seed /tmp/seed-store
+ENV HOSTILE_FIXTURE_DIR=/opt/hostile-fixtures
