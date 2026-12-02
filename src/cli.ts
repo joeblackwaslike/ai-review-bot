@@ -606,8 +606,10 @@ export async function cmdWatch(args: string[]): Promise<void> {
 			.catch((err) => console.error("backend stop failed", err))
 			.finally(() => process.exit(signal === "SIGINT" ? 130 : 143));
 	};
-	process.once("SIGINT", stopOnSignal);
-	process.once("SIGTERM", stopOnSignal);
+	if (backend) {
+		process.once("SIGINT", stopOnSignal);
+		process.once("SIGTERM", stopOnSignal);
+	}
 	let result: Awaited<ReturnType<typeof watchPr>>;
 	try {
 		result = await watchPr({

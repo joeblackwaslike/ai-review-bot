@@ -2230,7 +2230,7 @@ async function openToolSession(
 		console.warn("reviewer tools skipped: no time left before the deadline");
 		return undefined;
 	}
-	const opening = context.openTools(files);
+	const opening = Promise.resolve().then(() => context.openTools?.(files));
 	let timer: NodeJS.Timeout | undefined;
 	const timedOut = new Promise<"timeout">((resolve) => {
 		timer = setTimeout(() => resolve("timeout"), budgetMs);

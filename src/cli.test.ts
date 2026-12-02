@@ -239,6 +239,24 @@ describe("cmdWatch reviewer tools", () => {
 		expect(stop).toHaveBeenCalledTimes(1);
 	});
 
+	it("leaves Ctrl-C alone when there is no backend, and removes its handlers after a backend run", async () => {
+		const before = process.listenerCount("SIGINT");
+		let during = -1;
+		vi.mocked(watchPr).mockImplementation(async () => {
+			during = process.listenerCount("SIGINT");
+			return { cycles: 1, reason: "merged" };
+		});
+
+		REVIEWER_TUNING.toolLoop = false;
+		await cmdWatch(args);
+		expect(during).toBe(before);
+
+		REVIEWER_TUNING.toolLoop = true;
+		await cmdWatch(args);
+		expect(during).toBe(before + 1);
+		expect(process.listenerCount("SIGINT")).toBe(before);
+	});
+
 	it("stops the backend when watch throws, and keeps the watch error", async () => {
 		REVIEWER_TUNING.toolLoop = true;
 		vi.mocked(watchPr).mockRejectedValue(new Error("poll failed"));
