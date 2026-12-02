@@ -24,7 +24,7 @@ import {
 } from "./repo-config/fetch.js";
 import { mergeRepoConfig, type RepoOverrides } from "./repo-config/merge.js";
 import { resolveStaleThreads } from "./resolve-threads.js";
-import type { ReviewDecision } from "./review.js";
+import type { ReviewContext, ReviewDecision } from "./review.js";
 import { buildReview } from "./review.js";
 import { legacyProviderOf, type ReviewerId } from "./reviewer-id.js";
 import {
@@ -468,6 +468,8 @@ export async function maybeSubmitReview(args: {
 	config: AppConfig;
 	auth?: ResolvedAuth;
 	requestStartedAtMs?: number;
+	/** Opens reviewer tools over a checkout of the PR; see `ReviewContext.openTools`. Only the local watch path supplies it. */
+	openTools?: ReviewContext["openTools"];
 }): Promise<SubmitReviewOutcome> {
 	const {
 		app,
@@ -481,6 +483,7 @@ export async function maybeSubmitReview(args: {
 		config,
 		auth,
 		requestStartedAtMs,
+		openTools,
 	} = args;
 
 	if (!config.reviewEnabled) {
@@ -610,6 +613,7 @@ export async function maybeSubmitReview(args: {
 			diffBudgetChars: config.diffBudgetChars,
 			tier2Enabled: config.tier2Enabled,
 			auth,
+			...(openTools ? { openTools } : {}),
 			repoOverrides,
 			repoNote,
 			recordDiscards: config.improveEnabled

@@ -87,6 +87,39 @@ describe("watchPr", () => {
 		expect(sleep).toHaveBeenCalledTimes(3);
 	});
 
+	it("binds openTools to the PR being reviewed and omits it when the caller gave none", async () => {
+		const request = vi
+			.fn()
+			.mockResolvedValue(pollResponse({ headSha: "sha9" }));
+		const submitReview = vi.fn().mockResolvedValue(posted);
+		const session = { env: {} as never, dispose: vi.fn(async () => {}) };
+		const openTools = vi.fn(async () => session);
+		const base = {
+			owner: "o",
+			repo: "r",
+			pullNumber: 5,
+			pollOctokit: { request },
+			targets: [buildTarget("claude")],
+			resolveAuthFor: vi.fn().mockResolvedValue(apiKeyAuth),
+			sleep: vi.fn().mockResolvedValue(undefined),
+			log: () => {},
+			submitReview,
+			maxCycles: 1,
+		};
+
+		await watchPr({ ...base, openTools });
+		const bound = submitReview.mock.calls[0]?.[0].openTools;
+		expect(await bound([])).toBe(session);
+		expect(openTools).toHaveBeenCalledWith(
+			expect.objectContaining({ head: { sha: "sha9" } }),
+			[],
+		);
+
+		submitReview.mockClear();
+		await watchPr(base);
+		expect(submitReview.mock.calls[0]?.[0]).not.toHaveProperty("openTools");
+	});
+
 	it("re-reviews once per provider when the head SHA changes", async () => {
 		const request = vi
 			.fn()

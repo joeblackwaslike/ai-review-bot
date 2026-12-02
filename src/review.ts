@@ -233,7 +233,7 @@ function buildDiffModelSection(input: {
 	}
 }
 
-interface ReviewContext {
+export interface ReviewContext {
 	octokit: OctokitLike;
 	owner: string;
 	repo: string;

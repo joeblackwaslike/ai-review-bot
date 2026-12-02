@@ -72,6 +72,8 @@ import {
 	fetchLedgerEvidence,
 	type RequestLike,
 } from "./ledger/github.js";
+import { startLocalBackend } from "./materialize/local-backend.js";
+import { watchToolOpener } from "./materialize/watch-tools.js";
 import { ingest } from "./mistakes/ingest.js";
 import { mistakesRoot, openMistakeLog } from "./mistakes/log.js";
 import { branchForHead, headShaFor } from "./mistakes/session.js";
@@ -82,6 +84,7 @@ import { runVerifierSpike } from "./replay/verifier-spike/command.js";
 import { modelCall } from "./replay/verifier-spike/model.js";
 import { formatCost, slugify } from "./report.js";
 import { type LegacyProvider, reviewerFromLegacy } from "./reviewer-id.js";
+import { REVIEWER_TUNING } from "./reviewer-tuning.js";
 import {
 	getReviewerAppConfig,
 	listReviewerIds,
@@ -577,16 +580,28 @@ export async function cmdWatch(args: string[]): Promise<void> {
 		`Watching ${owner}/${repo}#${pr} (${reviewers.join(", ")}) every ${intervalSeconds}s — Ctrl-C to stop early.`,
 	);
 
-	const result = await watchPr({
-		owner,
-		repo,
-		pullNumber: pr,
-		pollOctokit: pollOctokit as unknown as OctokitLike,
-		targets,
-		resolveAuthFor: subscriptionAuthFor(tree, resolveSubscriptionAuth),
-		intervalMs: intervalSeconds * 1000,
-		...(noCircuitBreaker ? { circuitBreaker: false as const } : {}),
-	});
+	const backend = REVIEWER_TUNING.toolLoop
+		? await startLocalBackend({
+				root: join(homedir(), ".ai-review", "materialize"),
+				home: join(homedir(), ".ai-review", "materialize-home"),
+			})
+		: null;
+	let result: Awaited<ReturnType<typeof watchPr>>;
+	try {
+		result = await watchPr({
+			owner,
+			repo,
+			pullNumber: pr,
+			pollOctokit: pollOctokit as unknown as OctokitLike,
+			targets,
+			resolveAuthFor: subscriptionAuthFor(tree, resolveSubscriptionAuth),
+			intervalMs: intervalSeconds * 1000,
+			...(backend ? { openTools: watchToolOpener(backend, pr) } : {}),
+			...(noCircuitBreaker ? { circuitBreaker: false as const } : {}),
+		});
+	} finally {
+		await backend?.stop();
+	}
 
 	console.log(`Stopped: ${result.reason} after ${result.cycles} cycle(s).`);
 }

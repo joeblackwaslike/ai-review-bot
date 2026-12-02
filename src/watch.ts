@@ -9,16 +9,29 @@ import {
 	type PullRequestDetails,
 	type SubmitReviewOutcome,
 } from "./github-app.js";
+import type { PullFile } from "./review.js";
 import type { ReviewerId } from "./reviewer-id.js";
+import type { ToolSession } from "./reviewer-tools/checkout-env.js";
 import { reviewerAuthProvider } from "./reviewers.js";
 
 export { reviewerAuthProvider };
 
 /** Enough of the GET /pulls/{n} response shape for watchPr's own merged/closed
  * check plus everything maybeSubmitReview's pullRequest param needs. */
-interface PolledPullRequest extends PullRequestDetails {
+export interface PolledPullRequest extends PullRequestDetails {
+	number?: number;
 	merged: boolean;
 	state: string;
+	author_association?: string;
+	base?: {
+		sha: string;
+		repo?: {
+			id: number;
+			default_branch: string;
+			clone_url: string;
+			private?: boolean;
+		};
+	};
 }
 
 export interface ReviewerTarget {
@@ -39,6 +52,11 @@ export interface WatchPrOptions {
 	sleep?: (ms: number) => Promise<void>;
 	log?: (msg: string) => void;
 	submitReview?: typeof maybeSubmitReview;
+	/** Opens reviewer tools over a checkout of the polled PR, for the review of its current head; null reviews from the diff alone. */
+	openTools?: (
+		pr: PolledPullRequest,
+		files: PullFile[],
+	) => Promise<ToolSession | null>;
 	/** Test-only escape hatch: stop after this many poll cycles regardless of
 	 * PR state. Unset in production — the loop runs until merged/closed. */
 	maxCycles?: number;
@@ -126,6 +144,7 @@ export async function watchPr(opts: WatchPrOptions): Promise<WatchResult> {
 		sleep = defaultSleep,
 		log = console.log,
 		submitReview = maybeSubmitReview,
+		openTools,
 		maxCycles,
 		now = Date.now,
 		circuitBreaker = DEFAULT_CIRCUIT_BREAKER,
@@ -236,6 +255,9 @@ export async function watchPr(opts: WatchPrOptions): Promise<WatchResult> {
 					force: false,
 					config: target.config,
 					auth,
+					...(openTools
+						? { openTools: (files: PullFile[]) => openTools(pr, files) }
+						: {}),
 				});
 				if (outcome.status === "posted") {
 					// Only advance this provider's lastReviewedSha on an actual
