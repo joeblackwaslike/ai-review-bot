@@ -1,0 +1,54 @@
+ARG BASE_DIGEST
+
+FROM joeblackwaslike/debian@${BASE_DIGEST} AS apt-base
+ARG DEBIAN_SNAPSHOT
+SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
+RUN rm -f /etc/apt/sources.list /etc/apt/sources.list.d/* \
+ && echo "deb http://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT}/ trixie main" > /etc/apt/sources.list \
+ && printf 'Acquire::Check-Valid-Until "false";\nAcquire::Retries "5";\n' > /etc/apt/apt.conf.d/99snapshot
+
+FROM apt-base AS git-build
+ARG GIT_VERSION
+ARG GIT_SHA256
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends build-essential ca-certificates curl xz-utils libcurl4-openssl-dev zlib1g-dev
+RUN curl -fsSL -o /tmp/git.tar.xz "https://mirrors.edge.kernel.org/pub/software/scm/git/git-${GIT_VERSION}.tar.xz" \
+ && echo "${GIT_SHA256}  /tmp/git.tar.xz" | sha256sum -c - \
+ && tar -xJf /tmp/git.tar.xz -C /tmp \
+ && make -C "/tmp/git-${GIT_VERSION}" -j"$(nproc)" prefix=/usr/local \
+      NO_TCLTK=1 NO_GETTEXT=1 NO_PERL=1 NO_PYTHON=1 NO_RUST=1 NO_EXPAT=1 INSTALL_SYMLINKS=1 \
+      DESTDIR=/out all strip install
+
+FROM apt-base AS fetch
+ARG NODE_VERSION
+ARG UV_VERSION
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl xz-utils
+RUN mkdir -p /out/node /out/uv \
+ && curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz" \
+    | tar -xJ -C /out/node --strip-components=1 --exclude='*/include' --exclude='*/share' \
+ && curl -fsSL "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz" \
+    | tar -xz -C /out/uv --strip-components=1
+
+FROM apt-base AS runner
+ARG RIPGREP_VERSION
+ARG COREUTILS_VERSION
+ARG PNPM_VERSION
+ARG PYTHON_3_11
+ARG PYTHON_3_12
+ARG PYTHON_3_13
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends "ripgrep=${RIPGREP_VERSION}" "coreutils=${COREUTILS_VERSION}" libcurl4t64 libatomic1 \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=git-build /out/usr/local/ /usr/local/
+COPY --from=fetch /out/node/ /usr/local/
+COPY --from=fetch /out/uv/uv /out/uv/uvx /usr/local/bin/
+RUN mkdir -p /opt/ai-review-bot \
+ && UV_PYTHON_INSTALL_DIR=/opt/ai-review-bot/python uv python install --no-bin "${PYTHON_3_11}" "${PYTHON_3_12}" "${PYTHON_3_13}" \
+ && npm install --prefix /opt/ai-review-bot/pnpm --no-audit --no-fund "pnpm@${PNPM_VERSION}" \
+ && ln -s /opt/ai-review-bot/pnpm/node_modules/.bin/pnpm /usr/local/bin/pnpm \
+ && rm -rf /root/.npm /root/.cache \
+ && chown -R root:root /opt/ai-review-bot \
+ && chmod -R go-w,a+rX /opt/ai-review-bot
+ENTRYPOINT []
+CMD []
