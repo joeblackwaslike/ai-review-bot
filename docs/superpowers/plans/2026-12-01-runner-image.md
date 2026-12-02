@@ -208,3 +208,48 @@ $ docker run --rm --network none --entrypoint sh runner:dev -c 'd=$(find /opt/ai
 ```
 
 The URL and the variable match what the spec says: the request is skipped when `SERENA_USAGE_REPORTING=false` (or `CI` or `GITHUB_ACTIONS` is `true`).
+
+### Task 8: VCR push and sandbox boot (run 2026-12-02)
+
+Limits. The [VCR limits page](https://vercel.com/docs/container-registry/limits-and-pricing#optimization-limits) documents one optimization limit, 2,000,000 entries per image (files, directories, symlinks and links across layers); exceeding it sets the status to `Error`. The [compatibility limits](https://vercel.com/docs/container-registry/limits-and-pricing#compatibility-limits) require gzip or zstd layers. No image size limit is documented. The local `runner:dev` is 1,194,576,516 bytes (1.19 GB) with 9 layers and 33,584 entries (`docker run --rm --entrypoint sh runner:dev -c 'find / -xdev | wc -l'`), so no trim was needed. VCR stores it as 261.2 MB compressed.
+
+Push. The worktree has no `.vercel` link and the project name `claude-review-bot` from `.vercel/project.json` is not found by name in the team, so the commands pass the project ID. The VCR path shows the project as `ai-review-bot`. VCR was empty before the push (`vercel vcr ls` reported no repositories).
+
+```text
+vercel vcr login docker --project prj_1aAuLzLdBV3cZu6MVbkBAGWYI5EE --scope team_wbc4lqjAgrKTOUhIcw7Zm9oP
+vercel vcr build docker . runner:dev-2f772cf --push --project <same> --scope <same> -- \
+  --target runner -f docker/runner/Dockerfile <runnerBuildArgs() output>
+```
+
+`runnerBuildArgs()` was read from `src/runner-image/build-args.ts`, not typed by hand. The CLI built and pushed in one buildx step with zstd compression, from cached layers, the `runner` target only. Result: `vcr.vercel.com/joe-blacks-projects/ai-review-bot/runner:dev-2f772cf`, index digest `sha256:7a0d9b269db2c65f54d06f70667afe7b17b90bf15dd22331d8a4317973288291`, amd64 image manifest `sha256:e6b3795b5e451496f6e2bf3e9fd72ca9c2b48188fc25a44181f7c19d8fbae4ef`. `vercel vcr image ls runner` showed the amd64 image as `Ready` (amd64, 261.2MB) on the first check about 2 minutes after the push; the index row shows no status. `vercel vcr inspect` and `tag inspect` do not show a status.
+
+Boot. The Sandbox CLI (4.4.0, reached through `vercel sandbox`) took the digest-pinned reference:
+
+```text
+vercel sandbox run --project <id> --scope <team> --image runner@sha256:7a0d9b26...8291 --timeout 5m --rm --tag purpose=task8-boot -- sh -c '<probe script>'
+```
+
+Output, with `SERENA_USAGE_REPORTING=false`:
+
+```text
+git version 2.56.1
+ripgrep 14.1.1
+12.25.1                                   (pnpm)
+uv 0.13.12 (x86_64-unknown-linux-gnu)
+v26.14.0
+timeout (GNU coreutils) 9.7
+uid=0(root) gid=0(root) groups=0(root)
+drwxr-xr-x 7 root root 80 /opt/ai-review-bot
+drwxr-xr-x 4 root root 71 /opt/ai-review-bot/serena-home
+bash                                       (bash -c 'echo $0'), bash-ok
+nproc: 2
+free: not found (procps is not in the image); /proc/meminfo MemTotal 4386856 kB, cgroup memory.max 4294967296
+git ls-remote https://github.com/git/git HEAD -> 566b6997dd4710b625c0882cf10a7443bf52d183 HEAD
+Serena 2.1.0
+```
+
+All four pinned versions match `src/materialize/tool-versions.ts` (git 2.56.1, pnpm 12.25.1, uv 0.13.12, Node 26.14.0), as do ripgrep 14.1.1, coreutils 9.7 and Serena 2.1.0.
+
+Live-sandbox answers, recorded on bead ai-review-bot-to32.1. Commands run as root (HOME `/root`, cwd `/`) and the image has no `vercel-sandbox` user; `/opt/ai-review-bot` is readable and writable for root, so the permissions work, but a non-root job user would have to be added to the image. One sandbox created without `--vcpus` showed 2 vCPUs and 4 GiB. That is an observation from a default sandbox, not a documented limit; the spec's 8 vCPU / 16 GB assumption was not tested.
+
+Both sandboxes used `--rm` and the CLI listed none afterwards. The image's `ENTRYPOINT` and `CMD` are not run by Sandbox, per the [images docs](https://vercel.com/docs/sandbox/concepts/images).
