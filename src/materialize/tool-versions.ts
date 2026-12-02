@@ -5,7 +5,9 @@ export interface ToolVersions {
 	readonly ripgrep: string;
 	readonly coreutils: string;
 	readonly uv: string;
+	readonly uvSha256: string;
 	readonly node: string;
+	readonly nodeSha256: string;
 	readonly pnpm: string;
 	readonly python: {
 		readonly "3.11": string;
@@ -30,7 +32,10 @@ export const TOOL_VERSIONS: ToolVersions = {
 	ripgrep: "14.1.1-1+b4",
 	coreutils: "9.7-3",
 	uv: "0.13.12",
+	uvSha256: "0bc2e0afabc7791518b20545e54bc5dec8c401b4063ce4b5060133a73210f8ee",
 	node: "26.14.0",
+	nodeSha256:
+		"9d71dc178e15eb59247e7acfc863b1ad501d0c8feffbec81ff775d43cfb0e8f1",
 	pnpm: "12.25.1",
 	python: { "3.11": "3.11.18", "3.12": "3.12.16", "3.13": "3.13.18" },
 	serena: "2.1.0",
