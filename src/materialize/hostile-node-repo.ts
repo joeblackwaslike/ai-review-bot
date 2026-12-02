@@ -384,5 +384,10 @@ export async function readNodeMirrorFile(
 	if (!fixtures || !requestPath.startsWith(NODE_MIRROR_PREFIX)) return null;
 	const relative = requestPath.slice(NODE_MIRROR_PREFIX.length);
 	if (relative.split("/").includes("..")) return null;
-	return readFile(join(fixtures, "node-mirror", relative)).catch(() => null);
+	return readFile(join(fixtures, "node-mirror", relative)).catch(
+		(error: NodeJS.ErrnoException) => {
+			if (error.code === "ENOENT") return null;
+			throw error;
+		},
+	);
 }

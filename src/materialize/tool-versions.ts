@@ -1,7 +1,7 @@
 export interface ToolVersions {
 	readonly baseDigest: string;
 	readonly debianSnapshot: string;
-	readonly git: { readonly version: string; readonly sha256?: string };
+	readonly git: { readonly version: string; readonly sha256: string };
 	readonly ripgrep: string;
 	readonly coreutils: string;
 	readonly uv: string;
@@ -20,7 +20,7 @@ export interface ToolVersions {
 	readonly typescriptLanguageServer: string;
 }
 
-/** Pinned versions of the tools the runner image provides (spec section 4). uv's version is read at runtime. */
+/** Pinned versions of the tools the runner image provides (spec section 4). */
 export const TOOL_VERSIONS: ToolVersions = {
 	baseDigest:
 		"sha256:f15486ca8bf38bda35713e6e166384d121a23f0215947793e49d595ccc04362b",

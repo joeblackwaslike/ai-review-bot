@@ -1,4 +1,4 @@
-"""Starts Serena's MCP server over stdio for one project, calls one tool and prints its result and the container's processes as JSON."""
+"""Starts Serena's MCP server over stdio for one project, calls one tool and prints its result, whether it was an error and the container's processes as JSON."""
 
 import asyncio
 import json
@@ -35,9 +35,10 @@ async def call_tool(serena: str, project: str, tool: str, arguments: dict[str, o
             await session.initialize()
             result = await session.call_tool(tool, arguments)
             text = "".join(part.text for part in result.content if part.type == "text")
-            return {"result": text, "processes": running_processes()}
+            return {"result": text, "isError": bool(result.is_error), "processes": running_processes()}
 
 
 if __name__ == "__main__":
-    serena, project, tool, arguments = sys.argv[1:5]
-    print(json.dumps(asyncio.run(call_tool(serena, project, tool, json.loads(arguments)))))
+    serena, project, tool, arguments, timeout = sys.argv[1:6]
+    call = call_tool(serena, project, tool, json.loads(arguments))
+    print(json.dumps(asyncio.run(asyncio.wait_for(call, timeout=float(timeout)))))

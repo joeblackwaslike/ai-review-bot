@@ -1,4 +1,6 @@
 import { execFile } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { CONTAINER_TIMEOUT_MS } from "./timeouts.js";
 
 export interface DockerResult {
 	stdout: string;
@@ -26,12 +28,33 @@ function docker(args: string[]): Promise<DockerResult> {
 		execFile(
 			"docker",
 			args,
-			{ encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
+			{
+				encoding: "utf8",
+				maxBuffer: 64 * 1024 * 1024,
+				timeout: CONTAINER_TIMEOUT_MS,
+				killSignal: "SIGKILL",
+			},
 			(error, stdout, stderr) => {
 				if (error && "code" in error && error.code === "ENOENT") {
 					reject(
 						new Error(
 							"The docker command was not found. Install Docker to run the runner image tests.",
+						),
+					);
+					return;
+				}
+				if (error?.killed || error?.signal) {
+					reject(
+						new Error(
+							`docker ${args[0]} was killed by ${error.signal ?? "a signal"} (timeout ${CONTAINER_TIMEOUT_MS} ms). stderr: ${stderr.slice(-2000)}`,
+						),
+					);
+					return;
+				}
+				if (typeof error?.code === "string") {
+					reject(
+						new Error(
+							`docker ${args[0]} failed with ${error.code}: ${error.message}`,
 						),
 					);
 					return;
@@ -44,9 +67,13 @@ function docker(args: string[]): Promise<DockerResult> {
 	});
 }
 
+async function removeContainer(name: string): Promise<void> {
+	await docker(["rm", "-f", name]).catch(() => undefined);
+}
+
 function dockerFailure(action: string, image: string, stderr: string): Error {
 	return new Error(
-		`docker could not ${action} ${image}: ${stderr.trim()}. Check that the Docker daemon is running and that the image is built (pnpm runner:build -- --tag ${image}).`,
+		`docker could not ${action} ${image}: ${stderr.trim()}. Check that the Docker daemon is running and that the image is built (pnpm runner:build --tag ${image}).`,
 	);
 }
 
@@ -67,7 +94,18 @@ export async function inspectImage(image: string): Promise<ImageInspect> {
 	if (result.exitCode !== 0) {
 		throw dockerFailure("inspect", image, result.stderr);
 	}
-	return (JSON.parse(result.stdout) as ImageInspect[])[0] as ImageInspect;
+	const [inspected] = JSON.parse(result.stdout) as Partial<ImageInspect>[];
+	if (
+		typeof inspected?.Os !== "string" ||
+		typeof inspected.Architecture !== "string" ||
+		typeof inspected.Config !== "object" ||
+		inspected.Config === null
+	) {
+		throw new Error(
+			`docker image inspect ${image} returned no usable image record: ${result.stdout.slice(0, 500)}`,
+		);
+	}
+	return inspected as ImageInspect;
 }
 
 /** Runs a throwaway container from a local image as linux/amd64, offline unless asked otherwise, and returns its output. */
@@ -77,23 +115,32 @@ export async function runDocker(
 	options: RunDockerOptions = {},
 ): Promise<DockerResult> {
 	const { network = "none", mounts = [], env = {} } = options;
-	const result = await docker([
-		"run",
-		"--rm",
-		"--platform",
-		"linux/amd64",
-		"--pull",
-		"never",
-		"--network",
-		network,
-		...mounts.flatMap((mount) => ["-v", mount]),
-		...Object.entries(env).flatMap(([name, value]) => [
-			"-e",
-			`${name}=${value}`,
-		]),
-		image,
-		...args,
-	]);
+	const name = `verify-${randomBytes(6).toString("hex")}`;
+	let result: DockerResult;
+	try {
+		result = await docker([
+			"run",
+			"--rm",
+			"--name",
+			name,
+			"--platform",
+			"linux/amd64",
+			"--pull",
+			"never",
+			"--network",
+			network,
+			...mounts.flatMap((mount) => ["-v", mount]),
+			...Object.entries(env).flatMap(([name, value]) => [
+				"-e",
+				`${name}=${value}`,
+			]),
+			image,
+			...args,
+		]);
+	} catch (error) {
+		await removeContainer(name);
+		throw error;
+	}
 	if (result.exitCode === DOCKER_OWN_FAILURE) {
 		throw dockerFailure("run", image, result.stderr);
 	}

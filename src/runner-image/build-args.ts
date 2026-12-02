@@ -7,7 +7,7 @@ import {
 export function runnerBuildArgs(
 	versions: ToolVersions = TOOL_VERSIONS,
 ): string[] {
-	const pins: Record<string, string | undefined> = {
+	const pins: Record<string, string> = {
 		GIT_VERSION: versions.git.version,
 		GIT_SHA256: versions.git.sha256,
 		RIPGREP_VERSION: versions.ripgrep,
@@ -28,7 +28,6 @@ export function runnerBuildArgs(
 		DEBIAN_SNAPSHOT: versions.debianSnapshot,
 	};
 	return Object.entries(pins).flatMap(([name, value]) => {
-		if (value === undefined) return [];
 		if (value === "") throw new Error(`Pin ${name} is empty`);
 		return ["--build-arg", `${name}=${value}`];
 	});

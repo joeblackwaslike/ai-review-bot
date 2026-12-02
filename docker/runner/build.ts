@@ -1,19 +1,17 @@
 import { spawnSync } from "node:child_process";
-import { parseArgs } from "node:util";
+import path from "node:path";
 import { runnerBuildArgs } from "../../src/runner-image/build-args.js";
+import { parseBuildRequest } from "../../src/runner-image/build-request.js";
 
-const { positionals, values } = parseArgs({
-	allowPositionals: true,
-	options: { tag: { type: "string", short: "t" } },
-});
-const target = positionals[0];
-if (target !== "runner" && target !== "test") {
-	console.error(
-		"usage: bun docker/runner/build.ts <runner|test> [--tag <name>]",
-	);
+const repoRoot = path.resolve(import.meta.dirname, "../..");
+
+let request: ReturnType<typeof parseBuildRequest>;
+try {
+	request = parseBuildRequest(process.argv.slice(2));
+} catch (error) {
+	console.error((error as Error).message);
 	process.exit(2);
 }
-const tag = values.tag ?? `runner:${target === "test" ? "test" : "dev"}`;
 
 const result = spawnSync(
 	"docker",
@@ -24,15 +22,16 @@ const result = spawnSync(
 		"linux/amd64",
 		"--load",
 		"--target",
-		target,
+		request.target,
 		"--tag",
-		tag,
+		request.tag,
 		...runnerBuildArgs(),
 		"-f",
-		"docker/runner/Dockerfile",
-		".",
+		path.join(repoRoot, "docker/runner/Dockerfile"),
+		repoRoot,
 	],
-	{ stdio: "inherit" },
+	{ stdio: "inherit", cwd: repoRoot },
 );
 if (result.error) console.error(result.error.message);
+if (result.signal) console.error(`docker build was killed by ${result.signal}`);
 process.exit(result.status ?? 1);
