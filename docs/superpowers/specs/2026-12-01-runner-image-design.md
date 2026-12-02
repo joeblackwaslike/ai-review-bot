@@ -4,13 +4,13 @@ Bead: ai-review-bot-t5ef. Parent epic: ai-review-bot-to32. Source spec: `docs/ar
 
 ## Intent
 
-The job layer (git cache, worktrees, ripgrep, uv and pnpm installs, Serena) is merged and runs on a developer machine. It has never run in the environment production uses. This bead builds the one Linux image that environment boots from, and proves the pieces work inside it with no network. q8gu (orchestration), gm2e (network policy) and t0c.24 (Serena on Vercel) all build on it, so none of them can start before it exists.
+The job layer (git cache, worktrees, ripgrep, uv and pnpm installs) is merged and runs on a developer machine. Nothing in the repo launches Serena yet; that arrives with t0c.24. It has never run in the environment production uses. This bead builds the one Linux image that environment boots from, and proves the pieces work inside it with no network. q8gu (orchestration), gm2e (network policy) and t0c.24 (Serena on Vercel) all build on it, so none of them can start before it exists.
 
 ## Goals
 
 - One image, `runner`, built `linux/amd64` from `joeblackwaslike/debian:trixie`. Every tool is pinned to an exact version.
 - Contents: git 2.49 or newer, ripgrep, uv, pnpm 12.25.1, Node LTS, GNU `timeout`, CPython versions under `/opt/ai-review-bot/python`, Serena at a pinned version, and a pre-built Serena home at `/opt/ai-review-bot/serena-home` holding every language server Serena would otherwise install on first use.
-- CI builds the image and, inside it with `--network none`, runs the pnpm hardening suite, the `node-install` tests, and a Serena session against a small Python plus TypeScript sample project.
+- CI builds the image and, inside it with `--network none`, runs the pnpm hardening suite, the `node-install` and `python-env` tests, and the Serena checks against a small Python plus TypeScript sample project.
 - Each Verify item in the source spec ends up answered in that doc or recorded in a bead.
 - The same image is pushed once to Vercel Container Registry and a real sandbox boots from it.
 
@@ -18,7 +18,7 @@ The job layer (git cache, worktrees, ripgrep, uv and pnpm installs, Serena) is m
 
 - Orchestration, slots, retries and cancellation (q8gu).
 - Firewall policy, credential injection and the install-phase egress allowlist (gm2e).
-- Seeding a per-worktree Serena home. That is job-layer code (spec section 11), not image content.
+- Seeding a per-worktree Serena home. That belongs to the job layer and t0c.24 (spec section 11), not to the image.
 - A local-development image. The source spec keeps Nix and Homebrew for local runs.
 - Pushing to Vercel Container Registry from CI.
 
@@ -31,7 +31,7 @@ The job layer (git cache, worktrees, ripgrep, uv and pnpm installs, Serena) is m
 ## Constraints
 
 - Vercel runs no `ENTRYPOINT` or `CMD` from a custom image. Every process starts through `runCommand`, and commands start in the Dockerfile's `WORKDIR` or `/`.
-- The image needs `/bin/bash`. Checked on the base: present at `/usr/bin/bash`, the image runs as root, and has no `sudo` or `curl`.
+- The image needs `/bin/bash`. Checked on the base: `/bin/bash` resolves (`/bin` links to `/usr/bin`), the image runs as root, and has no `sudo` or `curl`.
 - Debian trixie ships git 2.47.3, below the 2.49 floor. git has to come from somewhere else.
 - Versions live in `src/materialize/tool-versions.ts` today (pnpm only). The Dockerfile must read from that file, not repeat the numbers.
 
@@ -50,8 +50,8 @@ The job layer (git cache, worktrees, ripgrep, uv and pnpm installs, Serena) is m
 - Permissions. Everything under `/opt/ai-review-bot` is root-owned and world-readable, not world-writable. Which user a sandbox runs commands as is a Verify item, and the permissions are chosen so any user can read and none can write.
 - Base environment. The image does not set `ENV` for the spec's base environment. The job layer passes it explicitly to every command, as the spec requires.
 - Test stage. The Dockerfile has a `test` target built `FROM runner`. It adds this repo's source and dependencies, installed at build time while the network is on. The `runner` target is what goes to VCR and never contains the repo or vitest. `PNPM_BIN` points at the pnpm baked into `runner`, so the suites exercise the image's pnpm, Node and git.
-- CI. A new `runner-image` job, path-filtered to `docker/` and `src/materialize/`. It builds both targets with `docker buildx build --platform linux/amd64 --load`, then runs three commands in the `test` image with `--network none`: the hardening suite, the `node-install` tests, and the Serena checks below. It does not push.
-- Serena checks. A script under `docker/runner/verify/` starts Serena headless through the job layer's own entry point against `docker/runner/sample/`, with a copy of the Serena home at a different path than where it was built. Pass means a symbol lookup in both the Python and TypeScript files returns the expected symbol with no network. A second hostile fixture carries a `tsconfig` language-service plugin, a `[tool.pyright]` table with `venvPath` and `pythonPath`, and a `.gitignore` that hides a tracked file. Each of the four trust checks is asserted from the language server's logs or process arguments, with a control that fails when the protection is removed. If a check cannot be observed from outside the server, it is recorded as unverified in a bead and not reported as passing.
+- CI. A new `runner-image` job, path-filtered to `docker/` and `src/materialize/`. It builds both targets with `docker buildx build --platform linux/amd64 --load`, then runs four commands in the `test` image with `--network none`: the hardening suite, the `node-install` tests, the `python-env` tests (which include uv workspaces), and the Serena checks below. It does not push.
+- Serena checks. A script under `docker/runner/verify/` starts the pinned Serena directly through its own command line (the exact command is checked against the pinned version), because the repo has no Serena launcher yet. It points Serena at `docker/runner/sample/`, with a copy of the Serena home at a different path than where it was built. Pass means a symbol lookup in both the Python and TypeScript files returns the expected symbol with no network. A second hostile fixture carries a `tsconfig` language-service plugin, a `[tool.pyright]` table with `venvPath` and `pythonPath`, and a `.gitignore` that hides a tracked file. Each of the four trust checks is asserted from the language server's logs or process arguments, with a control that fails when the protection is removed. If a check cannot be observed from outside the server, it is recorded as unverified in a bead and not reported as passing.
 - Serena install layout. Serena runs from its own uv environment under `/opt/ai-review-bot/serena`, with its uv and npm caches also under `/opt`, so nothing resolves outside `/opt` at runtime. The copied-home check above is the test for absolute paths and shebangs. If it fails, the home gets a relocation step and the source spec's seed-by-copy design (section 11) is amended.
 - git version pin. `TOOL_VERSIONS.git` holds the version and, when built from source, the tarball sha256. `build.ts` passes both, and the Dockerfile uses the backports package when the sha256 is absent.
 - Registry. ai-listings pushes its image to GHCR, but Vercel Sandbox pulls custom images only from Vercel Container Registry, so VCR is the one registry here. A GHCR copy would add a second place to keep in sync for no use.
@@ -62,8 +62,8 @@ The job layer (git cache, worktrees, ripgrep, uv and pnpm installs, Serena) is m
 Answered locally, in the image, by the CI job:
 
 - pnpm hardening flags on 12.25.1 (done in #167, re-run in the image).
-- `--ignore-pnpmfile` and pnpmfiles that arrive through `configDependencies`.
-- `uv sync` on a uv workspace with sparse checkout.
+- `--ignore-pnpmfile` and pnpmfiles that arrive through `configDependencies`. The hostile fixture gets a `configDependencies` vector with a control if it doesn't have one.
+- `uv sync` on a uv workspace with sparse checkout, through the existing `python-env` tests.
 - Serena key names against the pinned version's templates.
 - The four Serena trust checks in spec section 11 (tsserver from Serena's own install, no workspace plugins, Automatic Type Acquisition off, Pyright on the bot's interpreter).
 
@@ -79,7 +79,7 @@ Answered only by a live sandbox, recorded as one follow-up bead (child of the ep
 ## Acceptance
 
 - `docker/runner/build.ts` builds the image on a clean machine from the pins in `tool-versions.ts`.
-- The CI `runner-image` job is green: hardening suite, `node-install` tests and the Serena sample session pass with `--network none`.
+- The CI `runner-image` job is green: hardening suite, `node-install` tests, `python-env` tests and the Serena checks pass with `--network none`.
 - Every local Verify item above has an answer in the source spec or a bead.
 - The image is in VCR with status Ready, and a sandbox booted from it prints the four tool versions.
 - The sandbox-only Verify items are in one bead.
