@@ -522,6 +522,8 @@ async function startToolBackend(): Promise<LocalBackend | null> {
 	}
 }
 
+const MINT_STARTUP_TIMEOUT_MS = 8000;
+
 async function startWatchCredentials(
 	backend: LocalBackend | null,
 	target: ReviewerTarget,
@@ -529,10 +531,12 @@ async function startWatchCredentials(
 	repo: string,
 ): Promise<CredentialServer | null> {
 	if (!backend?.credentialSocket || !backend.credentialNonce) return null;
-	const mintToken = () =>
-		mintRepoToken(target.app, target.installationId, repo);
+	const mintToken = (signal: AbortSignal) =>
+		mintRepoToken(target.app, target.installationId, repo, signal);
 	try {
-		const initialToken = await mintToken();
+		const initialToken = await mintToken(
+			AbortSignal.timeout(MINT_STARTUP_TIMEOUT_MS),
+		);
 		const server = await startCredentialServer({
 			socketPath: backend.credentialSocket,
 			owner,

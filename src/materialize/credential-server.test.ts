@@ -141,7 +141,11 @@ describe("startCredentialServer", () => {
 
 	it("gives up on a mint that never settles and serves the next request once minting works", async () => {
 		const error = vi.spyOn(console, "error").mockImplementation(() => {});
-		mint.mockImplementationOnce(() => new Promise(() => {}));
+		let mintSignal: AbortSignal | undefined;
+		mint.mockImplementationOnce((signal: AbortSignal) => {
+			mintSignal = signal;
+			return new Promise(() => {});
+		});
 		server = await startCredentialServer({
 			socketPath: credentialSocketPath(dir),
 			owner: "Owner",
@@ -157,6 +161,7 @@ describe("startCredentialServer", () => {
 			repo: "Owner/repo",
 			reason: "minting a token took over 50ms",
 		});
+		expect(mintSignal?.aborted).toBe(true);
 		clock += 31_000;
 		expect(await ask(server.socketPath, request())).toContain("password=");
 		error.mockRestore();

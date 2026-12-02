@@ -19,6 +19,7 @@ export async function mintRepoToken(
 	app: TokenMinter,
 	installationId: number,
 	repo: string,
+	signal?: AbortSignal,
 ): Promise<MintedToken> {
 	const { data } = await app.octokit.request(
 		"POST /app/installations/{installation_id}/access_tokens",
@@ -26,6 +27,7 @@ export async function mintRepoToken(
 			installation_id: installationId,
 			repositories: [repo],
 			permissions: { contents: "read", metadata: "read" },
+			...(signal ? { request: { signal } } : {}),
 		},
 	);
 	const expiresAtMs = Date.parse(data.expires_at ?? "");

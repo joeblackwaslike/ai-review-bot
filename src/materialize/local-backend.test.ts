@@ -231,7 +231,8 @@ describe("root safety", () => {
 	});
 
 	it("unlinks a symlinked run directory instead of emptying what it points at", async () => {
-		const outside = await mkdtemp(join(tmpdir(), "outside-"));
+		const outside = join(base, "outside");
+		await mkdir(outside, { recursive: true });
 		await writeFile(join(outside, "precious"), "keep");
 		await mkdir(root, { recursive: true });
 		await writeFile(join(root, MARKER), "");
@@ -241,7 +242,6 @@ describe("root safety", () => {
 
 		expect(await exists(join(outside, "precious"))).toBe(true);
 		expect(await exists(join(root, "run"))).toBe(false);
-		await rm(outside, { recursive: true, force: true });
 	});
 
 	it("adopts an unmarked root made only of known layout entries", async () => {

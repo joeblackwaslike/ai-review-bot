@@ -68,17 +68,18 @@ function isServed(socketPath: string): Promise<boolean> {
 }
 
 function boundedMint(
-	mintToken: () => Promise<MintedToken>,
+	mintToken: (signal: AbortSignal) => Promise<MintedToken>,
 	timeoutMs: number,
 ): Promise<MintedToken> {
+	const controller = new AbortController();
 	let timer: NodeJS.Timeout | undefined;
 	const timedOut = new Promise<never>((_, reject) => {
-		timer = setTimeout(
-			() => reject(new Error(`minting a token took over ${timeoutMs}ms`)),
-			timeoutMs,
-		);
+		timer = setTimeout(() => {
+			controller.abort();
+			reject(new Error(`minting a token took over ${timeoutMs}ms`));
+		}, timeoutMs);
 	});
-	return Promise.race([mintToken(), timedOut]).finally(() =>
+	return Promise.race([mintToken(controller.signal), timedOut]).finally(() =>
 		clearTimeout(timer),
 	);
 }
@@ -105,7 +106,8 @@ export async function startCredentialServer(opts: {
 	owner: string;
 	repo: string;
 	nonce: string;
-	mintToken: () => Promise<MintedToken>;
+	/** Mints a token; `signal` aborts when the mint has taken longer than `mintTimeoutMs`. */
+	mintToken: (signal: AbortSignal) => Promise<MintedToken>;
 	initialToken?: MintedToken;
 	/** Longest a mint may take before requests give up on it; stays under the helper's 10s wait. */
 	mintTimeoutMs?: number;

@@ -321,11 +321,19 @@ describe("cmdWatch reviewer tools", () => {
 
 		const { mintToken } =
 			vi.mocked(startCredentialServer).mock.calls[0]?.[0] ?? {};
-		await mintToken?.();
+		const signal = new AbortController().signal;
+		await mintToken?.(signal);
 		expect(mintRepoToken).toHaveBeenLastCalledWith(
 			expect.objectContaining({ getInstallationOctokit: expect.any(Function) }),
 			1,
 			"r",
+			signal,
+		);
+		expect(mintRepoToken).toHaveBeenCalledWith(
+			expect.anything(),
+			1,
+			"r",
+			expect.any(AbortSignal),
 		);
 	});
 

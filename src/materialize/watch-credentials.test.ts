@@ -45,4 +45,18 @@ describe("mintRepoToken", () => {
 			mintRepoToken({ octokit: { request } }, 42, "repo"),
 		).rejects.toThrow("Unprocessable Entity");
 	});
+
+	it("hands the abort signal to the request", async () => {
+		const request = vi.fn(async () => ({
+			data: { token: "ghs_x", expires_at: "2026-12-02T03:00:00Z" },
+		}));
+		const signal = new AbortController().signal;
+
+		await mintRepoToken({ octokit: { request } }, 42, "repo", signal);
+
+		expect(request).toHaveBeenCalledWith(
+			expect.any(String),
+			expect.objectContaining({ request: { signal } }),
+		);
+	});
 });
