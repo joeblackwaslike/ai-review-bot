@@ -38,6 +38,16 @@ vi.mock("./materialize/local-backend.js", async (orig) => {
 	return { ...actual, startLocalBackend: vi.fn() };
 });
 const drain = vi.hoisted(() => vi.fn(async () => {}));
+const closeCredentials = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock("./materialize/credential-server.js", () => ({
+	startCredentialServer: vi.fn(async () => ({
+		socketPath: "/sock",
+		close: closeCredentials,
+	})),
+}));
+vi.mock("./materialize/watch-credentials.js", () => ({
+	mintRepoToken: vi.fn(async () => ({ token: "t", expiresAtMs: 1 })),
+}));
 vi.mock("./materialize/watch-tools.js", () => ({
 	watchToolOpener: vi.fn(() => Object.assign(() => null, { drain })),
 }));
@@ -83,6 +93,7 @@ import {
 } from "./cli-creds.js";
 import { getConfig, getOpenAIAppConfig } from "./config.js";
 import { installationApp, installationOctokit } from "./improve/octokit.js";
+import { startCredentialServer } from "./materialize/credential-server.js";
 import { startLocalBackend } from "./materialize/local-backend.js";
 import { watchToolOpener } from "./materialize/watch-tools.js";
 import { clearPriceTable, priceTableSize, primePrices } from "./pricing.js";
@@ -208,9 +219,16 @@ describe("cmdWatch reviewer tools", () => {
 			.mockResolvedValue({ cycles: 1, reason: "merged" });
 		stop.mockClear();
 		drain.mockClear();
+		closeCredentials.mockClear();
+		vi.mocked(startCredentialServer).mockClear();
 		vi.mocked(startLocalBackend)
 			.mockReset()
-			.mockResolvedValue({ layout: {}, env: {}, stop } as never);
+			.mockResolvedValue({
+				layout: {},
+				env: {},
+				credentialSocket: "/sock",
+				stop,
+			} as never);
 		vi.mocked(watchToolOpener).mockClear();
 		vi.spyOn(console, "log").mockImplementation(() => {});
 		vi.spyOn(console, "error").mockImplementation(() => {});
@@ -236,7 +254,9 @@ describe("cmdWatch reviewer tools", () => {
 
 		await cmdWatch(args);
 
-		expect(watchToolOpener).toHaveBeenCalledWith(expect.anything(), 5);
+		expect(watchToolOpener).toHaveBeenCalledWith(expect.anything(), 5, {
+			credentials: true,
+		});
 		expect(vi.mocked(watchPr).mock.calls[0]?.[0].openTools).toBeTypeOf(
 			"function",
 		);
@@ -263,6 +283,35 @@ describe("cmdWatch reviewer tools", () => {
 		await cmdWatch(args);
 		expect(during).toBe(before + 1);
 		expect(process.listenerCount("SIGINT")).toBe(before);
+	});
+
+	it("serves git credentials for the watched repository and closes them before stopping the backend", async () => {
+		REVIEWER_TUNING.toolLoop = true;
+
+		await cmdWatch(args);
+
+		expect(startCredentialServer).toHaveBeenCalledWith(
+			expect.objectContaining({ socketPath: "/sock", owner: "o", repo: "r" }),
+		);
+		expect(watchToolOpener).toHaveBeenCalledWith(expect.anything(), 5, {
+			credentials: true,
+		});
+		expect(closeCredentials.mock.invocationCallOrder[0]).toBeLessThan(
+			stop.mock.invocationCallOrder[0] ?? 0,
+		);
+	});
+
+	it("tells the opener there are no credentials when the credential server cannot start", async () => {
+		REVIEWER_TUNING.toolLoop = true;
+		vi.mocked(startCredentialServer).mockRejectedValueOnce(
+			new Error("EADDRINUSE"),
+		);
+
+		await cmdWatch(args);
+
+		expect(watchToolOpener).toHaveBeenCalledWith(expect.anything(), 5, {
+			credentials: false,
+		});
 	});
 
 	it("stops the backend when watch throws, and keeps the watch error", async () => {

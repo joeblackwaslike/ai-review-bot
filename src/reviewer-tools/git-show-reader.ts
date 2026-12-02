@@ -11,14 +11,19 @@ const SHA = /^[0-9a-f]{40,64}$/;
 const ABSENT_PATH =
 	/does not exist|exists on disk, but not in|bad revision|Not a valid object name|invalid object name/i;
 
+interface GitDir {
+	path: string;
+	env?: NodeJS.ProcessEnv;
+}
+
 async function git(
-	dir: string,
+	dir: GitDir,
 	args: string[],
 	signal?: AbortSignal,
 ): Promise<Buffer> {
 	const { stdout } = await run("git", args, {
-		cwd: dir,
-		env: isolatedEnv(),
+		cwd: dir.path,
+		env: dir.env ?? isolatedEnv(),
 		encoding: "buffer",
 		maxBuffer: MAX_BYTES + 1024,
 		signal,
@@ -46,7 +51,7 @@ function isGitlinkMiss(err: unknown): boolean {
 }
 
 async function isGitlink(
-	dir: string,
+	dir: GitDir,
 	sha: string,
 	path: string,
 	signal?: AbortSignal,
@@ -65,7 +70,7 @@ async function isGitlink(
 }
 
 async function objectType(
-	dir: string,
+	dir: GitDir,
 	rev: string,
 	signal?: AbortSignal,
 ): Promise<string> {
@@ -73,7 +78,7 @@ async function objectType(
 }
 
 async function pathIsAbsent(
-	dir: string,
+	dir: GitDir,
 	sha: string,
 	path: string,
 	signal?: AbortSignal,
@@ -103,13 +108,15 @@ function requireSha(label: string, sha: string): void {
 	}
 }
 
-/** BlobReader that reads both refs from a repo's object store with `git cat-file`; used by the read_file tests now and by the replay CLI in PR 6 of the reviewer-tools stack. */
+/** BlobReader that reads both refs from a repo's object store with `git cat-file`, in `env` (default: a minimal isolated one, read at each call; pass an environment with the bot's git config when the repo is a blobless clone that fetches missing blobs on demand); used by the read_file tests now and by the replay CLI in PR 6 of the reviewer-tools stack. */
 export function gitShowReader(
-	dir: string,
+	path: string,
 	shas: { baseSha: string; headSha: string },
+	env?: NodeJS.ProcessEnv,
 ): BlobReader {
 	requireSha("baseSha", shas.baseSha);
 	requireSha("headSha", shas.headSha);
+	const dir: GitDir = { path, env };
 	return {
 		async read(
 			ref: Ref,

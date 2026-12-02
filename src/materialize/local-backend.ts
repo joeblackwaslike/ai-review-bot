@@ -18,6 +18,8 @@ import {
 	resolve,
 	sep,
 } from "node:path";
+import { CREDENTIAL_HELPER_SOURCE } from "./credential-helper-script.js";
+import { credentialSocketPath } from "./credential-server.js";
 import { buildEnv } from "./env.js";
 import { runGit } from "./git.js";
 import { clearLockDir, isErrno, releaseOrRetire, tryLock } from "./lock.js";
@@ -36,6 +38,17 @@ const BOT_GITCONFIG = [
 
 /** How a PR is materialized for review in local watch mode. */
 export type LocalReviewMode = "worktree" | "vercel" | "blob-only";
+
+/** The bot gitconfig, with a github.com credential helper that asks the watcher over `socketPath` when given. Git calls a helper only after the host answers 401, so public repositories stay anonymous. */
+export function botGitconfig(helper?: {
+	execPath: string;
+	scriptPath: string;
+	socketPath: string;
+}): string {
+	if (!helper) return BOT_GITCONFIG;
+	const command = `!${shellQuote(helper.execPath)} ${shellQuote(helper.scriptPath)} ${shellQuote(helper.socketPath)}`;
+	return `${BOT_GITCONFIG}[credential "https://github.com"]\n\thelper = ${command}\n\tuseHttpPath = true\n`;
+}
 
 function shellQuote(value: string): string {
 	return `'${value.replaceAll("'", "'\\''")}'`;
@@ -65,6 +78,8 @@ export function localReviewMode(
 export interface LocalBackend {
 	layout: Layout;
 	env: Record<string, string>;
+	/** Socket the watcher must serve git credentials on, or null when the backend was started without credentials. */
+	credentialSocket: string | null;
 	stop(): Promise<void>;
 }
 
@@ -179,6 +194,7 @@ async function resumeCleanup(
 	);
 	await emptyDir(join(layout.root, "jobs"), failures);
 	await emptyDir(layout.tmpDir, failures);
+	await emptyDir(join(layout.root, "run"), failures);
 	failures.throwIfAny();
 }
 
@@ -190,6 +206,7 @@ const KNOWN_ROOT_ENTRIES: ReadonlySet<string> = new Set([
 	"locks",
 	"jobs",
 	"tmp",
+	"run",
 	"py-envs",
 	"serena-home",
 	"uv-cache",
@@ -235,11 +252,15 @@ function assertSafeRoot(root: string, home: string, realHome: string): void {
 	}
 }
 
-async function writeBotGitconfig(path: string): Promise<void> {
+async function writeBotGitconfig(
+	path: string,
+	content: string,
+	mode = 0o600,
+): Promise<void> {
 	await mkdir(dirname(path), { recursive: true });
 	const tmp = `${path}.${randomBytes(6).toString("hex")}.tmp`;
 	try {
-		await writeFile(tmp, BOT_GITCONFIG, { mode: 0o600 });
+		await writeFile(tmp, content, { mode });
 		await rename(tmp, path);
 	} catch (err) {
 		await rm(tmp, { force: true });
@@ -297,6 +318,8 @@ function absolutePath(): string {
 export async function startLocalBackend(opts: {
 	root: string;
 	home: string;
+	/** Wire the github.com credential helper to a socket the caller will serve with `startCredentialServer`. */
+	gitCredentials?: boolean;
 }): Promise<LocalBackend> {
 	const root = await canonicalize(resolveAbsolute("root", opts.root));
 	const home = await canonicalize(resolveAbsolute("home", opts.home));
@@ -308,10 +331,25 @@ export async function startLocalBackend(opts: {
 	if (lock === null) {
 		throw new Error(`local backend already running for ${root}`);
 	}
+	let credentialSocket: string | null = null;
 	try {
 		const gitconfig = env.GIT_CONFIG_GLOBAL;
 		if (!gitconfig) throw new Error("buildEnv did not set GIT_CONFIG_GLOBAL");
-		await writeBotGitconfig(gitconfig);
+		credentialSocket = opts.gitCredentials ? credentialSocketPath(root) : null;
+		if (credentialSocket) {
+			const scriptPath = join(dirname(gitconfig), "git-credential-helper.mjs");
+			await writeBotGitconfig(scriptPath, CREDENTIAL_HELPER_SOURCE, 0o600);
+			await writeBotGitconfig(
+				gitconfig,
+				botGitconfig({
+					execPath: process.execPath,
+					scriptPath,
+					socketPath: credentialSocket,
+				}),
+			);
+		} else {
+			await writeBotGitconfig(gitconfig, botGitconfig());
+		}
 		await resumeCleanup(layout, env);
 		await writeFile(join(root, ".metadata_never_index"), "");
 	} catch (err) {
@@ -332,6 +370,7 @@ export async function startLocalBackend(opts: {
 	return {
 		layout,
 		env,
+		credentialSocket,
 		async stop() {
 			if (released) return;
 			releasing ??= lock.release().then(
