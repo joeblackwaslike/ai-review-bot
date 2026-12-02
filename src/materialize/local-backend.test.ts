@@ -230,6 +230,20 @@ describe("root safety", () => {
 		expect(await exists(join(root, "jobs", "keep"))).toBe(true);
 	});
 
+	it("unlinks a symlinked run directory instead of emptying what it points at", async () => {
+		const outside = await mkdtemp(join(tmpdir(), "outside-"));
+		await writeFile(join(outside, "precious"), "keep");
+		await mkdir(root, { recursive: true });
+		await writeFile(join(root, MARKER), "");
+		await symlink(outside, join(root, "run"));
+
+		await start();
+
+		expect(await exists(join(outside, "precious"))).toBe(true);
+		expect(await exists(join(root, "run"))).toBe(false);
+		await rm(outside, { recursive: true, force: true });
+	});
+
 	it("adopts an unmarked root made only of known layout entries", async () => {
 		for (const d of [
 			"git",

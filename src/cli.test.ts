@@ -422,6 +422,24 @@ describe("cmdWatch reviewer tools", () => {
 		exit.mockRestore();
 	});
 
+	it("handles Ctrl-C pressed while the credential server is still starting", async () => {
+		REVIEWER_TUNING.toolLoop = true;
+		const exit = vi
+			.spyOn(process, "exit")
+			.mockImplementation((() => undefined) as never);
+		vi.mocked(startCredentialServer).mockImplementationOnce(async () => {
+			process.emit("SIGINT", "SIGINT");
+			await new Promise((resolve) => setTimeout(resolve, 30));
+			return { socketPath: "/sock", close: closeCredentials };
+		});
+
+		await cmdWatch(args);
+
+		expect(exit).toHaveBeenCalledWith(130);
+		expect(stop).toHaveBeenCalled();
+		exit.mockRestore();
+	});
+
 	it("stops the backend when watch throws, and keeps the watch error", async () => {
 		REVIEWER_TUNING.toolLoop = true;
 		vi.mocked(watchPr).mockRejectedValue(new Error("poll failed"));

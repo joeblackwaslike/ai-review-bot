@@ -9,6 +9,7 @@ const REFRESH_MARGIN_MS = 15 * 60_000;
 const SOCKET_PATH_LIMIT = 100;
 const PROBE_TIMEOUT_MS = 2000;
 const FAILURE_BACKOFF_MS = 30_000;
+const MINT_TIMEOUT_MS = 8000;
 const NONCE_FIELD = "ai-review-nonce";
 
 /** A short-lived GitHub token and the time it stops working. */
@@ -45,7 +46,7 @@ function matchesRepo(
 ): boolean {
 	if (
 		fields.get("protocol") !== "https" ||
-		fields.get("host") !== "github.com"
+		fields.get("host")?.toLowerCase() !== "github.com"
 	) {
 		return false;
 	}
@@ -64,6 +65,22 @@ function isServed(socketPath: string): Promise<boolean> {
 		probe.once("connect", () => settle(true));
 		probe.once("error", () => settle(false));
 	});
+}
+
+function boundedMint(
+	mintToken: () => Promise<MintedToken>,
+	timeoutMs: number,
+): Promise<MintedToken> {
+	let timer: NodeJS.Timeout | undefined;
+	const timedOut = new Promise<never>((_, reject) => {
+		timer = setTimeout(
+			() => reject(new Error(`minting a token took over ${timeoutMs}ms`)),
+			timeoutMs,
+		);
+	});
+	return Promise.race([mintToken(), timedOut]).finally(() =>
+		clearTimeout(timer),
+	);
 }
 
 function nonceMatches(given: string | undefined, expected: string): boolean {
@@ -90,9 +107,12 @@ export async function startCredentialServer(opts: {
 	nonce: string;
 	mintToken: () => Promise<MintedToken>;
 	initialToken?: MintedToken;
+	/** Longest a mint may take before requests give up on it; stays under the helper's 10s wait. */
+	mintTimeoutMs?: number;
 	now?: () => number;
 }): Promise<CredentialServer> {
 	const { socketPath, owner, repo, nonce, mintToken, now = Date.now } = opts;
+	const mintTimeoutMs = opts.mintTimeoutMs ?? MINT_TIMEOUT_MS;
 	if (nonce.length < 16) throw new Error("credential nonce is too short");
 	const pathBytes = Buffer.byteLength(socketPath);
 	if (pathBytes > SOCKET_PATH_LIMIT) {
@@ -122,7 +142,7 @@ export async function startCredentialServer(opts: {
 			if (usable) return usable.token;
 			throw lastFailure.error;
 		}
-		minting ??= mintToken().finally(() => {
+		minting ??= boundedMint(mintToken, mintTimeoutMs).finally(() => {
 			minting = undefined;
 		});
 		try {

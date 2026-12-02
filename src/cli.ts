@@ -642,15 +642,7 @@ export async function cmdWatch(args: string[]): Promise<void> {
 	);
 
 	const backend = await startToolBackend();
-	const credentials = await startWatchCredentials(
-		backend,
-		targets[0],
-		owner,
-		repo,
-	);
-	const opener = backend
-		? watchToolOpener(backend, pr, { credentials: credentials !== null })
-		: null;
+	let credentials: CredentialServer | null = null;
 	let stopping = false;
 	const stopOnSignal = (signal: NodeJS.Signals) => {
 		if (stopping) return;
@@ -666,6 +658,10 @@ export async function cmdWatch(args: string[]): Promise<void> {
 		process.once("SIGINT", stopOnSignal);
 		process.once("SIGTERM", stopOnSignal);
 	}
+	credentials = await startWatchCredentials(backend, targets[0], owner, repo);
+	const opener = backend
+		? watchToolOpener(backend, pr, { credentials: credentials !== null })
+		: null;
 	let result: Awaited<ReturnType<typeof watchPr>>;
 	try {
 		result = await watchPr({

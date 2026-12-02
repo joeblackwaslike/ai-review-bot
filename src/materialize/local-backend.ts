@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import type { Dirent } from "node:fs";
 import {
+	lstat,
 	mkdir,
 	readdir,
 	realpath,
@@ -135,6 +136,13 @@ class Failures {
 }
 
 async function emptyDir(path: string, failures: Failures): Promise<void> {
+	await failures.attempt(`unlink symlinked ${path}`, async () => {
+		const stat = await lstat(path).catch((err) => {
+			if (isErrno(err, "ENOENT")) return null;
+			throw err;
+		});
+		if (stat?.isSymbolicLink()) await rm(path, { force: true });
+	});
 	await failures.attempt(`list ${path}`, async () => {
 		await Promise.all(
 			(await listDir(path)).map((f) =>

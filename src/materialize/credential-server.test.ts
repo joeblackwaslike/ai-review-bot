@@ -125,12 +125,41 @@ describe("startCredentialServer", () => {
 		const { socketPath } = await start();
 		const replies = [1, 2, 3].map(() => ask(socketPath, request()));
 		await vi.waitFor(() => expect(mint).toHaveBeenCalledTimes(1));
-		await new Promise((resolve) => setTimeout(resolve, 50));
+		await new Promise((resolve) => setTimeout(resolve, 200));
 		release({ token: "tok-shared", expiresAtMs: clock + 60 * 60_000 });
 
 		const answers = await Promise.all(replies);
 		expect(answers.every((a) => a.includes("password=tok-shared"))).toBe(true);
 		expect(mint).toHaveBeenCalledTimes(1);
+	});
+
+	it("accepts the host in any letter case", async () => {
+		const { socketPath } = await start();
+		const mixed = `ai-review-nonce=${NONCE}\nprotocol=https\nhost=GitHub.COM\npath=owner/repo.git\n\n`;
+		expect(await ask(socketPath, mixed)).toContain("password=");
+	});
+
+	it("gives up on a mint that never settles and serves the next request once minting works", async () => {
+		const error = vi.spyOn(console, "error").mockImplementation(() => {});
+		mint.mockImplementationOnce(() => new Promise(() => {}));
+		server = await startCredentialServer({
+			socketPath: credentialSocketPath(dir),
+			owner: "Owner",
+			repo: "repo",
+			nonce: NONCE,
+			mintToken: mint,
+			mintTimeoutMs: 50,
+			now: () => clock,
+		});
+
+		expect(await ask(server.socketPath, request())).toBe("");
+		expect(error).toHaveBeenCalledWith("git credential request failed", {
+			repo: "Owner/repo",
+			reason: "minting a token took over 50ms",
+		});
+		clock += 31_000;
+		expect(await ask(server.socketPath, request())).toContain("password=");
+		error.mockRestore();
 	});
 
 	it("answers a request that ends without a blank line", async () => {
