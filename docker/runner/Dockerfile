@@ -3,7 +3,8 @@ ARG BASE_DIGEST
 FROM joeblackwaslike/debian@${BASE_DIGEST} AS apt-base
 ARG DEBIAN_SNAPSHOT
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
-RUN rm -f /etc/apt/sources.list /etc/apt/sources.list.d/* \
+RUN : "${DEBIAN_SNAPSHOT:?DEBIAN_SNAPSHOT is required}" \
+ && rm -f /etc/apt/sources.list /etc/apt/sources.list.d/* \
  && echo "deb http://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT}/ trixie main" > /etc/apt/sources.list \
  && printf 'Acquire::Check-Valid-Until "false";\nAcquire::Retries "5";\n' > /etc/apt/apt.conf.d/99snapshot
 
@@ -12,7 +13,8 @@ ARG GIT_VERSION
 ARG GIT_SHA256
 RUN apt-get update \
  && apt-get install -y --no-install-recommends build-essential ca-certificates curl xz-utils libcurl4-openssl-dev zlib1g-dev
-RUN curl -fsSL -o /tmp/git.tar.xz "https://mirrors.edge.kernel.org/pub/software/scm/git/git-${GIT_VERSION}.tar.xz" \
+RUN : "${GIT_VERSION:?GIT_VERSION is required}" "${GIT_SHA256:?GIT_SHA256 is required}" \
+ && curl -fsSL -o /tmp/git.tar.xz "https://mirrors.edge.kernel.org/pub/software/scm/git/git-${GIT_VERSION}.tar.xz" \
  && echo "${GIT_SHA256}  /tmp/git.tar.xz" | sha256sum -c - \
  && tar -xJf /tmp/git.tar.xz -C /tmp \
  && make -C "/tmp/git-${GIT_VERSION}" -j"$(nproc)" prefix=/usr/local \
@@ -26,13 +28,15 @@ ARG UV_VERSION
 ARG UV_SHA256
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl xz-utils
-RUN mkdir -p /out/node /out/uv \
+RUN : "${NODE_VERSION:?NODE_VERSION is required}" "${NODE_SHA256:?NODE_SHA256 is required}" "${UV_VERSION:?UV_VERSION is required}" "${UV_SHA256:?UV_SHA256 is required}" \
+ && mkdir -p /out/node /out/uv \
  && curl -fsSL -o /tmp/node.tar.xz "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz" \
  && echo "${NODE_SHA256}  /tmp/node.tar.xz" | sha256sum -c - \
- && tar -xJf /tmp/node.tar.xz -C /out/node --strip-components=1 --exclude='*/include' --exclude='*/share' \
+ && tar -xJf /tmp/node.tar.xz -C /out/node --no-same-owner --strip-components=1 --exclude='*/include' --exclude='*/share' \
+ && rm -f /out/node/CHANGELOG.md /out/node/LICENSE /out/node/README.md \
  && curl -fsSL -o /tmp/uv.tar.gz "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz" \
  && echo "${UV_SHA256}  /tmp/uv.tar.gz" | sha256sum -c - \
- && tar -xzf /tmp/uv.tar.gz -C /out/uv --strip-components=1
+ && tar -xzf /tmp/uv.tar.gz -C /out/uv --no-same-owner --strip-components=1
 
 FROM apt-base AS runner
 ARG RIPGREP_VERSION
@@ -41,13 +45,15 @@ ARG PNPM_VERSION
 ARG PYTHON_3_11
 ARG PYTHON_3_12
 ARG PYTHON_3_13
-RUN apt-get update \
+RUN : "${RIPGREP_VERSION:?RIPGREP_VERSION is required}" "${COREUTILS_VERSION:?COREUTILS_VERSION is required}" \
+ && apt-get update \
  && apt-get install -y --no-install-recommends "ripgrep=${RIPGREP_VERSION}" "coreutils=${COREUTILS_VERSION}" libcurl4t64 libatomic1 \
  && rm -rf /var/lib/apt/lists/*
-COPY --from=git-build /out/usr/local/ /usr/local/
-COPY --from=fetch /out/node/ /usr/local/
-COPY --from=fetch /out/uv/uv /out/uv/uvx /usr/local/bin/
-RUN mkdir -p /opt/ai-review-bot \
+COPY --from=git-build --chown=root:root /out/usr/local/ /usr/local/
+COPY --from=fetch --chown=root:root /out/node/ /usr/local/
+COPY --from=fetch --chown=root:root /out/uv/uv /out/uv/uvx /usr/local/bin/
+RUN : "${PYTHON_3_11:?PYTHON_3_11 is required}" "${PYTHON_3_12:?PYTHON_3_12 is required}" "${PYTHON_3_13:?PYTHON_3_13 is required}" "${PNPM_VERSION:?PNPM_VERSION is required}" \
+ && mkdir -p /opt/ai-review-bot \
  && UV_PYTHON_INSTALL_DIR=/opt/ai-review-bot/python uv python install --no-bin "${PYTHON_3_11}" "${PYTHON_3_12}" "${PYTHON_3_13}" \
  && npm install --prefix /opt/ai-review-bot/pnpm --no-audit --no-fund "pnpm@${PNPM_VERSION}" \
  && ln -s /opt/ai-review-bot/pnpm/node_modules/.bin/pnpm /usr/local/bin/pnpm \
@@ -60,7 +66,8 @@ ARG PYRIGHT_VERSION
 ARG TYPESCRIPT_VERSION
 ARG TYPESCRIPT_LANGUAGE_SERVER_VERSION
 RUN --mount=type=bind,source=docker/runner/serena-config.yml,target=/tmp/serena-config.yml \
-    export UV_PYTHON_INSTALL_DIR=/opt/ai-review-bot/python UV_PYTHON_DOWNLOADS=never SERENA_HOME=/opt/ai-review-bot/serena-home \
+    : "${SERENA_VERSION:?SERENA_VERSION is required}" "${PYRIGHT_VERSION:?PYRIGHT_VERSION is required}" "${TYPESCRIPT_VERSION:?TYPESCRIPT_VERSION is required}" "${TYPESCRIPT_LANGUAGE_SERVER_VERSION:?TYPESCRIPT_LANGUAGE_SERVER_VERSION is required}" "${PYTHON_3_12:?PYTHON_3_12 is required}" \
+ && export UV_PYTHON_INSTALL_DIR=/opt/ai-review-bot/python UV_PYTHON_DOWNLOADS=never SERENA_HOME=/opt/ai-review-bot/serena-home \
  && sed -e "s/@TYPESCRIPT_VERSION@/${TYPESCRIPT_VERSION}/" -e "s/@TYPESCRIPT_LANGUAGE_SERVER_VERSION@/${TYPESCRIPT_LANGUAGE_SERVER_VERSION}/" /tmp/serena-config.yml > /tmp/serena-config.rendered \
  && uv venv --no-cache --python "${PYTHON_3_12}" /opt/ai-review-bot/serena \
  && uv pip install --no-cache --compile-bytecode --python /opt/ai-review-bot/serena/bin/python "serena-agent==${SERENA_VERSION}" \
@@ -95,3 +102,5 @@ RUN curl -fsSL --output-dir /opt/hostile-fixtures/node-mirror/v17.9.1 -O https:/
  && cp /tmp/seed/pnpm-lock.yaml /opt/hostile-fixtures/runtime-seed.lock.yaml \
  && rm -rf /tmp/seed /tmp/seed-store
 ENV HOSTILE_FIXTURE_DIR=/opt/hostile-fixtures
+
+FROM runner AS shipping
