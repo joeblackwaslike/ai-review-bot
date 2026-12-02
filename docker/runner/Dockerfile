@@ -53,6 +53,7 @@ RUN mkdir -p /opt/ai-review-bot \
  && ln -s /opt/ai-review-bot/pnpm/node_modules/.bin/pnpm /usr/local/bin/pnpm \
  && rm -rf /root/.npm /root/.cache \
  && chown -R root:root /opt/ai-review-bot \
+ && find /tmp -mindepth 1 -delete \
  && chmod -R go-w,a+rX /opt/ai-review-bot
 ARG SERENA_VERSION
 ARG PYRIGHT_VERSION
@@ -70,6 +71,7 @@ RUN --mount=type=bind,source=docker/runner/serena-config.yml,target=/tmp/serena-
  && /opt/ai-review-bot/serena/bin/serena download-ls-dependencies typescript \
  && cp /tmp/serena-config.rendered "${SERENA_HOME}/serena_config.yml" \
  && rm -rf /root/.npm /root/.cache /tmp/serena-config.rendered \
+ && find /tmp -mindepth 1 -maxdepth 1 ! -name serena-config.yml ! -name serena-requirements.txt -exec rm -rf {} + \
  && chown -R root:root /opt/ai-review-bot/serena /opt/ai-review-bot/pyright /opt/ai-review-bot/serena-home \
  && chmod -R go-w,a+rX /opt/ai-review-bot/serena /opt/ai-review-bot/pyright /opt/ai-review-bot/serena-home
 ENTRYPOINT []

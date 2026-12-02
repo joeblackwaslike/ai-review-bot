@@ -75,6 +75,20 @@ describe("runner image tools", () => {
 		expect(result.stdout.trim()).toBe("");
 	});
 
+	it("opt tree is world-readable apart from symlinks", async () => {
+		const result = await bash(
+			"test -d /opt/ai-review-bot && find /opt/ai-review-bot ! -type l ! -perm -0004 -print",
+		);
+		expect(result.exitCode, result.stderr).toBe(0);
+		expect(result.stdout.trim()).toBe("");
+	});
+
+	it("tmp is empty", async () => {
+		const result = await bash("ls -A /tmp");
+		expect(result.exitCode, result.stderr).toBe(0);
+		expect(result.stdout.trim()).toBe("");
+	});
+
 	it("cannot reach the network", async () => {
 		const result = await bash("git ls-remote https://github.com/git/git");
 		expect(result.exitCode).not.toBe(0);
