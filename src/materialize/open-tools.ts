@@ -35,7 +35,7 @@ const releaseQuietly = (wt: { release(): Promise<void> }) =>
  * Checks out a PR into the worktree pool and opens reviewer tools over it. Returns null
  * when the PR should be reviewed from the diff alone: untrusted author, a head SHA the
  * remote no longer has, no merge base, a full pool, or a checkout that did not complete.
- * Each of those logs its reason. The tools' base side is the merge base, the commit the
+ * Each of those logs its reason. An aborted `signal` stops the opening between steps; it cannot interrupt a clone or fetch already running. The tools' base side is the merge base, the commit the
  * PR's diff is anchored to, not the current tip of the base branch. `dispose` removes the
  * base-side worktree and always releases the lease.
  */
@@ -43,11 +43,15 @@ export async function openToolsForPr(
 	ctx: CacheContext,
 	pr: ToolPr,
 	files: PullFile[],
+	signal?: AbortSignal,
 ): Promise<ToolSession | null> {
+	const abandoned = () => signal?.aborted === true;
 	if (!pr.trusted) return notOpened(pr, "author is not trusted");
 	await ensureCache(ctx);
+	if (abandoned()) return notOpened(pr, "caller stopped waiting");
 	const fetched = await fetchPr(ctx, pr);
 	if (fetched.status === "stale") return notOpened(pr, "head SHA is gone");
+	if (abandoned()) return notOpened(pr, "caller stopped waiting");
 	const mergeBase = await resolveMergeBase(ctx, pr.baseSha, pr.headSha);
 	if (mergeBase === null) return notOpened(pr, "no merge base");
 	const wt = await leaseWorktree(
@@ -56,6 +60,10 @@ export async function openToolsForPr(
 		MAX_WORKTREES,
 	);
 	if (wt === null) return notOpened(pr, "worktree pool is full");
+	if (abandoned()) {
+		await releaseQuietly(wt);
+		return notOpened(pr, "caller stopped waiting");
+	}
 	let session: ToolSession;
 	try {
 		const updated = await updateWorktree(wt, ctx, {

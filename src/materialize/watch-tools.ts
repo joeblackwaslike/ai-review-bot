@@ -6,12 +6,16 @@ import type { CacheContext } from "./cache.js";
 import type { LocalBackend } from "./local-backend.js";
 import { openToolsForPr } from "./open-tools.js";
 
-/** Opens tools for a polled PR; `drain` resolves once every opening still in flight has finished and cleaned up after itself. */
+/** Opens tools for a polled PR; `drain` resolves once every opening still in flight has finished and cleaned up after itself, or after `timeoutMs` (default 30s) so a slow clone cannot stall exit. */
 export type WatchToolOpener = ((
 	pr: PolledPullRequest,
 	files: PullFile[],
 	signal?: AbortSignal,
-) => Promise<ToolSession | null>) & { drain(): Promise<void> };
+) => Promise<ToolSession | null>) & {
+	drain(timeoutMs?: number): Promise<void>;
+};
+
+const DRAIN_TIMEOUT_MS = 30_000;
 
 function notOpened(pullNumber: number, reason: string): null {
 	console.log("reviewer tools not opened", { pr: pullNumber, reason });
@@ -62,6 +66,7 @@ export function watchToolOpener(
 					trusted: isTrustedAuthorAssociation(pr.author_association ?? "NONE"),
 				},
 				files,
+				signal,
 			).then(async (session) => {
 				if (session && signal?.aborted) {
 					await session.dispose();
@@ -75,8 +80,23 @@ export function watchToolOpener(
 			return opening;
 		},
 		{
-			drain: async () => {
-				await Promise.allSettled([...inFlight]);
+			drain: async (timeoutMs = DRAIN_TIMEOUT_MS) => {
+				if (inFlight.size === 0) return;
+				let timer: NodeJS.Timeout | undefined;
+				const timedOut = new Promise<"timeout">((resolve) => {
+					timer = setTimeout(() => resolve("timeout"), timeoutMs);
+				});
+				const result = await Promise.race([
+					Promise.allSettled([...inFlight]),
+					timedOut,
+				]);
+				clearTimeout(timer);
+				if (result === "timeout") {
+					console.warn("reviewer tool openings still running at exit", {
+						count: inFlight.size,
+						timeoutMs,
+					});
+				}
 			},
 		},
 	);

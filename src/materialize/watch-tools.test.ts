@@ -126,4 +126,17 @@ describe("watchToolOpener", () => {
 		expect(settled).toBe(true);
 		await (await opening)?.dispose();
 	});
+
+	it("drain gives up after its timeout instead of stalling exit", async () => {
+		const open = watchToolOpener(backend, 1);
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const opening = open(polled(), []);
+		await open.drain(0);
+		expect(warn).toHaveBeenCalledWith(
+			"reviewer tool openings still running at exit",
+			expect.objectContaining({ timeoutMs: 0 }),
+		);
+		await (await opening)?.dispose();
+		warn.mockRestore();
+	});
 });

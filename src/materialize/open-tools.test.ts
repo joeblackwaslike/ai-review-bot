@@ -186,4 +186,17 @@ describe("openToolsForPr", () => {
 		});
 		log.mockRestore();
 	});
+
+	it("stops before leasing a worktree once the caller aborted", async () => {
+		const abandoned = new AbortController();
+		abandoned.abort();
+		expect(await openToolsForPr(ctx, pr(), [], abandoned.signal)).toBeNull();
+		const lease = await leaseWorktree(
+			ctx,
+			{ number: 2, mergeBase: baseSha },
+			1,
+		);
+		expect(lease).not.toBeNull();
+		await lease?.release();
+	});
 });
