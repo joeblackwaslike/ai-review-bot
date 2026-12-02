@@ -118,13 +118,15 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Detect runner image changes
         id: changed
         env:
           BASE_REF: ${{ github.base_ref }}
         run: |
-          if git diff --name-only "origin/$BASE_REF...HEAD" | grep -qE '^(docker/|src/runner-image/|src/materialize/|package\.json$|pnpm-lock\.yaml$|\.dockerignore$|vitest\.runner\.config\.ts$|vitest\.hardening\.config\.ts$|scripts/fetch-pnpm\.ts$|\.bun-version$|\.github/workflows/ci\.yml$)'; then
+          files=$(git diff --name-only "origin/$BASE_REF...HEAD")
+          if grep -qE '^(docker/|src/runner-image/|src/materialize/|package\.json$|pnpm-lock\.yaml$|\.dockerignore$|vitest\.config\.ts$|vitest\.runner\.config\.ts$|vitest\.hardening\.config\.ts$|scripts/fetch-pnpm\.ts$|\.bun-version$|\.github/actions/|\.github/workflows/ci\.yml$)' <<< "$files"; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
