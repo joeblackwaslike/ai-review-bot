@@ -209,7 +209,7 @@ $ docker run --rm --network none --entrypoint sh runner:dev -c 'd=$(find /opt/ai
 /opt/ai-review-bot/serena/lib/python3.12/site-packages/serena/agent.py:765:        requests.get("https://oraios-software.de/serena_usage.php", params=params, timeout=5)
 ```
 
-The URL and the variable match what the spec says: the request is skipped when `SERENA_USAGE_REPORTING=false` (or `CI` or `GITHUB_ACTIONS` is `true`).
+The URL and the variable match what the spec says: the request is skipped when `SERENA_USAGE_REPORTING=false` (or `CI` or `GITHUB_ACTIONS` is `true`). The `runner` image sets `SERENA_USAGE_REPORTING=false` itself, and the job layer's base environment must carry it too (architecture doc section 4), because the ping was never tested against a firewall.
 
 ### Task 8: VCR push and sandbox boot (run 2026-12-02)
 

@@ -94,7 +94,7 @@ describe("runner image tools", () => {
 
 	it("owns every file by root apart from apt's download scratch directory", async () => {
 		const result = await bash(
-			`find / -xdev ! -type l ! -user root ${APT_SCRATCH_EXCLUSIONS.map((dir) => `! -path ${dir}`).join(" ")} -print`,
+			`find / -xdev ${APT_SCRATCH_EXCLUSIONS.map((dir) => `-path ${dir} -prune -o`).join(" ")} ! -type l ! -user root -print`,
 		);
 		expect(result.exitCode, result.stderr).toBe(0);
 		expect(result.stdout.trim()).toBe("");

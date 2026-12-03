@@ -6,7 +6,7 @@ if [ "$#" -ne 1 ]; then
 	exit 2
 fi
 image="$1"
-pnpm_bin="${PNPM_BIN:-/usr/local/bin/pnpm}"
+pnpm_bin=/usr/local/bin/pnpm
 
 run_suite() {
 	echo "== $*"
@@ -16,7 +16,8 @@ run_suite() {
 
 leaked=$(docker run --rm --platform linux/amd64 --pull never --network none "${image}" \
 	find /repo \( -name node_modules -prune \) -o \( -name .env -o \( -name '.env.*' ! -name .env.example \) \
-	-o -name .npmrc -o -name '*.key' -o -name '*.pem' -o -name .git -o -name .superpowers -o -name .worktrees \) -print)
+	-o -name .npmrc -o -name '*.key' -o -name '*.pem' -o -name .git -o -name .superpowers -o -name .worktrees \
+	-o -name .claude -o -name .serena -o -name .beads -o -name .dolt -o -name .vercel -o -name .ai-review \) -print)
 if [ -n "${leaked}" ]; then
 	echo "build context leaked into ${image}; .dockerignore must exclude:" >&2
 	echo "${leaked}" >&2

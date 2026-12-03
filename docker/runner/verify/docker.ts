@@ -44,9 +44,12 @@ function docker(args: string[]): Promise<DockerResult> {
 					return;
 				}
 				if (error?.killed || error?.signal) {
+					const cause = error.killed
+						? `timed out after ${CONTAINER_TIMEOUT_MS} ms`
+						: `was killed by ${error.signal}`;
 					reject(
 						new Error(
-							`docker ${args[0]} was killed by ${error.signal ?? "a signal"} (timeout ${CONTAINER_TIMEOUT_MS} ms). stderr: ${stderr.slice(-2000)}`,
+							`docker ${args[0]} ${cause}. stderr: ${stderr.slice(-2000)}`,
 						),
 					);
 					return;
@@ -67,8 +70,14 @@ function docker(args: string[]): Promise<DockerResult> {
 	});
 }
 
-async function removeContainer(name: string): Promise<void> {
-	await docker(["rm", "-f", name]).catch(() => undefined);
+async function removeContainer(name: string): Promise<string> {
+	try {
+		const removal = await docker(["rm", "-f", name]);
+		if (removal.exitCode === 0) return "";
+		return ` Cleanup failed, remove it with: docker rm -f ${name} (${removal.stderr.trim()})`;
+	} catch (cleanupError) {
+		return ` Cleanup failed, remove it with: docker rm -f ${name} (${String(cleanupError)})`;
+	}
 }
 
 function dockerFailure(action: string, image: string, stderr: string): Error {
@@ -138,7 +147,10 @@ export async function runDocker(
 			...args,
 		]);
 	} catch (error) {
-		await removeContainer(name);
+		const cleanupNote = await removeContainer(name);
+		if (cleanupNote && error instanceof Error) {
+			error.message += cleanupNote;
+		}
 		throw error;
 	}
 	if (result.exitCode === DOCKER_OWN_FAILURE) {

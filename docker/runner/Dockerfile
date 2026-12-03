@@ -14,7 +14,7 @@ ARG GIT_SHA256
 RUN apt-get update \
  && apt-get install -y --no-install-recommends build-essential ca-certificates curl xz-utils libcurl4-openssl-dev zlib1g-dev
 RUN : "${GIT_VERSION:?GIT_VERSION is required}" "${GIT_SHA256:?GIT_SHA256 is required}" \
- && curl -fsSL -o /tmp/git.tar.xz "https://mirrors.edge.kernel.org/pub/software/scm/git/git-${GIT_VERSION}.tar.xz" \
+ && curl -fsSL --retry 5 --retry-all-errors --connect-timeout 30 -o /tmp/git.tar.xz "https://mirrors.edge.kernel.org/pub/software/scm/git/git-${GIT_VERSION}.tar.xz" \
  && echo "${GIT_SHA256}  /tmp/git.tar.xz" | sha256sum -c - \
  && tar -xJf /tmp/git.tar.xz -C /tmp \
  && make -C "/tmp/git-${GIT_VERSION}" -j"$(nproc)" prefix=/usr/local \
@@ -30,11 +30,11 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl xz-utils
 RUN : "${NODE_VERSION:?NODE_VERSION is required}" "${NODE_SHA256:?NODE_SHA256 is required}" "${UV_VERSION:?UV_VERSION is required}" "${UV_SHA256:?UV_SHA256 is required}" \
  && mkdir -p /out/node /out/uv \
- && curl -fsSL -o /tmp/node.tar.xz "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz" \
+ && curl -fsSL --retry 5 --retry-all-errors --connect-timeout 30 -o /tmp/node.tar.xz "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz" \
  && echo "${NODE_SHA256}  /tmp/node.tar.xz" | sha256sum -c - \
  && tar -xJf /tmp/node.tar.xz -C /out/node --no-same-owner --strip-components=1 --exclude='*/include' --exclude='*/share' \
  && rm -f /out/node/CHANGELOG.md /out/node/LICENSE /out/node/README.md \
- && curl -fsSL -o /tmp/uv.tar.gz "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz" \
+ && curl -fsSL --retry 5 --retry-all-errors --connect-timeout 30 -o /tmp/uv.tar.gz "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz" \
  && echo "${UV_SHA256}  /tmp/uv.tar.gz" | sha256sum -c - \
  && tar -xzf /tmp/uv.tar.gz -C /out/uv --no-same-owner --strip-components=1
 
@@ -80,6 +80,7 @@ RUN --mount=type=bind,source=docker/runner/serena-config.yml,target=/tmp/serena-
  && find /tmp -mindepth 1 -maxdepth 1 ! -name serena-config.yml -exec rm -rf {} + \
  && chown -R root:root /opt/ai-review-bot/serena /opt/ai-review-bot/pyright /opt/ai-review-bot/serena-home \
  && chmod -R go-w,a+rX /opt/ai-review-bot/serena /opt/ai-review-bot/pyright /opt/ai-review-bot/serena-home
+ENV SERENA_USAGE_REPORTING=false
 ENTRYPOINT []
 CMD []
 
