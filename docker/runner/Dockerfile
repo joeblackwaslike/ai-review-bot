@@ -71,7 +71,8 @@ RUN --mount=type=bind,source=docker/runner/serena-config.yml,target=/tmp/serena-
  && export UV_PYTHON_INSTALL_DIR=/opt/ai-review-bot/python UV_PYTHON_DOWNLOADS=never SERENA_HOME=/opt/ai-review-bot/serena-home \
  && sed -e "s/@TYPESCRIPT_VERSION@/${TYPESCRIPT_VERSION}/" -e "s/@TYPESCRIPT_LANGUAGE_SERVER_VERSION@/${TYPESCRIPT_LANGUAGE_SERVER_VERSION}/" /tmp/serena-config.yml > /tmp/serena-config.rendered \
  && uv venv --no-cache --python "${PYTHON_3_12}" /opt/ai-review-bot/serena \
- && uv pip install --no-cache --compile-bytecode --python /opt/ai-review-bot/serena/bin/python --require-hashes --no-deps -r /tmp/serena-requirements.txt \
+ && uv pip install --no-cache --compile-bytecode --python /opt/ai-review-bot/serena/bin/python --require-hashes --no-deps --only-binary :all: --no-binary proxy-tools -r /tmp/serena-requirements.txt \
+ && uv pip check --python /opt/ai-review-bot/serena/bin/python \
  && npm install --prefix /opt/ai-review-bot/pyright --no-audit --no-fund "pyright@${PYRIGHT_VERSION}" \
  && mkdir -p "${SERENA_HOME}" \
  && cp /tmp/serena-config.rendered "${SERENA_HOME}/serena_config.yml" \

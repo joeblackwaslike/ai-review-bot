@@ -11,13 +11,36 @@ const requirements = readFileSync(
 	"utf8",
 );
 
+const dockerfile = readFileSync(
+	path.resolve(import.meta.dirname, "../../docker/runner/Dockerfile"),
+	"utf8",
+);
+
+const regenerate = `echo "serena-agent==${TOOL_VERSIONS.serena}" | uv pip compile - --generate-hashes --no-config --default-index https://pypi.org/simple --exclude-newer $(date +%F) --python-platform x86_64-unknown-linux-gnu --python-version ${TOOL_VERSIONS.python["3.12"]} --only-binary :all: --no-binary proxy-tools --no-header --output-file docker/runner/serena-requirements.txt`;
+
 describe("serena-requirements.txt", () => {
 	it("pins serena-agent to the TOOL_VERSIONS version with a hash", () => {
 		const entry = new RegExp(
 			`^serena-agent==${TOOL_VERSIONS.serena.replaceAll(".", "\\.")} \\\\\\n\\s+--hash=sha256:[0-9a-f]{64}`,
 			"m",
 		);
-		expect(requirements).toMatch(entry);
+		expect(
+			requirements,
+			`serena-requirements.txt is stale. Regenerate it with: ${regenerate}`,
+		).toMatch(entry);
+	});
+
+	it("is installed by the Dockerfile with hashes required and no source builds beyond proxy-tools", () => {
+		for (const flag of [
+			"--require-hashes",
+			"--no-deps",
+			"--only-binary :all:",
+			"--no-binary proxy-tools",
+			"-r /tmp/serena-requirements.txt",
+			"uv pip check",
+		]) {
+			expect(dockerfile, flag).toContain(flag);
+		}
 	});
 
 	it("hashes every pinned distribution", () => {
