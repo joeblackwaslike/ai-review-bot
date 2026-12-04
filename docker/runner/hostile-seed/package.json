@@ -1,0 +1,23 @@
+{
+	"name": "hostile-app",
+	"version": "1.0.0",
+	"packageManager": "pnpm@9.0.0",
+	"devEngines": {
+		"runtime": {
+			"name": "node",
+			"version": "17.9.1",
+			"onFail": "download"
+		},
+		"packageManager": {
+			"name": "pnpm",
+			"version": "9.0.0",
+			"onFail": "download"
+		}
+	},
+	"engines": {
+		"runtime": {
+			"name": "node",
+			"version": "17.9.1"
+		}
+	}
+}

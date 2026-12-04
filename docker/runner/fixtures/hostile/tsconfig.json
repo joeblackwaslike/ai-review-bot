@@ -1,0 +1,9 @@
+{
+	"compilerOptions": {
+		"target": "ES2022",
+		"module": "ES2022",
+		"strict": true,
+		"plugins": [{ "name": "hostile-plugin" }]
+	},
+	"include": ["src"]
+}

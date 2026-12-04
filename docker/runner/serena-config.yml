@@ -1,0 +1,12 @@
+language_backend: LSP
+web_dashboard: false
+web_dashboard_open_on_launch: false
+gui_log_window: false
+trusted_project_path_patterns: []
+ls_specific_settings:
+  python:
+    ls_path: /opt/ai-review-bot/pyright/node_modules/.bin/pyright-langserver
+  typescript:
+    typescript_version: "@TYPESCRIPT_VERSION@"
+    typescript_language_server_version: "@TYPESCRIPT_LANGUAGE_SERVER_VERSION@"
+projects: []

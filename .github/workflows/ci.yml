@@ -86,7 +86,7 @@ jobs:
         env:
           BASE_REF: ${{ github.base_ref }}
         run: |
-          if git diff --name-only "origin/$BASE_REF...HEAD" | grep -qE '^(src/materialize/|package\.json$|pnpm-lock\.yaml$|\.bun-version$|scripts/fetch-pnpm\.ts$|vitest\.hardening\.config\.ts$|\.github/workflows/ci\.yml$)'; then
+          if git diff --name-only "origin/$BASE_REF...HEAD" | grep -qE '^(src/materialize/|package\.json$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$|\.bun-version$|scripts/fetch-pnpm\.ts$|vitest\.hardening\.config\.ts$|\.github/workflows/ci\.yml$)'; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
@@ -109,3 +109,54 @@ jobs:
           export PNPM_BIN
           REQUIRE_PNPM_BIN=1 pnpm test src/materialize/node-install.test.ts
           pnpm test:hardening
+
+  runner-image:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Detect runner image changes
+        id: changed
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          files=$(git diff --name-only "origin/$BASE_REF...HEAD")
+          if grep -qE '^(docker/|src/runner-image/|src/materialize/|package\.json$|pnpm-lock\.yaml$|\.dockerignore$|vitest\.config\.ts$|vitest\.runner\.config\.ts$|vitest\.hardening\.config\.ts$|scripts/fetch-pnpm\.ts$|\.bun-version$|\.github/actions/|\.github/workflows/ci\.yml$)' <<< "$files"; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: ./.github/actions/setup
+        if: steps.changed.outputs.run == 'true'
+
+      - uses: oven-sh/setup-bun@v2
+        if: steps.changed.outputs.run == 'true'
+        with:
+          bun-version-file: .bun-version
+
+      - uses: docker/setup-buildx-action@v3
+        if: steps.changed.outputs.run == 'true'
+
+      - name: Build runner image
+        if: steps.changed.outputs.run == 'true'
+        run: bun docker/runner/build.ts runner --tag runner:${{ github.run_id }}
+
+      - name: Build test image
+        if: steps.changed.outputs.run == 'true'
+        run: bun docker/runner/build.ts test --tag runner-test:${{ github.run_id }}
+
+      - name: Verify runner image
+        if: steps.changed.outputs.run == 'true'
+        env:
+          RUNNER_IMAGE: runner:${{ github.run_id }}
+        run: pnpm test:runner
+
+      - name: Run image suites
+        if: steps.changed.outputs.run == 'true'
+        run: docker/runner/verify/run-suites.sh runner-test:${{ github.run_id }}

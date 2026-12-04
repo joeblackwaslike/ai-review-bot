@@ -7,6 +7,7 @@ export default defineConfig({
 		include: ["src/**/*.test.ts", "api/**/*.test.ts"],
 		exclude: [
 			"**/node_modules/**",
+			"docker/**",
 			"**/*.hardening.test.ts",
 			"src/replay/seeds/**/base/**",
 			"src/replay/seeds/**/head/**",
