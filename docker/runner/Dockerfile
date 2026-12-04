@@ -67,12 +67,15 @@ ARG TYPESCRIPT_VERSION
 ARG TYPESCRIPT_LANGUAGE_SERVER_VERSION
 RUN --mount=type=bind,source=docker/runner/serena-config.yml,target=/tmp/serena-config.yml \
     --mount=type=bind,source=docker/runner/serena-requirements.txt,target=/tmp/serena-requirements.txt \
+    --mount=type=bind,source=docker/runner/serena-build-requirements.txt,target=/tmp/serena-build-requirements.txt \
     : "${SERENA_VERSION:?SERENA_VERSION is required}" "${PYRIGHT_VERSION:?PYRIGHT_VERSION is required}" "${TYPESCRIPT_VERSION:?TYPESCRIPT_VERSION is required}" "${TYPESCRIPT_LANGUAGE_SERVER_VERSION:?TYPESCRIPT_LANGUAGE_SERVER_VERSION is required}" "${PYTHON_3_12:?PYTHON_3_12 is required}" \
  && export UV_PYTHON_INSTALL_DIR=/opt/ai-review-bot/python UV_PYTHON_DOWNLOADS=never SERENA_HOME=/opt/ai-review-bot/serena-home \
  && sed -e "s/@TYPESCRIPT_VERSION@/${TYPESCRIPT_VERSION}/" -e "s/@TYPESCRIPT_LANGUAGE_SERVER_VERSION@/${TYPESCRIPT_LANGUAGE_SERVER_VERSION}/" /tmp/serena-config.yml > /tmp/serena-config.rendered \
  && uv venv --no-cache --python "${PYTHON_3_12}" /opt/ai-review-bot/serena \
  && grep -q "^serena-agent==${SERENA_VERSION} " /tmp/serena-requirements.txt \
- && uv pip install --no-cache --compile-bytecode --python /opt/ai-review-bot/serena/bin/python --require-hashes --no-deps --only-binary :all: --no-binary proxy-tools -r /tmp/serena-requirements.txt \
+ && uv pip install --no-cache --python /opt/ai-review-bot/serena/bin/python --require-hashes --no-deps --only-binary :all: -r /tmp/serena-build-requirements.txt \
+ && uv pip install --no-cache --compile-bytecode --python /opt/ai-review-bot/serena/bin/python --require-hashes --no-deps --only-binary :all: --no-binary proxy-tools --no-build-isolation-package proxy-tools -r /tmp/serena-requirements.txt \
+ && uv pip uninstall --python /opt/ai-review-bot/serena/bin/python setuptools \
  && uv pip check --python /opt/ai-review-bot/serena/bin/python \
  && npm install --prefix /opt/ai-review-bot/pyright --no-audit --no-fund "pyright@${PYRIGHT_VERSION}" \
  && mkdir -p "${SERENA_HOME}" \
@@ -80,7 +83,7 @@ RUN --mount=type=bind,source=docker/runner/serena-config.yml,target=/tmp/serena-
  && /opt/ai-review-bot/serena/bin/serena download-ls-dependencies typescript \
  && cp /tmp/serena-config.rendered "${SERENA_HOME}/serena_config.yml" \
  && rm -rf /root/.npm /root/.cache /tmp/serena-config.rendered \
- && find /tmp -mindepth 1 -maxdepth 1 ! -name serena-config.yml ! -name serena-requirements.txt -exec rm -rf {} + \
+ && find /tmp -mindepth 1 -maxdepth 1 ! -name serena-config.yml ! -name serena-requirements.txt ! -name serena-build-requirements.txt -exec rm -rf {} + \
  && chown -R root:root /opt/ai-review-bot/serena /opt/ai-review-bot/pyright /opt/ai-review-bot/serena-home \
  && chmod -R go-w,a+rX /opt/ai-review-bot/serena /opt/ai-review-bot/pyright /opt/ai-review-bot/serena-home
 ENV SERENA_USAGE_REPORTING=false

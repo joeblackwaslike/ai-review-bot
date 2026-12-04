@@ -11,6 +11,14 @@ const requirements = readFileSync(
 	"utf8",
 );
 
+const buildRequirements = readFileSync(
+	path.resolve(
+		import.meta.dirname,
+		"../../docker/runner/serena-build-requirements.txt",
+	),
+	"utf8",
+);
+
 const dockerfile = readFileSync(
 	path.resolve(import.meta.dirname, "../../docker/runner/Dockerfile"),
 	"utf8",
@@ -44,10 +52,21 @@ describe("serena-requirements.txt", () => {
 			/ --no-deps /,
 			/ --only-binary :all: /,
 			/ --no-binary proxy-tools /,
+			/ --no-build-isolation-package proxy-tools /,
 		]) {
 			expect(install, String(flag)).toMatch(flag);
 		}
 		expect(dockerfile).toMatch(/&& uv pip check /);
+	});
+
+	it("installs the proxy-tools build backend from a hashed pin and removes it afterwards", () => {
+		expect(buildRequirements).toMatch(
+			/^setuptools==\S+ \\\n\s+--hash=sha256:[0-9a-f]{64}/m,
+		);
+		expect(dockerfile).toMatch(
+			/--require-hashes [^\n]*-r \/tmp\/serena-build-requirements\.txt/,
+		);
+		expect(dockerfile).toMatch(/&& uv pip uninstall [^\n]* setuptools /);
 	});
 
 	it("hashes every pinned distribution", () => {
