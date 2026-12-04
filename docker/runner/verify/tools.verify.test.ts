@@ -96,9 +96,9 @@ describe("runner image tools", () => {
 		expect(allowed.stdout.trim()).toBe("ok");
 	});
 
-	it("the default user can write nothing outside its home, tmp and the runtime lock dirs", async () => {
+	it("the default user can write nothing outside its home, /tmp and /var/tmp", async () => {
 		const result = await bash(
-			"find /opt /usr /etc /bin /sbin /lib -xdev ! -type l -writable -print 2>/dev/null; find / -xdev -perm /6000 -type f -print 2>/dev/null; true",
+			"find /opt /usr /etc /bin /sbin /lib /var -xdev -path /var/tmp -prune -o ! -type l -writable -print 2>/dev/null; find / -xdev -perm /6000 -type f -print 2>/dev/null; true",
 		);
 		expect(result.exitCode, result.stderr).toBe(0);
 		expect(result.stdout.trim()).toBe("");
