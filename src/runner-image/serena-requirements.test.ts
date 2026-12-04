@@ -70,10 +70,18 @@ describe("serena-requirements.txt", () => {
 		expect(buildRequirements).toMatch(
 			/^setuptools==\S+ \\\n\s+--hash=sha256:[0-9a-f]{64}/m,
 		);
-		expect(dockerfile).toMatch(
+		const buildInstall = dockerfile.search(
 			/--require-hashes [^\n]*-r \/tmp\/serena-build-requirements\.txt/,
 		);
-		expect(dockerfile).toMatch(/&& uv pip uninstall [^\n]* setuptools /);
+		const lockInstall = dockerfile.search(
+			/--require-hashes [^\n]*-r \/tmp\/serena-requirements\.txt/,
+		);
+		const uninstall = dockerfile.search(
+			/&& uv pip uninstall [^\n]* setuptools /,
+		);
+		expect(buildInstall).toBeGreaterThan(-1);
+		expect(lockInstall).toBeGreaterThan(buildInstall);
+		expect(uninstall).toBeGreaterThan(lockInstall);
 	});
 
 	it("hashes every pinned distribution", () => {
