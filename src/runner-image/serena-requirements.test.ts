@@ -24,7 +24,7 @@ const dockerfile = readFileSync(
 	"utf8",
 );
 
-const regenerate = `echo "serena-agent==${TOOL_VERSIONS.serena}" | uv pip compile - --generate-hashes --no-config --default-index https://pypi.org/simple --exclude-newer $(date +%F) --python-platform x86_64-unknown-linux-gnu --python-version ${TOOL_VERSIONS.python["3.12"]} --only-binary :all: --no-binary proxy-tools --no-header --output-file docker/runner/serena-requirements.txt`;
+const regenerate = `env -u UV_INDEX -u UV_INDEX_URL -u UV_EXTRA_INDEX_URL -u UV_DEFAULT_INDEX sh -c 'echo "serena-agent==${TOOL_VERSIONS.serena}" | uv pip compile - --generate-hashes --no-config --default-index https://pypi.org/simple --exclude-newer $(date +%F) --python-platform x86_64-unknown-linux-gnu --python-version ${TOOL_VERSIONS.python["3.12"]} --only-binary :all: --no-binary proxy-tools --output-file docker/runner/serena-requirements.txt'`;
 
 describe("serena-requirements.txt", () => {
 	it("pins serena-agent to the TOOL_VERSIONS version with a hash", () => {
@@ -36,6 +36,13 @@ describe("serena-requirements.txt", () => {
 			requirements,
 			`serena-requirements.txt is stale. Regenerate it with: ${regenerate}`,
 		).toMatch(entry);
+	});
+
+	it("was compiled for the TOOL_VERSIONS CPython 3.12 patch release", () => {
+		expect(
+			requirements,
+			`serena-requirements.txt was compiled for a different Python. Regenerate it with: ${regenerate}`,
+		).toContain(`--python-version ${TOOL_VERSIONS.python["3.12"]} `);
 	});
 
 	it("is installed by one uv command with hashes required and no source builds beyond proxy-tools", () => {
