@@ -96,6 +96,14 @@ describe("runner image tools", () => {
 		expect(allowed.stdout.trim()).toBe("ok");
 	});
 
+	it("the default user can write nothing outside its home, tmp and the runtime lock dirs", async () => {
+		const result = await bash(
+			"find /opt /usr /etc /bin /sbin /lib -xdev ! -type l -writable -print 2>/dev/null; find / -xdev -perm /6000 -type f -print 2>/dev/null; true",
+		);
+		expect(result.exitCode, result.stderr).toBe(0);
+		expect(result.stdout.trim()).toBe("");
+	});
+
 	it("tmp is empty", async () => {
 		const result = await bash("ls -A /tmp");
 		expect(result.exitCode, result.stderr).toBe(0);

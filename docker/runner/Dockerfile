@@ -45,7 +45,8 @@ ARG PNPM_VERSION
 ARG PYTHON_3_11
 ARG PYTHON_3_12
 ARG PYTHON_3_13
-RUN echo 'vercel-sandbox:x:1000:1000::/home/vercel-sandbox:/bin/bash' >> /etc/passwd \
+RUN ! getent passwd 1000 && ! getent group 1000 \
+ && echo 'vercel-sandbox:x:1000:1000::/home/vercel-sandbox:/bin/bash' >> /etc/passwd \
  && echo 'vercel-sandbox:x:1000:' >> /etc/group \
  && install -d -m 0700 -o vercel-sandbox -g vercel-sandbox /home/vercel-sandbox
 RUN : "${RIPGREP_VERSION:?RIPGREP_VERSION is required}" "${COREUTILS_VERSION:?COREUTILS_VERSION is required}" \

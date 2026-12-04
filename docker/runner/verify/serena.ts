@@ -37,6 +37,7 @@ export interface SerenaRunOptions {
 	setup?: string;
 	env?: Record<string, string>;
 	expectToolError?: boolean;
+	/** Runs as root, for setup that edits or moves the read-only /opt tree. */
 	asRoot?: boolean;
 }
 
