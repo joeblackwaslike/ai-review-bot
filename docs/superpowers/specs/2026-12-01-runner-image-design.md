@@ -23,7 +23,6 @@ The job layer (git cache, worktrees, ripgrep, uv and pnpm installs) is merged an
 - Seeding a per-worktree Serena home. That belongs to the job layer and t0c.24 (spec section 11), not to the image.
 - A local-development image. The source spec keeps Nix and Homebrew for local runs.
 - Pushing to Vercel Container Registry from CI.
-- Hash-pinning Serena's transitive Python dependencies. They are resolved at build time until the stacked follow-up PR adds a hash-locked requirements file.
 
 ## Anti-goals
 
@@ -104,4 +103,4 @@ Answered only by a live sandbox, recorded as one follow-up bead (child of the ep
 - Repo tests run in a separate `test` stage, so the image that ships holds no repo code.
 - The Serena checks use a hostile fixture with controls, the same pattern as the pnpm hardening test.
 - A real boot from the pushed image is required to close the bead. If the Vercel CLI can't do it, a throwaway SDK script does.
-- Debian packages come from a dated snapshot.debian.org snapshot, and CPython is pinned to exact patch releases, so rebuilding later gives the same tools, apart from two gaps. Serena's transitive Python dependencies are resolved at build time until the stacked follow-up PR adds the hash-lock. The npm installs (pnpm, Pyright, typescript and typescript-language-server) trust the registry by version, with no lockfile or integrity hash; ai-review-bot-s854 tracks closing that.
+- Debian packages come from a dated snapshot.debian.org snapshot, and CPython is pinned to exact patch releases, so rebuilding later gives the same tools, apart from one gap. The npm installs (pnpm, Pyright, typescript and typescript-language-server) trust the registry by version, with no lockfile or integrity hash; ai-review-bot-s854 tracks closing that.
