@@ -73,9 +73,11 @@ function docker(args: string[]): Promise<DockerResult> {
 async function removeContainer(name: string): Promise<string> {
 	try {
 		const removal = await docker(["rm", "-f", name]);
-		if (removal.exitCode === 0) return "";
+		if (removal.exitCode === 0 || /No such container/i.test(removal.stderr))
+			return "";
 		return ` Cleanup failed, remove it with: docker rm -f ${name} (${removal.stderr.trim()})`;
 	} catch (cleanupError) {
+		if (/ENOENT/.test(String(cleanupError))) return "";
 		return ` Cleanup failed, remove it with: docker rm -f ${name} (${String(cleanupError)})`;
 	}
 }
