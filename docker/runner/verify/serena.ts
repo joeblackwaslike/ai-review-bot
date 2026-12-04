@@ -37,6 +37,7 @@ export interface SerenaRunOptions {
 	setup?: string;
 	env?: Record<string, string>;
 	expectToolError?: boolean;
+	asRoot?: boolean;
 }
 
 /**
@@ -67,6 +68,7 @@ export async function runSerena(
 		exit $status
 	`;
 	const result = await runDocker(image, ["/bin/bash", "-c", script], {
+		user: options.asRoot ? "root" : undefined,
 		mounts: [
 			`${verifyDir}:/verify:ro`,
 			`${FIXTURE_MOUNTS[options.fixture]}:/fixture:ro`,

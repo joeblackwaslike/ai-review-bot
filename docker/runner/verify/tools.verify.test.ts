@@ -6,14 +6,15 @@ import { inspectImage, runDocker, runnerImage } from "./docker.js";
 
 const image = runnerImage();
 const PYTHON_ROOT = "/opt/ai-review-bot/python";
-const APT_SCRATCH_EXCLUSIONS = ["/var/cache/apt/archives/partial"];
+const JOB_USER_HOME = "/home/vercel-sandbox";
+const OWNERSHIP_EXCLUSIONS = ["/var/cache/apt/archives/partial", JOB_USER_HOME];
 
 function upstream(packageVersion: string): string {
 	return packageVersion.split(/[-+]/)[0] as string;
 }
 
-function bash(script: string, env?: Record<string, string>) {
-	return runDocker(image, ["/bin/bash", "-c", script], { env });
+function bash(script: string, env?: Record<string, string>, user?: string) {
+	return runDocker(image, ["/bin/bash", "-c", script], { env, user });
 }
 
 describe("runner image tools", () => {
@@ -75,6 +76,26 @@ describe("runner image tools", () => {
 		expect(result.stdout.trim()).toBe("");
 	});
 
+	it("runs as the unprivileged vercel-sandbox user by default", async () => {
+		const inspected = await inspectImage(image);
+		expect(inspected.Config.User).toBe("vercel-sandbox");
+		const result = await bash("id -u; id -un; echo $HOME");
+		expect(result.stdout.trim().split("\n")).toEqual([
+			"1000",
+			"vercel-sandbox",
+			"/home/vercel-sandbox",
+		]);
+	});
+
+	it("the default user cannot write into the opt tree but can write to its home", async () => {
+		const denied = await bash(
+			"touch /opt/ai-review-bot/probe 2>&1; echo rc=$?; touch /opt/ai-review-bot/serena/probe 2>&1; echo rc=$?",
+		);
+		expect(denied.stdout.match(/rc=(\d+)/g)).toEqual(["rc=1", "rc=1"]);
+		const allowed = await bash("touch ~/probe && echo ok");
+		expect(allowed.stdout.trim()).toBe("ok");
+	});
+
 	it("tmp is empty", async () => {
 		const result = await bash("ls -A /tmp");
 		expect(result.exitCode, result.stderr).toBe(0);
@@ -92,9 +113,11 @@ describe("runner image tools", () => {
 		expect(result.exitCode, result.stderr).toBe(0);
 	});
 
-	it("owns every file by root apart from apt's download scratch directory", async () => {
+	it("owns every file by root apart from apt's download scratch directory and the job user's home", async () => {
 		const result = await bash(
-			`find / -xdev ${APT_SCRATCH_EXCLUSIONS.map((dir) => `-path ${dir} -prune -o`).join(" ")} ! -type l ! -user root -print`,
+			`find / -xdev ${OWNERSHIP_EXCLUSIONS.map((dir) => `-path ${dir} -prune -o`).join(" ")} ! -type l ! -user root -print`,
+			undefined,
+			"root",
 		);
 		expect(result.exitCode, result.stderr).toBe(0);
 		expect(result.stdout.trim()).toBe("");

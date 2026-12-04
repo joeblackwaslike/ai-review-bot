@@ -255,7 +255,7 @@ Vercel: a custom image built `linux/amd64` on top of `joeblackwaslike/debian` (t
 - The image must include `/bin/bash`.
 - The base ships a `dumb-init` ENTRYPOINT and Vercel runs none, so the image clears it.
 - The image boots in a Vercel Sandbox (see the Task 8 entry in [the runner image plan's Findings](../superpowers/plans/2026-12-01-runner-image.md)).
-- Commands run as root and the image has no `vercel-sandbox` user, so the `/opt/ai-review-bot` permissions are untested for a non-root user until one exists. ai-review-bot-to32.2 owns adding that user and re-running the `/opt` and file-ownership checks as it.
+- The image defines a `vercel-sandbox` user (uid 1000) as its default `USER`, and the offline checks confirm it cannot write under `/opt/ai-review-bot`. A live sandbox booted from the pre-change image ran commands as root, so whether a sandbox honors the image's `USER` is still open (ai-review-bot-to32.1).
 - `docker/runner/` holds the Dockerfile, the Serena config template and the verify tests. `docker/runner/verify/run-suites.sh` runs the offline suites in the `test` target.
 - Local: the same tools via Nix or Homebrew, at the same pinned versions. Homebrew doesn't ship pnpm 12 yet, so install it with Nix, or with `pnpm self-update <pinned 12.x version>`.
 

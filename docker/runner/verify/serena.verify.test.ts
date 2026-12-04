@@ -119,6 +119,7 @@ describe("serena typescript trust", () => {
 				tool: "find_symbol",
 				args: lookup,
 				setup: ATA_ON,
+				asRoot: true,
 			}),
 		]);
 	}, SETUP_TIMEOUT);
@@ -251,12 +252,14 @@ describe("serena copied home", () => {
 				tool: "find_symbol",
 				args: lookup,
 				setup: HIDE_ORIGINAL,
+				asRoot: true,
 			}),
 			runSerena(image, {
 				fixture: "sample",
 				tool: "find_symbol",
 				args: lookup,
 				setup: `${POINT_BACK_AT_ORIGINAL}\n${HIDE_ORIGINAL}`,
+				asRoot: true,
 				expectToolError: true,
 			}),
 			runSerena(image, {

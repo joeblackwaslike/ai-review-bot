@@ -12,13 +12,18 @@ export interface RunDockerOptions {
 	network?: "none" | "default";
 	mounts?: string[];
 	env?: Record<string, string>;
+	user?: string;
 }
 
 export interface ImageInspect {
 	Architecture: string;
 	Os: string;
 	Size: number;
-	Config: { Entrypoint: string[] | null; Cmd: string[] | null };
+	Config: {
+		Entrypoint: string[] | null;
+		Cmd: string[] | null;
+		User: string;
+	};
 }
 
 const DOCKER_OWN_FAILURE = 125;
@@ -125,7 +130,7 @@ export async function runDocker(
 	args: string[],
 	options: RunDockerOptions = {},
 ): Promise<DockerResult> {
-	const { network = "none", mounts = [], env = {} } = options;
+	const { network = "none", mounts = [], env = {}, user } = options;
 	const name = `verify-${randomBytes(6).toString("hex")}`;
 	let result: DockerResult;
 	try {
@@ -140,6 +145,7 @@ export async function runDocker(
 			"never",
 			"--network",
 			network,
+			...(user ? ["--user", user] : []),
 			...mounts.flatMap((mount) => ["-v", mount]),
 			...Object.entries(env).flatMap(([name, value]) => [
 				"-e",

@@ -45,6 +45,9 @@ ARG PNPM_VERSION
 ARG PYTHON_3_11
 ARG PYTHON_3_12
 ARG PYTHON_3_13
+RUN echo 'vercel-sandbox:x:1000:1000::/home/vercel-sandbox:/bin/bash' >> /etc/passwd \
+ && echo 'vercel-sandbox:x:1000:' >> /etc/group \
+ && install -d -m 0700 -o vercel-sandbox -g vercel-sandbox /home/vercel-sandbox
 RUN : "${RIPGREP_VERSION:?RIPGREP_VERSION is required}" "${COREUTILS_VERSION:?COREUTILS_VERSION is required}" \
  && apt-get update \
  && apt-get install -y --no-install-recommends "ripgrep=${RIPGREP_VERSION}" "coreutils=${COREUTILS_VERSION}" libcurl4t64 libatomic1 \
@@ -87,20 +90,21 @@ RUN --mount=type=bind,source=docker/runner/serena-config.yml,target=/tmp/serena-
  && chown -R root:root /opt/ai-review-bot/serena /opt/ai-review-bot/pyright /opt/ai-review-bot/serena-home \
  && chmod -R go-w,a+rX /opt/ai-review-bot/serena /opt/ai-review-bot/pyright /opt/ai-review-bot/serena-home
 ENV SERENA_USAGE_REPORTING=false
+USER vercel-sandbox
 ENTRYPOINT []
 CMD []
 
 FROM runner AS test
 ENV pnpm_config_pm_on_fail=ignore
+USER root
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates curl passwd \
+ && apt-get install -y --no-install-recommends ca-certificates curl \
  && rm -rf /var/lib/apt/lists/* \
- && useradd --create-home --uid 1000 tester \
  && mkdir -p /repo /opt/hostile-fixtures/node-mirror/v17.9.1 \
- && chown -R tester /repo /opt/hostile-fixtures
-USER tester
+ && chown -R vercel-sandbox /repo /opt/hostile-fixtures
+USER vercel-sandbox
 WORKDIR /repo
-COPY --chown=tester . .
+COPY --chown=vercel-sandbox . .
 RUN pnpm install --frozen-lockfile
 RUN curl -fsSL --output-dir /opt/hostile-fixtures/node-mirror/v17.9.1 -O https://nodejs.org/download/release/v17.9.1/SHASUMS256.txt -O https://nodejs.org/download/release/v17.9.1/SHASUMS256.txt.sig \
  && mkdir /tmp/seed \
