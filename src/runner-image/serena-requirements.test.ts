@@ -30,17 +30,24 @@ describe("serena-requirements.txt", () => {
 		).toMatch(entry);
 	});
 
-	it("is installed by the Dockerfile with hashes required and no source builds beyond proxy-tools", () => {
+	it("is installed by one uv command with hashes required and no source builds beyond proxy-tools", () => {
+		const install = dockerfile
+			.split("\n")
+			.find(
+				(line) =>
+					line.includes("uv pip install") &&
+					line.includes("-r /tmp/serena-requirements.txt"),
+			);
+		expect(install, "no uv pip install line reads the lock").toBeDefined();
 		for (const flag of [
-			"--require-hashes",
-			"--no-deps",
-			"--only-binary :all:",
-			"--no-binary proxy-tools",
-			"-r /tmp/serena-requirements.txt",
-			"uv pip check",
+			/ --require-hashes /,
+			/ --no-deps /,
+			/ --only-binary :all: /,
+			/ --no-binary proxy-tools /,
 		]) {
-			expect(dockerfile, flag).toContain(flag);
+			expect(install, String(flag)).toMatch(flag);
 		}
+		expect(dockerfile).toMatch(/&& uv pip check /);
 	});
 
 	it("hashes every pinned distribution", () => {
