@@ -3,13 +3,14 @@ const MAX_OUTPUT = 20_000;
 
 const JWT_RUN = /^eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]*/;
 
-const DQUOTED = String.raw`\\{0,2}"(?:[^"\\]|\\.)*"?`;
-const SQUOTED = String.raw`\\{0,2}'(?:[^'\\]|\\.)*'?`;
-const SEPARATOR = String.raw`[:=\uFF1A\uFF1D]`;
+const DQUOTED = String.raw`\\*"(?:[^"\\]|\\.)*"?`;
+const SQUOTED = String.raw`\\*'(?:[^'\\]|\\.)*'?`;
+const SEPARATOR = String.raw`[:=\u2236]`;
+const INVISIBLE = /[\u200b-\u200d\u2060\ufeff]/g;
 
 const PATTERNS: [RegExp, string | ((match: string) => string)][] = [
 	[
-		/-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]{0,40}PRIVATE KEY-----|$)/g,
+		/-----BEGIN [A-Z ]{0,40}PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z ]{0,40}PRIVATE KEY(?: BLOCK)?-----|$)/g,
 		"[redacted]",
 	],
 	[/\b([a-z][a-z0-9+.-]{0,31}:\/\/)[^\s/]+@/gi, "$1[redacted]@"],
@@ -18,7 +19,7 @@ const PATTERNS: [RegExp, string | ((match: string) => string)][] = [
 	[/\bsk-[A-Za-z0-9_-]{16,}/g, "[redacted]"],
 	[/\bsk_(?:live|test)_[A-Za-z0-9]{16,}/g, "[redacted]"],
 	[/\bAIza[\w-]{30,}/g, "[redacted]"],
-	[/\bAKIA[0-9A-Z]{16}\b/g, "[redacted]"],
+	[/\b(?:AKIA|ASIA)[0-9A-Z]{16}(?![0-9A-Z])/g, "[redacted]"],
 	[/\bnpm_[A-Za-z0-9]{20,}/g, "[redacted]"],
 	[/\bglpat-[\w-]{20,}/g, "[redacted]"],
 	[/\bxox[abprs]-[A-Za-z0-9-]{10,}/g, "[redacted]"],
@@ -29,10 +30,17 @@ const PATTERNS: [RegExp, string | ((match: string) => string)][] = [
 		),
 		"$1[redacted]",
 	],
+	[
+		new RegExp(
+			String.raw`(cookie[\w-]{0,32}\\*["']?\s{0,8}${SEPARATOR}\s{0,8})[^\n]+`,
+			"gi",
+		),
+		"$1[redacted]",
+	],
 	[/\b(Bearer|Basic)\s+[\w.~+/=-]+/gi, "$1 [redacted]"],
 	[
 		new RegExp(
-			String.raw`(token|secret|password|passwd|pwd|passphrase|cookie|credential|authorization|key)([\w-]{0,64}\\{0,2}["']?\s{0,8}${SEPARATOR}\s{0,8})(?:${DQUOTED}|${SQUOTED}|[^\s"',;&]+)`,
+			String.raw`(token|secret|password|passwd|pwd|passphrase|credential|authorization|key)([\w-]{0,64}\\*["']?\s{0,8}${SEPARATOR}\s{0,8})(?:${DQUOTED}|${SQUOTED}|[^\s"',;&]+)`,
 			"gi",
 		),
 		"$1$2[redacted]",
@@ -43,6 +51,10 @@ const PATTERNS: [RegExp, string | ((match: string) => string)][] = [
 export function redact(text: string): string {
 	return PATTERNS.reduce(
 		(out, [pattern, to]) => out.replace(pattern, to as string),
-		text.slice(0, MAX_SCAN_INPUT),
+		text
+			.slice(0, MAX_SCAN_INPUT)
+			.normalize("NFKC")
+			.replace(INVISIBLE, "")
+			.slice(0, MAX_SCAN_INPUT),
 	).slice(0, MAX_OUTPUT);
 }

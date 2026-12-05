@@ -237,6 +237,77 @@ describe("redact", () => {
 		expect(out).toContain("[redacted]");
 	});
 
+	it.each([
+		["Cookie: a=1; b=2; session=sss", ["a=1", "b=2", "sss"]],
+		["Set-Cookie: sid=abcd; Path=/; HttpOnly", ["abcd"]],
+		["cookie=a=1; b=2; token=zzz", ["a=1", "b=2", "zzz"]],
+		['{"cookie": "a=1; b=2; session=sss"}', ["a=1", "b=2", "sss"]],
+	])("redacts every cookie on the line in %s", (text, leaked) => {
+		const out = redact(`${text}\nnext line`);
+
+		for (const word of leaked) expect(out).not.toContain(word);
+		expect(out).toContain("next line");
+	});
+
+	it.each([
+		String.raw`password=\\\"abc def-tail\\\" end`,
+		String.raw`password=\\\\\"abc def-tail\\\\\" end`,
+		String.raw`password=\"abc def-tail\" end`,
+		String.raw`{\\\"token\\\": \\\"abc def-tail\\\"}`,
+	])("redacts a value quoted at any escape depth in %s", (text) => {
+		const out = redact(text);
+
+		expect(out).not.toContain("abc");
+		expect(out).not.toContain("def-tail");
+	});
+
+	it("keeps the whole output of an escaped-quote value exact", () => {
+		expect(redact('api_key="ends with backslash\\\\" end')).toBe(
+			"api_key=[redacted] end",
+		);
+	});
+
+	it.each([
+		["a compatibility colon U+FE55", "password\ufe55hunter2value"],
+		["a ratio sign U+2236", "password\u2236hunter2value"],
+		[
+			"a zero-width space before the separator",
+			"pass\u200bword\u200b=hunter2value",
+		],
+		["a word joiner", "password\u2060=hunter2value"],
+		["a byte order mark", "password\ufeff=hunter2value"],
+		["a fullwidth key name", "ｐａｓｓｗｏｒｄ=hunter2value"],
+	])("redacts through %s", (_name, text) => {
+		expect(redact(text)).not.toContain("hunter2");
+	});
+
+	it("never lets normalization push the output past the cutoff", () => {
+		const out = redact("\ufdfa".repeat(200_000));
+
+		expect(out.length).toBeLessThanOrEqual(20_000);
+	});
+
+	it.each([
+		"-----BEGIN PGP PRIVATE KEY BLOCK-----\nmQENBFabcdefghij\n-----END PGP PRIVATE KEY BLOCK-----",
+		"-----BEGIN PGP PRIVATE KEY BLOCK-----\nmQENBFabcdefghij unterminated",
+	])("redacts a pgp private key block: %s", (text) => {
+		expect(redact(text)).not.toContain("mQENBF");
+	});
+
+	it.each([
+		["AKIAIOSFODNN7EXAMPLE_x", "AKIAIOSFODNN7EXAMPLE"],
+		["ASIAIOSFODNN7EXAMPLE", "ASIAIOSFODNN7EXAMPLE"],
+		["id=ASIAIOSFODNN7EXAMPLE;", "ASIAIOSFODNN7EXAMPLE"],
+	])("redacts the aws key id in %s", (text, leaked) => {
+		expect(redact(text)).not.toContain(leaked);
+	});
+
+	it("leaves an uppercase run that is too long to be a key id", () => {
+		const run = "AKIAIOSFODNN7EXAMPLEABC";
+
+		expect(redact(`x ${run} y`)).toContain(run);
+	});
+
 	it("keeps text after a complete private key block", () => {
 		const out = redact(
 			"-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----\nafter",
@@ -289,6 +360,14 @@ describe("redact", () => {
 			'password="'.concat('\\"'.repeat(300_000)),
 		],
 		["cookie names repeated", "cookie=".repeat(140_000)],
+		["a key word and a backslash run", `key${"\\".repeat(400_000)}`],
+		["a deep escaped-quote value", `password=${'\\\\"'.repeat(200_000)}`],
+		[
+			"a pgp header repeated",
+			"-----BEGIN PGP PRIVATE KEY BLOCK-----".repeat(30_000),
+		],
+		["a normalization-expanding character repeated", "\ufdfa".repeat(500_000)],
+		["zero-width characters repeated", "\u200b".repeat(900_000)],
 		["the word key repeated", "key".repeat(60_000)],
 		[
 			"credential names with separators repeated",
