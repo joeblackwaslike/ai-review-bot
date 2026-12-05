@@ -1,0 +1,344 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`buildReview replay (recorded against the pre-seam implementation) > APPROVE when every agent finds nothing 1`] = `
+{
+  "body": "### ai-review-bot
+
+🟩🟩🟩🟩🟩 **5/5**
+
+✅ No issues found. PR approved for merge.
+
+> Re-run: \`/ai-review\` · Full diff: \`/ai-review --full\` · Skip: \`/ai-review --skip\`
+
+<!-- ai-review:sha=1234567890abcdef -->
+<!-- ai-review:review=1 -->
+<!-- ai-review:readiness=5 -->
+<!-- ai-review:reviewer=claude -->
+<!-- ai-review:provider=anthropic -->
+<!-- ai-review:model=claude-sonnet-5-5 -->
+<!-- ai-review:findings=0 -->
+<!-- ai-review:cost=0.000000 -->
+<!-- ai-review:agents={"r":[{"skill":"code-reviewer.md","attempt":1,"status":"ok","durationMs":0,"inputTokens":0,"outputTokens":0},{"skill":"silent-failure-hunter.md","attempt":1,"status":"ok","durationMs":0,"inputTokens":0,"outputTokens":0},{"skill":"pr-test-analyzer.md","attempt":1,"status":"ok","durationMs":0,"inputTokens":0,"outputTokens":0},{"skill":"security-sast.md","attempt":1,"status":"ok","durationMs":0,"inputTokens":0,"outputTokens":0},{"skill":"code-review-and-quality.md","attempt":1,"status":"ok","durationMs":0,"inputTokens":0,"outputTokens":0}],"p":[]} -->
+
+---
+*Model: claude-sonnet-5-5 · 5 agents · $0.000000 · scope: full (first review) · [ai-review-bot](https://github.com/joeblackwaslike/ai-review-bot)*",
+  "comments": [],
+  "event": "APPROVE",
+  "metadata": {
+    "cost": 0,
+    "generalFindings": 0,
+    "inlineComments": 0,
+    "model": "claude-sonnet-5-5",
+    "tier1Count": 5,
+    "tier2Skills": [],
+  },
+  "resolvedFindings": [],
+  "summary": "✅ No issues found. PR approved for merge.",
+  "validLinesByPath": {
+    "map": [
+      [
+        "src/review.ts",
+        {
+          "set": [
+            1,
+            2,
+            3,
+          ],
+        },
+      ],
+    ],
+  },
+}
+`;
+
+exports[`buildReview replay (recorded against the pre-seam implementation) > COMMENT with a non-blocking general finding 1`] = `
+{
+  "body": "### ai-review-bot
+
+🟩🟩🟩🟩⬜ **4/5**
+
+Review complete — see the findings and inline comments below.
+
+Inline comments: none
+
+| Sev | Category | Finding |
+|---|---|---|
+| 🟢 | style | **Missing test coverage** |
+
+> Re-run: \`/ai-review\` · Full diff: \`/ai-review --full\` · Skip: \`/ai-review --skip\`
+
+<!-- ai-review:sha=1234567890abcdef -->
+<!-- ai-review:review=1 -->
+<!-- ai-review:readiness=4 -->
+<!-- ai-review:reviewer=claude -->
+<!-- ai-review:provider=anthropic -->
+<!-- ai-review:model=claude-sonnet-5-5 -->
+<!-- ai-review:findings=1 -->
+<!-- ai-review:cost=0.000000 -->
+<!-- ai-review:agents={"r":[{"skill":"code-reviewer.md","attempt":1,"status":"ok","durationMs":0,"inputTokens":0,"outputTokens":0},{"skill":"silent-failure-hunter.md","attempt":1,"status":"ok","durationMs":0,"inputTokens":0,"outputTokens":0},{"skill":"pr-test-analyzer.md","attempt":1,"status":"ok","durationMs":0,"inputTokens":0,"outputTokens":0},{"skill":"security-sast.md","attempt":1,"status":"ok","durationMs":0,"inputTokens":0,"outputTokens":0},{"skill":"code-review-and-quality.md","attempt":1,"status":"ok","durationMs":0,"inputTokens":0,"outputTokens":0}],"p":[]} -->
+
+---
+*Model: claude-sonnet-5-5 · 5 agents · $0.000000 · scope: full (first review) · [ai-review-bot](https://github.com/joeblackwaslike/ai-review-bot)*",
+  "comments": [],
+  "event": "COMMENT",
+  "metadata": {
+    "cost": 0,
+    "generalFindings": 1,
+    "inlineComments": 0,
+    "model": "claude-sonnet-5-5",
+    "tier1Count": 5,
+    "tier2Skills": [],
+  },
+  "resolvedFindings": [],
+  "summary": "Review complete — see the findings and inline comments below.",
+  "validLinesByPath": {
+    "map": [
+      [
+        "src/review.ts",
+        {
+          "set": [
+            1,
+            2,
+            3,
+          ],
+        },
+      ],
+    ],
+  },
+}
+`;
+
+exports[`buildReview replay (recorded against the pre-seam implementation) > REQUEST_CHANGES with a general finding and one anchored inline comment 1`] = `
+{
+  "body": "### ai-review-bot
+
+🟩🟩🟩⬜⬜ **3/5**
+
+Two issues found.
+
+Inline comments: 1
+
+> ℹ️ 1 inline comment could not be anchored to the diff and was not posted: Bad anchor (src/review.ts:99).
+
+| Sev | Category | Finding |
+|---|---|---|
+| 🟠 | style | **Missing test coverage** |
+
+> Re-run: \`/ai-review\` · Full diff: \`/ai-review --full\` · Skip: \`/ai-review --skip\`
+
+<!-- ai-review:sha=1234567890abcdef -->
+<!-- ai-review:review=1 -->
+<!-- ai-review:readiness=3 -->
+<!-- ai-review:reviewer=claude -->
+<!-- ai-review:provider=anthropic -->
+<!-- ai-review:model=claude-sonnet-5-5 -->
+<!-- ai-review:findings=1 -->
+<!-- ai-review:cost=0.000300 -->
+<!-- ai-review:agents={"r":[{"skill":"code-reviewer.md","attempt":1,"status":"ok","durationMs":0,"inputTokens":0,"outputTokens":0},{"skill":"silent-failure-hunter.md","attempt":1,"status":"ok","durationMs":0,"inputTokens":0,"outputTokens":0},{"skill":"pr-test-analyzer.md","attempt":1,"status":"ok","durationMs":0,"inputTokens":0,"outputTokens":0},{"skill":"security-sast.md","attempt":1,"status":"ok","durationMs":0,"inputTokens":0,"outputTokens":0},{"skill":"code-review-and-quality.md","attempt":1,"status":"ok","durationMs":0,"inputTokens":0,"outputTokens":0}],"p":[]} -->
+
+---
+*Model: claude-sonnet-5-5 · 5 agents · $0.000300 · scope: full (first review) · [ai-review-bot](https://github.com/joeblackwaslike/ai-review-bot)*",
+  "comments": [
+    {
+      "body": "🟡 **P2**
+
+**Valid anchor**
+
+This is correctly anchored.",
+      "line": 2,
+      "path": "src/review.ts",
+      "side": "RIGHT",
+    },
+  ],
+  "event": "REQUEST_CHANGES",
+  "metadata": {
+    "cost": 0.00030000000000000003,
+    "generalFindings": 1,
+    "inlineComments": 1,
+    "model": "claude-sonnet-5-5",
+    "tier1Count": 5,
+    "tier2Skills": [],
+  },
+  "resolvedFindings": [],
+  "summary": "Two issues found.",
+  "validLinesByPath": {
+    "map": [
+      [
+        "src/review.ts",
+        {
+          "set": [
+            1,
+            2,
+            3,
+          ],
+        },
+      ],
+    ],
+  },
+}
+`;
+
+exports[`renderDecision > is pure and deterministic for the APPROVE path 1`] = `
+{
+  "body": "### ai-review-bot
+
+🟩🟩🟩🟩🟩 **5/5**
+
+✅ No issues found. PR approved for merge.
+
+> Re-run: \`/ai-review\` · Full diff: \`/ai-review --full\` · Skip: \`/ai-review --skip\`
+
+<!-- ai-review:sha=1234567890abcdef -->
+<!-- ai-review:review=1 -->
+<!-- ai-review:readiness=5 -->
+<!-- ai-review:reviewer=claude -->
+<!-- ai-review:provider=anthropic -->
+<!-- ai-review:model=claude-sonnet-5-5 -->
+<!-- ai-review:findings=0 -->
+<!-- ai-review:cost=0.000000 -->
+<!-- ai-review:agents={"r":[{"skill":"code-reviewer.md","attempt":1,"status":"ok","durationMs":0,"inputTokens":0,"outputTokens":0},{"skill":"silent-failure-hunter.md","attempt":1,"status":"ok","durationMs":0,"inputTokens":0,"outputTokens":0},{"skill":"pr-test-analyzer.md","attempt":1,"status":"ok","durationMs":0,"inputTokens":0,"outputTokens":0},{"skill":"security-sast.md","attempt":1,"status":"ok","durationMs":0,"inputTokens":0,"outputTokens":0},{"skill":"code-review-and-quality.md","attempt":1,"status":"ok","durationMs":0,"inputTokens":0,"outputTokens":0}],"p":[]} -->
+
+---
+*Model: claude-sonnet-5-5 · 5 agents · $0.000000 · scope: full (first review) · [ai-review-bot](https://github.com/joeblackwaslike/ai-review-bot)*",
+  "comments": [],
+  "event": "APPROVE",
+  "metadata": {
+    "cost": 0,
+    "generalFindings": 0,
+    "inlineComments": 0,
+    "model": "claude-sonnet-5-5",
+    "tier1Count": 5,
+    "tier2Skills": [],
+  },
+  "resolvedFindings": [],
+  "summary": "✅ No issues found. PR approved for merge.",
+  "validLinesByPath": {
+    "map": [
+      [
+        "src/review.ts",
+        {
+          "set": [
+            1,
+            2,
+            3,
+          ],
+        },
+      ],
+    ],
+  },
+}
+`;
+
+exports[`renderDecision > is pure and deterministic for the COMMENT path 1`] = `
+{
+  "body": "### ai-review-bot
+
+🟩🟩🟩🟩⬜ **4/5**
+
+Review complete — see the findings and inline comments below.
+
+Inline comments: none
+
+| Sev | Category | Finding |
+|---|---|---|
+| 🟢 | style | **Missing test coverage** |
+
+> Re-run: \`/ai-review\` · Full diff: \`/ai-review --full\` · Skip: \`/ai-review --skip\`
+
+<!-- ai-review:sha=1234567890abcdef -->
+<!-- ai-review:review=1 -->
+<!-- ai-review:readiness=4 -->
+<!-- ai-review:reviewer=claude -->
+<!-- ai-review:provider=anthropic -->
+<!-- ai-review:model=claude-sonnet-5-5 -->
+<!-- ai-review:findings=1 -->
+<!-- ai-review:cost=0.000000 -->
+<!-- ai-review:agents={"r":[{"skill":"code-reviewer.md","attempt":1,"status":"ok","durationMs":0,"inputTokens":0,"outputTokens":0},{"skill":"silent-failure-hunter.md","attempt":1,"status":"ok","durationMs":0,"inputTokens":0,"outputTokens":0},{"skill":"pr-test-analyzer.md","attempt":1,"status":"ok","durationMs":0,"inputTokens":0,"outputTokens":0},{"skill":"security-sast.md","attempt":1,"status":"ok","durationMs":0,"inputTokens":0,"outputTokens":0},{"skill":"code-review-and-quality.md","attempt":1,"status":"ok","durationMs":0,"inputTokens":0,"outputTokens":0}],"p":[]} -->
+
+---
+*Model: claude-sonnet-5-5 · 5 agents · $0.000000 · scope: full (first review) · [ai-review-bot](https://github.com/joeblackwaslike/ai-review-bot)*",
+  "comments": [],
+  "event": "COMMENT",
+  "metadata": {
+    "cost": 0,
+    "generalFindings": 1,
+    "inlineComments": 0,
+    "model": "claude-sonnet-5-5",
+    "tier1Count": 5,
+    "tier2Skills": [],
+  },
+  "resolvedFindings": [],
+  "summary": "Review complete — see the findings and inline comments below.",
+  "validLinesByPath": {
+    "map": [
+      [
+        "src/review.ts",
+        {
+          "set": [
+            1,
+            2,
+            3,
+          ],
+        },
+      ],
+    ],
+  },
+}
+`;
+
+exports[`renderDecision > is pure and deterministic for the REQUEST_CHANGES path 1`] = `
+{
+  "body": "### ai-review-bot
+
+🟩🟩🟩⬜⬜ **3/5**
+
+Requesting changes — see the findings and inline comments below.
+
+Inline comments: none
+
+| Sev | Category | Finding |
+|---|---|---|
+| 🟠 | style | **Missing test coverage** |
+
+> Re-run: \`/ai-review\` · Full diff: \`/ai-review --full\` · Skip: \`/ai-review --skip\`
+
+<!-- ai-review:sha=1234567890abcdef -->
+<!-- ai-review:review=1 -->
+<!-- ai-review:readiness=3 -->
+<!-- ai-review:reviewer=claude -->
+<!-- ai-review:provider=anthropic -->
+<!-- ai-review:model=claude-sonnet-5-5 -->
+<!-- ai-review:findings=1 -->
+<!-- ai-review:cost=0.000000 -->
+<!-- ai-review:agents={"r":[{"skill":"code-reviewer.md","attempt":1,"status":"ok","durationMs":0,"inputTokens":0,"outputTokens":0},{"skill":"silent-failure-hunter.md","attempt":1,"status":"ok","durationMs":0,"inputTokens":0,"outputTokens":0},{"skill":"pr-test-analyzer.md","attempt":1,"status":"ok","durationMs":0,"inputTokens":0,"outputTokens":0},{"skill":"security-sast.md","attempt":1,"status":"ok","durationMs":0,"inputTokens":0,"outputTokens":0},{"skill":"code-review-and-quality.md","attempt":1,"status":"ok","durationMs":0,"inputTokens":0,"outputTokens":0}],"p":[]} -->
+
+---
+*Model: claude-sonnet-5-5 · 5 agents · $0.000000 · scope: full (first review) · [ai-review-bot](https://github.com/joeblackwaslike/ai-review-bot)*",
+  "comments": [],
+  "event": "REQUEST_CHANGES",
+  "metadata": {
+    "cost": 0,
+    "generalFindings": 1,
+    "inlineComments": 0,
+    "model": "claude-sonnet-5-5",
+    "tier1Count": 5,
+    "tier2Skills": [],
+  },
+  "resolvedFindings": [],
+  "summary": "Requesting changes — see the findings and inline comments below.",
+  "validLinesByPath": {
+    "map": [
+      [
+        "src/review.ts",
+        {
+          "set": [
+            1,
+            2,
+            3,
+          ],
+        },
+      ],
+    ],
+  },
+}
+`;

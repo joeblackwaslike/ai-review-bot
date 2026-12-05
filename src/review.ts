@@ -57,7 +57,11 @@ import {
 	stripForgedFpMarkers,
 	suggestionFingerprint,
 } from "./ledger/fingerprint.js";
-import { loadLedger, reconcileSurvivingPrior } from "./ledger/live.js";
+import {
+	type LoadedLedger,
+	loadLedger,
+	reconcileSurvivingPrior,
+} from "./ledger/live.js";
 import { findAcknowledgedMatch, findSettledMatch } from "./ledger/match.js";
 import { retargetCarried } from "./ledger/retarget.js";
 import {
@@ -121,6 +125,7 @@ import {
 	classifyTier,
 	type ModelSelection,
 	outputBudget,
+	type ReviewTier,
 	reasoningProviderOptions,
 	resolveSkillModel,
 	routeReviewerModel,
@@ -2222,7 +2227,7 @@ export async function buildReview(
 const OPEN_TOOLS_TIMEOUT_MS = 60_000;
 
 async function openToolSession(
-	context: ReviewContext,
+	context: Pick<ReviewContext, "openTools">,
 	files: PullFile[],
 	sessions: ToolSession[],
 	deadlineAtMs: number,
@@ -2565,7 +2570,6 @@ async function buildReviewInner(
 	const scheduledPending = priorPending.filter(
 		(s) => context.tier2Enabled || TIER1_SKILLS.includes(s),
 	);
-	const pendingSet = new Set(scheduledPending);
 	/** Triage said SKIP but skills are pending: only those run, over the whole PR. */
 	let pendingOnly = false;
 	let skipVerdict: ReviewState["event"] = "COMMENT";
@@ -2721,6 +2725,207 @@ async function buildReviewInner(
 		}
 		resolvedThisRound = state.findings.filter((f) => resolvedNowIds.has(f.id));
 	}
+	const {
+		octokit: _octokit,
+		getKv: _getKv,
+		recordDiscards: _recordDiscards,
+		...ioFreeContext
+	} = context;
+	const stage = await runReviewAgents({
+		...ioFreeContext,
+		files,
+		scopedFiles,
+		fileListComplete,
+		priorBotReviews,
+		priorOwnReview,
+		hasOwnReview,
+		needsFreshApprove,
+		standingVerdict,
+		customPrompt,
+		selection,
+		routedTier,
+		summarySelection,
+		state,
+		priorPending,
+		scheduledPending,
+		pendingOnly,
+		skipVerdict,
+		incrementalPass,
+		scope,
+		priorSha,
+		reviewCountBase,
+		survivingPrior,
+		retiredPrior,
+		resolvedKeys,
+		resolvedNowIds,
+		resolvedThisRound,
+		ledgerSnapshot: loadedLedger,
+		discards,
+		toolSessions,
+	});
+	if (stage.kind === "skip") {
+		if (stage.verdict) await restampCheckRun(context, stage.verdict);
+		return null;
+	}
+	if (stage.kind === "decision") return stage.decision;
+	const outstandingChecks =
+		stage.finalEvent === "APPROVE"
+			? await fetchOutstandingChecks(
+					context.octokit,
+					context.owner,
+					context.repo,
+					context.headSha,
+					context.commentPrefix,
+				)
+			: NO_OUTSTANDING_CHECKS;
+	return renderDecision({
+		stage,
+		commentPrefix: context.commentPrefix,
+		headSha: context.headSha,
+		reviewer: context.reviewer,
+		feedbackEnabled: context.feedbackEnabled,
+		repoNote: context.repoNote,
+		repoOverrides,
+		outstandingChecks,
+	});
+}
+
+/** Everything the agent stage reads, as plain data. It has no GitHub client, no
+ * KV accessor and no discard recorder: the caller gathers the PR, prior reviews,
+ * ledger snapshot and baseline, and posts or records what comes back. The two
+ * arrays are sinks the caller owns so it can dispose tool sessions and flush
+ * discards however the stage ends. */
+export type AgentStageContext = Omit<
+	ReviewContext,
+	"octokit" | "getKv" | "recordDiscards"
+> & {
+	files: PullFile[];
+	scopedFiles: PullFile[];
+	fileListComplete: boolean;
+	priorBotReviews: string[];
+	priorOwnReview: string | null;
+	hasOwnReview: boolean;
+	needsFreshApprove: boolean;
+	standingVerdict: string | undefined;
+	customPrompt: string;
+	selection: ModelSelection;
+	routedTier: ReviewTier;
+	summarySelection: ModelSelection;
+	state: ReviewState | null;
+	priorPending: string[];
+	scheduledPending: string[];
+	pendingOnly: boolean;
+	skipVerdict: ReviewState["event"];
+	incrementalPass: boolean;
+	scope: ScopeNote;
+	priorSha: string;
+	reviewCountBase: number;
+	survivingPrior: PersistedFinding[];
+	retiredPrior: PersistedFinding[];
+	resolvedKeys: Set<string>;
+	resolvedNowIds: Set<string>;
+	resolvedThisRound: PersistedFinding[];
+	ledgerSnapshot: LoadedLedger | null;
+	discards: Discard[];
+	toolSessions: ToolSession[];
+};
+
+export interface StageFinding {
+	path: string | null;
+	line: number | null;
+	severity: string;
+	text: string;
+	agent: string | null;
+}
+
+export interface ReviewedStage {
+	kind: "reviewed";
+	findings: StageFinding[];
+	agentsRan: string[];
+	agentsSucceeded: string[];
+	pending: string[];
+	model: string;
+	cost: number | undefined;
+	finalEvent: "COMMENT" | "REQUEST_CHANGES" | "APPROVE";
+	summary: string;
+	generalFindings: ModelReview["general_findings"];
+	reviewComments: ReviewComment[];
+	droppedComments: ModelInlineComment[];
+	overflowCount: number;
+	validLines: Map<string, Set<number>>;
+	resolvedFindings: ResolvedFindingRef[];
+	commentProvenance: ReviewDecision["commentProvenance"];
+	tier2Matches: { skillPath: string; reason: string }[];
+	allSkillsCount: number;
+	skipped: string[];
+	owedCoverage: string[];
+	retrySkipped: string[];
+	agentRecords: AgentRecord[];
+	survivingPrior: PersistedFinding[];
+	retiredPrior: PersistedFinding[];
+	incrementalPass: boolean;
+	priorSha: string;
+	reviewCount: number;
+	hadPriorOwnReview: boolean;
+	hasP0: boolean;
+	blockingPriorIds: string[];
+	partial: boolean;
+	ledgerNote: string | undefined;
+	carryIds: ReturnType<typeof carryEntryIds>;
+	scope: ScopeNote;
+	limitNote: string | null;
+}
+
+/** What a stage run produced. `skip` posts nothing, and a non-null `verdict`
+ * is the check-run verdict the caller carries forward. `decision` is a final
+ * RATE_LIMITED or QUOTA_EXHAUSTED decision that needs no rendering. */
+export type AgentStageResult =
+	| { kind: "skip"; verdict: ReviewState["event"] | null }
+	| { kind: "decision"; decision: ReviewDecision }
+	| ReviewedStage;
+
+export async function runReviewAgents(
+	context: AgentStageContext,
+): Promise<AgentStageResult> {
+	const {
+		files,
+		scopedFiles,
+		fileListComplete,
+		priorBotReviews,
+		priorOwnReview,
+		hasOwnReview,
+		needsFreshApprove,
+		standingVerdict,
+		customPrompt,
+		selection,
+		routedTier,
+		summarySelection,
+		state,
+		priorPending,
+		scheduledPending,
+		pendingOnly,
+		skipVerdict,
+		incrementalPass,
+		scope,
+		priorSha,
+		reviewCountBase,
+		retiredPrior,
+		resolvedKeys,
+		resolvedNowIds,
+		resolvedThisRound,
+		ledgerSnapshot: loadedLedger,
+		discards,
+		toolSessions,
+		repoOverrides,
+	} = context;
+	let { survivingPrior } = context;
+	const pendingSet = new Set(scheduledPending);
+	const prLog = {
+		owner: context.owner,
+		repo: context.repo,
+		pullNumber: context.pullNumber,
+	};
+	const ledger = loadedLedger?.ledger ?? [];
 	const priorFindings = state?.findings ?? [];
 	const priorMatches = priorFindings.map(
 		(f) => findSettledMatch(f, ledger) ?? findAcknowledgedMatch(f, ledger),
@@ -2857,7 +3062,7 @@ async function buildReviewInner(
 			pullNumber: context.pullNumber,
 			reviewer: context.reviewer,
 		});
-		return null;
+		return { kind: "skip", verdict: null };
 	}
 
 	const skillName = (path: string) => path.split("/").pop() ?? path;
@@ -3212,16 +3417,19 @@ async function buildReviewInner(
 			deltaInputComplete,
 		});
 	}
-	const skipFallback = async (): Promise<null> => {
+	const skipFallback = (): AgentStageResult => {
 		console.log("pending skills changed nothing; keeping the SKIP verdict", {
 			...prLog,
 			cleared,
 			pending,
 		});
-		await carryVerdictForward(
-			skipVerdict === "APPROVE" && pending.length > 0 ? "COMMENT" : skipVerdict,
-		);
-		return null;
+		return {
+			kind: "skip",
+			verdict:
+				skipVerdict === "APPROVE" && pending.length > 0
+					? "COMMENT"
+					: skipVerdict,
+		};
 	};
 	if (pendingOnly && agentResults.length === 0) return skipFallback();
 
@@ -3238,20 +3446,23 @@ async function buildReviewInner(
 	// something that will never happen.
 	if (agentResults.length === 0 && quotaExhausted.length > 0) {
 		return {
-			event: "QUOTA_EXHAUSTED",
-			body: "",
-			summary: "",
-			comments: [],
-			metadata: {
-				model: selection.model,
-				tier1Count: TIER1_SKILLS.length,
-				tier2Skills: [],
-				generalFindings: 0,
-				inlineComments: 0,
-				cost: 0,
+			kind: "decision",
+			decision: {
+				event: "QUOTA_EXHAUSTED",
+				body: "",
+				summary: "",
+				comments: [],
+				metadata: {
+					model: selection.model,
+					tier1Count: TIER1_SKILLS.length,
+					tier2Skills: [],
+					generalFindings: 0,
+					inlineComments: 0,
+					cost: 0,
+				},
+				validLinesByPath: new Map(),
+				quotaProvider: quotaExhausted[0],
 			},
-			validLinesByPath: new Map(),
-			quotaProvider: quotaExhausted[0],
 		};
 	}
 
@@ -3263,21 +3474,24 @@ async function buildReviewInner(
 			(b.retryAfterSeconds ?? 0) > (a.retryAfterSeconds ?? 0) ? b : a,
 		);
 		return {
-			event: "RATE_LIMITED",
-			body: "",
-			summary: "",
-			comments: [],
-			metadata: {
-				model: selection.model,
-				tier1Count: TIER1_SKILLS.length,
-				tier2Skills: [],
-				generalFindings: 0,
-				inlineComments: 0,
-				cost: 0,
+			kind: "decision",
+			decision: {
+				event: "RATE_LIMITED",
+				body: "",
+				summary: "",
+				comments: [],
+				metadata: {
+					model: selection.model,
+					tier1Count: TIER1_SKILLS.length,
+					tier2Skills: [],
+					generalFindings: 0,
+					inlineComments: 0,
+					cost: 0,
+				},
+				validLinesByPath: new Map(),
+				rateLimitResetAt: worst.inputTokensResetAt,
+				rateLimitRetryAfterSeconds: worst.retryAfterSeconds,
 			},
-			validLinesByPath: new Map(),
-			rateLimitResetAt: worst.inputTokensResetAt,
-			rateLimitRetryAfterSeconds: worst.retryAfterSeconds,
 		};
 	}
 
@@ -3713,10 +3927,10 @@ async function buildReviewInner(
 			suppressed: suppressedCount,
 			agents: agentResults.length,
 		});
-		await carryVerdictForward(
-			standingVerdict === "APPROVED" ? "APPROVE" : "COMMENT",
-		);
-		return null;
+		return {
+			kind: "skip",
+			verdict: standingVerdict === "APPROVED" ? "APPROVE" : "COMMENT",
+		};
 	}
 
 	let summary = "";
@@ -3771,78 +3985,165 @@ async function buildReviewInner(
 
 	const cost = sumCost(usageByModel);
 
-	let approvalMessage = "";
-	if (finalEvent === "APPROVE") {
-		const outstandingChecks = await fetchOutstandingChecks(
-			context.octokit,
-			context.owner,
-			context.repo,
-			context.headSha,
-			context.commentPrefix,
-		);
-		approvalMessage = buildApprovalMessage(
-			priorOwnReview !== null,
-			outstandingChecks,
-			survivingPrior.length > 0,
-		);
-	}
-
 	const hasP0 =
 		modelReview.general_findings.some((f) => f.severity === "P0") ||
 		modelReview.inline_comments.some((c) => c.severity === "P0") ||
 		survivingPrior.some((f) => f.severity === "P0");
-	const readiness = computeReadinessScore({
-		event: finalEvent,
+	const postedKeys = new Set(reviewComments.map(postedCommentKey));
+	const findings: StageFinding[] = [
+		...modelReview.general_findings.map((f) => ({
+			path: null,
+			line: null,
+			severity: f.severity,
+			text: `${f.title}\n\n${f.body}`,
+			agent:
+				agentSkills[
+					unsettledResults.findIndex((r) =>
+						r.general_findings.some((g) => g.title === f.title),
+					)
+				] ?? null,
+		})),
+		...modelReview.inline_comments
+			.filter((c) => postedKeys.has(commentKey(c)))
+			.map((c) => ({
+				path: c.path,
+				line: c.line,
+				severity: c.severity,
+				text: `${c.title}\n\n${c.body}`,
+				agent: [...(skillsByKey.get(commentKey(c)) ?? [])][0] ?? null,
+			})),
+	];
+
+	return {
+		kind: "reviewed",
+		findings,
+		agentsRan: ranNames,
+		agentsSucceeded: ranNames.filter((_, i) => outcomes[i]?.status === "ok"),
+		pending,
+		model: reviewModelLabel,
+		cost,
+		finalEvent,
+		summary,
+		generalFindings: modelReview.general_findings,
+		reviewComments,
+		droppedComments: dropped,
+		overflowCount: overflowComments.length,
+		validLines,
+		resolvedFindings: resolvedThisRound
+			.filter(
+				(r) =>
+					!(state?.findings ?? []).some(
+						(f) =>
+							f.id !== r.id &&
+							f.status === "open" &&
+							f.path === r.path &&
+							f.title === r.title,
+					),
+			)
+			.map(({ path, title }) => ({ path, title })),
+		commentProvenance,
+		tier2Matches,
+		allSkillsCount: allSkills.length,
+		skipped,
+		owedCoverage: pending.filter(
+			(s) => !ranNames.some((n, i) => n === s && outcomes[i]?.status !== "ok"),
+		),
+		retrySkipped,
+		agentRecords,
+		survivingPrior,
+		retiredPrior,
+		incrementalPass,
+		priorSha,
+		reviewCount: reviewCountBase + 1,
+		hadPriorOwnReview: priorOwnReview !== null,
 		hasP0,
-		survivingPrior: blockingPrior.map((f) => f.id),
+		blockingPriorIds: blockingPrior.map((f) => f.id),
 		partial:
 			skipped.length > 0 ||
 			errored.length > 0 ||
 			rateLimited.length > 0 ||
 			quotaExhausted.length > 0 ||
 			pending.length > 0,
-	});
-
-	const body = formatReviewBody({
-		commentPrefix: context.commentPrefix,
-		finalEvent,
-		summary,
-		approvalMessage,
-		readiness,
-		tier2Matches,
-		skipped,
-		agentRecords,
-		pending,
-		owedCoverage: pending.filter(
-			(s) => !ranNames.some((n, i) => n === s && outcomes[i]?.status !== "ok"),
-		),
-		retrySkipped,
-		allSkillsCount: allSkills.length,
-		generalFindings: modelReview.general_findings,
-		reviewComments,
-		dropped,
-		overflowCount: overflowComments.length,
-		maxInlineComments: MAX_INLINE_COMMENTS,
-		feedbackEnabled: context.feedbackEnabled,
-		survivingPrior,
-		retiredPrior,
-		incrementalPass,
-		priorSha,
-		headSha: context.headSha,
-		reviewCount: reviewCountBase + 1,
-		reviewer: context.reviewer,
-		model: reviewModelLabel,
-		cost,
 		ledgerNote: loadedLedger
 			? loadedLedger.warm
 				? `ledger: warm, ${suppressedEntryIds.size} suppressed${heldCount > 0 ? `, ${heldCount} open held` : ""}`
 				: "ledger: cold"
 			: undefined,
 		carryIds: carryEntryIds(survivingPrior, ledger),
-		scopeNote: scope,
+		scope,
 		limitNote,
+	};
+}
+
+const NO_OUTSTANDING_CHECKS: OutstandingChecksResult = {
+	checks: [],
+	fetchFailed: false,
+};
+
+/** The stage result plus the inputs only the caller can vouch for. */
+export interface RenderInput {
+	stage: ReviewedStage;
+	commentPrefix: string;
+	headSha: string;
+	reviewer: ReviewerId;
+	feedbackEnabled: boolean;
+	repoNote?: string;
+	repoOverrides?: RepoOverrides;
+	outstandingChecks: OutstandingChecksResult;
+}
+
+export function renderDecision(input: RenderInput): ReviewDecision {
+	const { stage, repoOverrides } = input;
+	const { finalEvent } = stage;
+	const approvalMessage =
+		finalEvent === "APPROVE"
+			? buildApprovalMessage(
+					stage.hadPriorOwnReview,
+					input.outstandingChecks,
+					stage.survivingPrior.length > 0,
+				)
+			: "";
+	const readiness = computeReadinessScore({
+		event: finalEvent,
+		hasP0: stage.hasP0,
+		survivingPrior: stage.blockingPriorIds,
+		partial: stage.partial,
+	});
+
+	const body = formatReviewBody({
+		commentPrefix: input.commentPrefix,
+		finalEvent,
+		summary: stage.summary,
+		approvalMessage,
+		readiness,
+		tier2Matches: stage.tier2Matches,
+		skipped: stage.skipped,
+		agentRecords: stage.agentRecords,
+		pending: stage.pending,
+		owedCoverage: stage.owedCoverage,
+		retrySkipped: stage.retrySkipped,
+		allSkillsCount: stage.allSkillsCount,
+		generalFindings: stage.generalFindings,
+		reviewComments: stage.reviewComments,
+		dropped: stage.droppedComments,
+		overflowCount: stage.overflowCount,
+		maxInlineComments: MAX_INLINE_COMMENTS,
+		feedbackEnabled: input.feedbackEnabled,
+		survivingPrior: stage.survivingPrior,
+		retiredPrior: stage.retiredPrior,
+		incrementalPass: stage.incrementalPass,
+		priorSha: stage.priorSha,
+		headSha: input.headSha,
+		reviewCount: stage.reviewCount,
+		reviewer: input.reviewer,
+		model: stage.model,
+		cost: stage.cost,
+		ledgerNote: stage.ledgerNote,
+		carryIds: stage.carryIds,
+		scopeNote: stage.scope,
+		limitNote: stage.limitNote,
 		repoNote: [
-			context.repoNote,
+			input.repoNote,
 			repoIgnoredNotice(repoOverrides?.ignoredKeys ?? []),
 			repoCoverageNotice({
 				repoDisabledSkills: repoOverrides?.repoDisabledSkills ?? new Set(),
@@ -3857,31 +4158,20 @@ async function buildReviewInner(
 	return {
 		event: finalEvent,
 		body,
-		summary: finalEvent === "APPROVE" ? approvalMessage : summary,
-		comments: reviewComments,
+		summary: finalEvent === "APPROVE" ? approvalMessage : stage.summary,
+		comments: stage.reviewComments,
 		metadata: {
-			model: reviewModelLabel,
+			model: stage.model,
 			tier1Count: TIER1_SKILLS.length,
-			tier2Skills: tier2Matches.map(({ skillPath }) =>
+			tier2Skills: stage.tier2Matches.map(({ skillPath }) =>
 				skillPath.replace(/\.md$/, ""),
 			),
-			generalFindings: modelReview.general_findings.length,
-			inlineComments: reviewComments.length,
-			cost,
+			generalFindings: stage.generalFindings.length,
+			inlineComments: stage.reviewComments.length,
+			cost: stage.cost,
 		},
-		validLinesByPath: validLines,
-		resolvedFindings: resolvedThisRound
-			.filter(
-				(r) =>
-					!(state?.findings ?? []).some(
-						(f) =>
-							f.id !== r.id &&
-							f.status === "open" &&
-							f.path === r.path &&
-							f.title === r.title,
-					),
-			)
-			.map(({ path, title }) => ({ path, title })),
-		commentProvenance,
+		validLinesByPath: stage.validLines,
+		resolvedFindings: stage.resolvedFindings,
+		commentProvenance: stage.commentProvenance,
 	};
 }
