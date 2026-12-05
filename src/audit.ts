@@ -609,7 +609,7 @@ export async function runLocalAudit(opts: {
 	const perProvider: Array<{ review: ModelReview; meta: AuditMeta }> = [];
 	let totalAgentsSucceeded = 0;
 	let totalAgentsAttempted = 0;
-	const failedFiles = new Set<string>();
+	const failedPerPass: Array<Set<string>> = [];
 
 	for (const provider of PROVIDERS) {
 		const selection = routeModel(
@@ -629,7 +629,7 @@ export async function runLocalAudit(opts: {
 		});
 		totalAgentsSucceeded += agentsSucceeded;
 		totalAgentsAttempted += agentsAttempted;
-		for (const f of providerFailed) failedFiles.add(f);
+		failedPerPass.push(new Set(providerFailed));
 		providers.push({ provider, review });
 		perProvider.push({
 			review,
@@ -652,6 +652,11 @@ export async function runLocalAudit(opts: {
 		);
 	}
 
+	const failedFiles = new Set(
+		[...(failedPerPass[0] ?? [])].filter((f) =>
+			failedPerPass.every((pass) => pass.has(f)),
+		),
+	);
 	if (failedFiles.size > 0) {
 		console.warn(
 			`${failedFiles.size} file(s) got no review because every agent failed on their batch: ${listPaths([...failedFiles])}`,

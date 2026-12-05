@@ -1445,6 +1445,47 @@ describe("runLocalAudit partially failed batches", () => {
 	});
 });
 
+describe("runLocalAudit coverage across providers", () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+	});
+
+	it("does not list a file as not audited when the other provider reviewed it", async () => {
+		vi.spyOn(console, "error").mockImplementation(() => {});
+		const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const { collectFilesFromLocal } = await import("./sources.js");
+		const big = "x".repeat(100 * 1024);
+		(collectFilesFromLocal as ReturnType<typeof vi.fn>).mockResolvedValue([
+			{ path: "a.ts", content: big },
+			{ path: "b.ts", content: big },
+		]);
+		let call = 0;
+		(runAgent as ReturnType<typeof vi.fn>).mockImplementation(async () => {
+			const n = call++;
+			const firstProviderSecondBatch =
+				n >= TIER1_SKILLS.length && n < TIER1_SKILLS.length * 2;
+			return firstProviderSecondBatch ? failedAgent : okAgent();
+		});
+		const fs = await import("node:fs/promises");
+		const writeSpy = fs.writeFile as ReturnType<typeof vi.fn>;
+		writeSpy.mockResolvedValue(undefined);
+
+		const { runLocalAudit } = await import("./audit.js");
+		await runLocalAudit({
+			cwd: "/repo",
+			mode: "changed",
+			outDir: ".ai-review",
+			dryRun: true,
+		});
+
+		const markdown = writeSpy.mock.calls
+			.filter(([file]) => String(file).endsWith("audit.md"))
+			.map(([, body]) => String(body))[0];
+		expect(markdown).not.toContain("### Not audited");
+		expect(warnSpy).not.toHaveBeenCalledWith(expect.stringContaining("b.ts"));
+	});
+});
+
 describe("runLocalAudit issue fallback", () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
