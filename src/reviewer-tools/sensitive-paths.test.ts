@@ -1,7 +1,11 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
 	containsSecret,
 	isSensitivePath,
+	SENSITIVE_DIRS,
+	SENSITIVE_EXTENSIONS,
+	SENSITIVE_NAMES,
 	withoutSensitive,
 } from "./sensitive-paths.js";
 import type { BlobReader } from "./types.js";
@@ -37,6 +41,9 @@ describe("isSensitivePath", () => {
 			"infra/prod.tfvars",
 			"infra/terraform.tfstate",
 			".envrc",
+			".envrc.local",
+			".envrc.private",
+			"app/.envrc-prod",
 			"home/.ssh/id_ecdsa",
 			"home/.ssh/id_dsa",
 			".pgpass",
@@ -155,6 +162,10 @@ describe("isSensitivePath", () => {
 			".AWS/Credentials",
 			".KUBE/config",
 			"dir/.env/",
+			".ssh.bak/id_rsa",
+			".aws~/credentials",
+			"a/.kube.old/x",
+			"a/secrets.bak/prod.conf",
 		]) {
 			expect(isSensitivePath(p), p).toBe(true);
 		}
@@ -275,5 +286,17 @@ describe("withoutSensitive", () => {
 			kind: "text",
 		});
 		expect(reads).toEqual(["src/a.ts"]);
+	});
+});
+
+describe("docs/configuration.md", () => {
+	it("lists every denylist name, extension and directory", () => {
+		const docs = readFileSync("docs/configuration.md", "utf8");
+		const missing = [
+			...SENSITIVE_NAMES,
+			...SENSITIVE_EXTENSIONS.map((e) => `*${e}`),
+			...SENSITIVE_DIRS,
+		].filter((entry) => !docs.includes(`\`${entry}\``));
+		expect(missing).toEqual([]);
 	});
 });

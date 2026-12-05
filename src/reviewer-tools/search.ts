@@ -1,4 +1,6 @@
 import { spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { isolatedEnv } from "./git-env.js";
 import { paginate } from "./paging.js";
 import { safeGlob } from "./paths.js";
@@ -122,6 +124,23 @@ function splitLines(
 	return { write, end };
 }
 
+function holdsSecret(
+	cwd: string,
+	path: string,
+	cache: Map<string, boolean>,
+): boolean {
+	const known = cache.get(path);
+	if (known !== undefined) return known;
+	let found: boolean;
+	try {
+		found = containsSecret(readFileSync(join(cwd, path), "utf8"));
+	} catch (err) {
+		found = (err as NodeJS.ErrnoException).code !== "ENOENT";
+	}
+	cache.set(path, found);
+	return found;
+}
+
 function runRipgrep(
 	args: string[],
 	cwd: string,
@@ -137,6 +156,7 @@ function runRipgrep(
 			stdio: ["ignore", "pipe", "pipe"],
 		});
 		const matches: Site[] = [];
+		const secretFiles = new Map<string, boolean>();
 		let capped = false;
 		let stderr = "";
 		let skippedPaths = 0;
@@ -157,6 +177,7 @@ function runRipgrep(
 				if (!match || excluded(match.path) || isSensitivePath(match.path)) {
 					return;
 				}
+				if (holdsSecret(cwd, match.path, secretFiles)) return;
 				if (matches.length >= MAX_MATCHES) {
 					capped = true;
 					child.kill();

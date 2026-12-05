@@ -126,13 +126,30 @@ describe("search", () => {
 		expect(page.items.map((i) => i.path)).toEqual(["keep.txt"]);
 	});
 
-	it("drops a matching line that holds a credential before counting it", async () => {
+	it("drops a file that holds a credential before counting its matches", async () => {
 		const { env } = await setup({
 			"notes.txt": `needle -----BEGIN RSA PRIVATE KEY-----\nneedle ghp_${"a".repeat(30)}\nneedle fine\n`,
+			"ok.txt": "needle fine\n",
 		});
 		const page = await ok(search(env, { pattern: "needle", ref: "head" }));
-		expect(page.items.map((i) => i.context)).toEqual(["needle fine"]);
+		expect(page.items.map((i) => i.path)).toEqual(["ok.txt"]);
 		expect(page.total).toBe(1);
+	});
+
+	it("drops every match from a file that holds a private key block", async () => {
+		const body = "A".repeat(64);
+		const { env } = await setup({
+			"config.txt": `-----BEGIN RSA PRIVATE KEY-----\n${body}\n${body}\n-----END RSA PRIVATE KEY-----\n`,
+			"ok.txt": `${"B".repeat(64)}\nplain\n`,
+		});
+		const any = await ok(search(env, { pattern: ".", ref: "head" }));
+		expect(any.items.map((i) => i.path)).toEqual(["ok.txt", "ok.txt"]);
+		expect(any.total).toBe(2);
+		const b64 = await ok(
+			search(env, { pattern: "^[A-Za-z0-9+/=]{64}$", ref: "head" }),
+		);
+		expect(b64.items.map((i) => i.path)).toEqual(["ok.txt"]);
+		expect(b64.per_file).toEqual({ "ok.txt": 1 });
 	});
 
 	it("finds a tracked file that a .gitignore lists", async () => {

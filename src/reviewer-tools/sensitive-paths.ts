@@ -1,6 +1,6 @@
 import type { BlobReader } from "./types.js";
 
-const SENSITIVE_NAMES = new Set([
+export const SENSITIVE_NAMES = new Set([
 	".envrc",
 	".dev.vars",
 	".npmrc",
@@ -32,7 +32,7 @@ const SENSITIVE_NAMES = new Set([
 	"wp-config.php",
 	"keystore.properties",
 ]);
-const SENSITIVE_EXTENSIONS = [
+export const SENSITIVE_EXTENSIONS = [
 	".pem",
 	".key",
 	".p12",
@@ -46,7 +46,7 @@ const SENSITIVE_EXTENSIONS = [
 	".tfvars",
 	".tfvars.json",
 ];
-const SENSITIVE_DIRS = new Set([
+export const SENSITIVE_DIRS = new Set([
 	".ssh",
 	".aws",
 	".gnupg",
@@ -62,7 +62,7 @@ const SENSITIVE_DIR_PAIRS: ReadonlyArray<readonly [string, string]> = [
 	[".config", "gh"],
 ];
 const BACKUP_SUFFIX = /(~|\.(bak|orig|old|save|swp|tmp))+$/;
-const ENV_FILE = /^\.env([._-]|$)|\.env$/;
+const ENV_FILE = /^\.env(rc)?([._-]|$)|\.env$/;
 const ENV_TEMPLATE = /^\.env(rc)?(\.[^.]+)?\.(example|sample|template|dist)$/;
 const KEY_NAME = /^id_(rsa|ed25519|ecdsa|dsa)($|[._])/;
 const GPG_NAME = /(secring|private|secret)[^/]*\.(gpg|asc)$/;
@@ -110,6 +110,7 @@ export function isSensitivePath(path: string): boolean {
 	const segments = path
 		.toLowerCase()
 		.split("/")
+		.map((s) => s.replace(BACKUP_SUFFIX, ""))
 		.filter((s) => s !== "" && s !== ".");
 	if (segments.includes("..")) return true;
 	if (segments.some((s) => SENSITIVE_DIRS.has(s))) return true;
@@ -119,7 +120,7 @@ export function isSensitivePath(path: string): boolean {
 		),
 	);
 	if (pairHit) return true;
-	const name = (segments.at(-1) ?? "").replace(BACKUP_SUFFIX, "");
+	const name = segments.at(-1) ?? "";
 	if (segments.includes("secrets") && !SOURCE_NAME.test(name)) return true;
 	return nameIsSensitive(name, segments.at(-2));
 }
