@@ -83,6 +83,8 @@
 - [ ] **Step 3: Refactor** `buildReview` into the stages with the existing suite green first (no behavior change), then add `postWithState` and use it only from the sandbox path.
 - [ ] **Step 4: Run the full suite, lint, typecheck. Commit. If over 400 lines, split into two stacked PRs at the refactor/posting boundary.**
 
+**Task 2 outcome (recorded after Part A):** `renderDecision` is the diff-only renderer: it reads the stage's full trusted output, so it cannot serve the sandbox path. The sandbox path needs its own renderer, `renderSandboxDecision(findings, trusted)`, built from validated findings plus the orchestrator's own trusted inputs (decisions 7 and 9). It belongs to Task 3 (findings schema and validator) and Task 6 (wiring). `AgentStageContext` does not survive JSON as it stands. Task 3 starts by making it serializable: `Set` fields become arrays, the stage returns its `discards` instead of filling a caller-owned array, the orchestrator builds the context from trusted inputs, and cost is computed from returned per-model token usage rather than from a price table primed through KV.
+
 ### Task 3: Job protocol, validator, sanitizer, bundle
 
 **Files:** Create `src/sandbox-job/protocol.ts`, `validate.ts`, `sanitize.ts`, `main.ts`, `scripts/bundle-job.ts`; tests beside each.
