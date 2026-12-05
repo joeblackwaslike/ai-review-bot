@@ -18,6 +18,7 @@ export function buildEnv(opts: {
 	caBundle?: string;
 }): Record<string, string> {
 	const configHome = join(opts.home, ".config");
+	if (opts.caBundle === "") throw new Error("caBundle must not be empty");
 	const locked = {
 		HOME: opts.home,
 		XDG_CACHE_HOME: join(opts.home, ".cache"),
@@ -28,7 +29,7 @@ export function buildEnv(opts: {
 		GIT_CONFIG_GLOBAL: join(configHome, "ai-review-bot", "gitconfig"),
 		LC_ALL: "C",
 		SERENA_USAGE_REPORTING: "false",
-		...(opts.caBundle && {
+		...(opts.caBundle !== undefined && {
 			SSL_CERT_FILE: opts.caBundle,
 			NODE_EXTRA_CA_CERTS: opts.caBundle,
 		}),

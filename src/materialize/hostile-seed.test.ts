@@ -14,11 +14,14 @@ describe("hostile node fixture pins", () => {
 		expect(seed.engines.runtime.version).toBe(HOSTILE_NODE_VERSION);
 	});
 
-	it("the Dockerfile mirrors the SHASUMS files for the same Node runtime", () => {
+	it("every Node release the Dockerfile mirrors or downloads for the hostile fixture is the fixture's version", () => {
 		const dockerfile = readRepoFile("docker/runner/Dockerfile");
-		expect(dockerfile).toContain(`/node-mirror/v${HOSTILE_NODE_VERSION}`);
-		expect(dockerfile).toContain(
-			`/download/release/v${HOSTILE_NODE_VERSION}/SHASUMS256.txt`,
-		);
+		const versions = [
+			...dockerfile.matchAll(
+				/(?:node-mirror|download\/release)\/(v\d+\.\d+\.\d+)/g,
+			),
+		].map((match) => match[1]);
+		expect(versions.length).toBeGreaterThanOrEqual(4);
+		expect(new Set(versions)).toEqual(new Set([`v${HOSTILE_NODE_VERSION}`]));
 	});
 });

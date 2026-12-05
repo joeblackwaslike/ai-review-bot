@@ -35,6 +35,12 @@ describe("buildEnv", () => {
 		expect(env.NODE_EXTRA_CA_CERTS).toBe("/etc/ssl/certs/ca-certificates.crt");
 	});
 
+	it("rejects an empty caBundle instead of silently leaving the CA variables open", () => {
+		expect(() => buildEnv({ home: "/h", root: "/r", caBundle: "" })).toThrow(
+			/caBundle must not be empty/,
+		);
+	});
+
 	it("sets no CA variables without a caBundle", () => {
 		const env = buildEnv({ home: "/h", root: "/r" });
 		expect(env).not.toHaveProperty("SSL_CERT_FILE");

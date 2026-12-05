@@ -66,7 +66,7 @@ describe("runner image download checksums", () => {
 		async (_name, target, versions) => {
 			const result = await buildTarget(target, versions);
 			expect(result.status).not.toBe(0);
-			expect(result.output).toMatch(/computed checksum did NOT match|FAILED/);
+			expect(result.output).toMatch(/computed checksum did NOT match/);
 		},
 		BUILD_TIMEOUT_MS,
 	);
