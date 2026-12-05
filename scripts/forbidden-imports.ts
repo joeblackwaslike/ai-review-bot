@@ -8,8 +8,9 @@ export const FORBIDDEN_EXTERNALS = [
 ];
 
 const SPECIFIER = String.raw`(?:@vercel\/sandbox|octokit|@octokit\/[^"'/]+)(?:\/[^"']*)?`;
+const QUOTE = "[\"'`]";
 const IMPORT_OF_FORBIDDEN = new RegExp(
-	String.raw`(?:\bfrom|\bimport|\brequire)\s*\(?\s*["']${SPECIFIER}["']`,
+	String.raw`(?:\bfrom|\b\w*(?:import|require)\w*)\s*\(?\s*${QUOTE}${SPECIFIER}${QUOTE}`,
 	"g",
 );
 

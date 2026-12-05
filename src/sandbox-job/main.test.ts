@@ -10,6 +10,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { GitError } from "../materialize/git.js";
 import { lookupPrice } from "../pricing.js";
 import type { AgentStageContext, AgentStageResult } from "../review.js";
 import type { ToolSession } from "../reviewer-tools/checkout-env.js";
@@ -19,6 +20,7 @@ import { FindingsFileSchema, JobStatusSchema } from "./protocol.js";
 const writes = vi.hoisted(() => ({
 	order: [] as string[],
 	findingsAtDone: false,
+	failDone: false,
 }));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -38,6 +40,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 					? `:${(JSON.parse(read(from, "utf8")) as { state: string }).state}`
 					: "";
 			writes.order.push(`${name}${state}`);
+			if (state === ":done" && writes.failDone) throw new Error("disk full");
 			if (state === ":done") {
 				writes.findingsAtDone = exists(joined(dir(to), "findings.json"));
 			}
@@ -106,6 +109,7 @@ beforeEach(async () => {
 	root = await mkdtemp(join(tmpdir(), "job-main-"));
 	writes.order.length = 0;
 	writes.findingsAtDone = false;
+	writes.failDone = false;
 	jobDir = join(root, "jobs", "run1");
 	await mkdir(jobDir, { recursive: true });
 });
@@ -268,5 +272,157 @@ describe("main", () => {
 		).rejects.toThrow("boom");
 
 		expect(dispose).toHaveBeenCalledOnce();
+	});
+
+	it.each([
+		["wt", "..x"],
+		["git", "..foo"],
+	])("refuses a job dir named like a parent under %s/", async (area, name) => {
+		const inside = join(root, area, name);
+		await mkdir(inside, { recursive: true });
+		await writeFile(join(inside, "input.json"), JSON.stringify(input()));
+
+		await expect(
+			main(inside, { runStage: async () => reviewed }),
+		).rejects.toThrow(/checkout/);
+
+		expect(await readdir(inside)).toEqual(["input.json"]);
+	});
+
+	it("removes a findings.json left by an earlier attempt before running", async () => {
+		await writeInput(input());
+		await writeFile(join(jobDir, "findings.json"), '{"stale":true}');
+		let during: string[] = [];
+
+		await main(jobDir, {
+			runStage: async () => {
+				during = await readdir(jobDir);
+				return reviewed;
+			},
+		});
+
+		expect(during).not.toContain("findings.json");
+	});
+
+	it("leaves no findings.json beside a failed status when the done write fails", async () => {
+		await writeInput(input());
+		writes.failDone = true;
+
+		await expect(
+			main(jobDir, { runStage: async () => reviewed }),
+		).rejects.toThrow("disk full");
+
+		const names = await readdir(jobDir);
+		expect(names).not.toContain("findings.json");
+		expect(names.filter((n) => n.endsWith(".tmp"))).toEqual([]);
+		expect(await readJson("status.json")).toMatchObject({ state: "failed" });
+	});
+
+	it("never writes through a planted temp file", async () => {
+		await writeInput(input());
+		const victim = join(root, "victim");
+		await writeFile(victim, "keep");
+		await symlink(victim, join(jobDir, `.status.json.${process.pid}.tmp`));
+
+		await main(jobDir, { runStage: async () => reviewed });
+
+		expect(await readFile(victim, "utf8")).toBe("keep");
+	});
+
+	it("drops only the findings that do not fit the protocol and counts them", async () => {
+		await writeInput(input());
+		const messy = {
+			...(reviewed as unknown as Record<string, unknown>),
+			inlineFindings: [
+				{
+					path: "p".repeat(5000),
+					line: 1,
+					severity: "P2",
+					title: "t",
+					body: "b",
+					skills: ["a.md"],
+				},
+				{
+					path: "src/a.ts",
+					line: 3,
+					severity: "P2",
+					title: "t",
+					body: "b",
+					skills: ["evil:label/x"],
+				},
+				{
+					path: "src/a.ts",
+					line: 4,
+					severity: "P2",
+					title: "t",
+					body: "b",
+					skills: ["ok.md"],
+				},
+			],
+		} as unknown as AgentStageResult;
+
+		await main(jobDir, { runStage: async () => messy });
+
+		const parsed = FindingsFileSchema.parse(await readJson("findings.json"));
+		expect(parsed.findings.map((f) => [f.line, f.agent])).toEqual([
+			[null, "reviewer"],
+			[3, "reviewer"],
+			[4, "ok.md"],
+		]);
+		expect(parsed.run.droppedFindings).toBe(1);
+		expect(await readJson("status.json")).toMatchObject({ state: "done" });
+	});
+
+	it("keeps secrets out of the failed status and the console", async () => {
+		await writeInput(input());
+		const secret = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+		const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+
+		await expect(
+			main(jobDir, {
+				runStage: async () => {
+					throw new Error(
+						`clone https://x-access-token:${secret}@github.com/o/r failed; Authorization: Bearer ${secret}`,
+					);
+				},
+			}),
+		).rejects.toThrow();
+		const output = JSON.stringify(logged.mock.calls);
+		logged.mockRestore();
+
+		const status = JSON.stringify(await readJson("status.json"));
+		expect(status).not.toContain(secret);
+		expect(status).not.toContain("x-access-token");
+		expect(status).toContain("failed");
+		expect(output).not.toContain(secret);
+	});
+
+	it("reports a fixed message for a protocol mismatch and a git failure", async () => {
+		await writeInput({
+			version: 2,
+			secret: "ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+		});
+		await expect(
+			main(jobDir, { runStage: async () => reviewed }),
+		).rejects.toThrow();
+		const mismatch = (await readJson("status.json")) as { error: string };
+		expect(mismatch.error).toBe(
+			"job input or output did not match the protocol",
+		);
+
+		await writeInput(input());
+		await expect(
+			main(jobDir, {
+				runStage: async () => {
+					throw new GitError(
+						["clone", "https://u:pw@github.com/o/r"],
+						128,
+						"fatal: u:pw@github.com denied",
+					);
+				},
+			}),
+		).rejects.toThrow();
+		const git = (await readJson("status.json")) as { error: string };
+		expect(git.error).toBe("git operation failed");
 	});
 });

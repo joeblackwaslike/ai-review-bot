@@ -77,6 +77,10 @@ describe("forbiddenImports", () => {
 		'import x from "@vercel/sandbox/dist/index.js";',
 		'import x from "octokit/webhooks";',
 		'import*as o from"octokit";',
+		"const m = await import(`octokit`);",
+		"const m = require(`@octokit/rest`);",
+		'const m = __require("octokit");',
+		'var x = __toESM(__require("@vercel/sandbox/dist/x.js"));',
 	])("finds %j", (code) => {
 		expect(forbiddenImports(code)).toHaveLength(1);
 	});
@@ -86,6 +90,8 @@ describe("forbiddenImports", () => {
 		'import { x } from "./octokit.js";',
 		'import { x } from "octokit-like";',
 		'const a = "octokit";',
+		'log("octokit docs");',
+		'const imported = "octokit";',
 		'import x from "@vercel/functions";',
 	])("ignores %j", (code) => {
 		expect(forbiddenImports(code)).toEqual([]);

@@ -1,7 +1,17 @@
-import { mkdir, readFile, realpath, rename, writeFile } from "node:fs/promises";
-import { dirname, isAbsolute, join, relative } from "node:path";
+import { randomUUID } from "node:crypto";
+import {
+	mkdir,
+	readFile,
+	realpath,
+	rename,
+	rm,
+	writeFile,
+} from "node:fs/promises";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
+import { ZodError } from "zod";
 import type { CacheContext } from "../materialize/cache.js";
 import { buildEnv } from "../materialize/env.js";
+import { GitError } from "../materialize/git.js";
 import { botGitconfig } from "../materialize/local-backend.js";
 import { openToolsForPr } from "../materialize/open-tools.js";
 import { layoutFor } from "../materialize/paths.js";
@@ -13,12 +23,15 @@ import {
 } from "../review.js";
 import type { ToolSession } from "../reviewer-tools/checkout-env.js";
 import {
+	AGENT_NAME,
+	FindingSchema,
 	type FindingsFile,
 	FindingsFileSchema,
 	type JobInput,
 	JobInputSchema,
 	type JobStatus,
 } from "./protocol.js";
+import { redact } from "./redact.js";
 import { rebuildAgentStageContext } from "./stage-input.js";
 
 const MAX_FINDING_TEXT = 100_000;
@@ -34,9 +47,14 @@ async function writeAtomic(
 	name: string,
 	value: unknown,
 ): Promise<void> {
-	const temp = join(jobDir, `.${name}.${process.pid}.tmp`);
-	await writeFile(temp, JSON.stringify(value), { mode: 0o600 });
-	await rename(temp, join(jobDir, name));
+	const temp = join(jobDir, `.${name}.${randomUUID()}.tmp`);
+	await writeFile(temp, JSON.stringify(value), { mode: 0o600, flag: "wx" });
+	try {
+		await rename(temp, join(jobDir, name));
+	} catch (error) {
+		await rm(temp, { force: true });
+		throw error;
+	}
 }
 
 async function readInput(jobDir: string): Promise<JobInput> {
@@ -54,7 +72,9 @@ async function assertOutsideCheckouts(
 	const realRoot = await realpath(root);
 	for (const forbidden of ["wt", "git"]) {
 		const rel = relative(join(realRoot, forbidden), real);
-		if (rel === "" || (!rel.startsWith("..") && !isAbsolute(rel))) {
+		const escapes =
+			rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel);
+		if (!escapes) {
 			throw new JobDirRefused(
 				`job dir ${jobDir} is inside the checkout area ${forbidden}/`,
 			);
@@ -81,26 +101,35 @@ async function cacheContextFor(input: JobInput): Promise<CacheContext> {
 const asText = (title: string, body: string): string =>
 	`**${title}**\n\n${body}`.slice(0, MAX_FINDING_TEXT);
 
+const agentName = (name: string | undefined): string =>
+	name !== undefined && AGENT_NAME.test(name) ? name : "reviewer";
+
 function toFindingsFile(stage: ReviewedStage): FindingsFile {
+	const candidates = [
+		...stage.generalFindings.map((f) => ({
+			path: null,
+			line: null,
+			severity: f.severity,
+			text: asText(f.title, f.body),
+			agent: "reviewer",
+		})),
+		...stage.inlineFindings.map((f) => ({
+			path: f.path,
+			line: f.line,
+			severity: f.severity,
+			text: asText(f.title, f.body),
+			agent: agentName(f.skills[0]),
+		})),
+	];
+	const findings = candidates.flatMap((candidate) => {
+		const parsed = FindingSchema.safeParse(candidate);
+		return parsed.success ? [parsed.data] : [];
+	});
 	return FindingsFileSchema.parse({
-		findings: [
-			...stage.generalFindings.map((f) => ({
-				path: null,
-				line: null,
-				severity: f.severity,
-				text: asText(f.title, f.body),
-				agent: "reviewer",
-			})),
-			...stage.inlineFindings.map((f) => ({
-				path: f.path,
-				line: f.line,
-				severity: f.severity,
-				text: asText(f.title, f.body),
-				agent: f.skills[0] ?? "reviewer",
-			})),
-		],
+		findings,
 		run: {
 			model: stage.model,
+			droppedFindings: candidates.length - findings.length,
 			agents: stage.agentRecords.map((r) => ({
 				skill: r.skill,
 				attempt: r.attempt,
@@ -146,6 +175,17 @@ async function runJob(
 	}
 }
 
+const describe = (error: unknown): string =>
+	error instanceof Error ? (error.stack ?? error.message) : String(error);
+
+function publicMessage(error: unknown): string {
+	if (error instanceof ZodError) {
+		return "job input or output did not match the protocol";
+	}
+	if (error instanceof GitError) return "git operation failed";
+	return redact(error instanceof Error ? error.message : String(error));
+}
+
 /**
  * Runs one review job. Reads `input.json` from `jobDir`, runs only the agent
  * stage with tools bound to a checkout of the PR, and writes `findings.json`
@@ -166,19 +206,31 @@ export async function main(jobDir: string, deps: JobDeps = {}): Promise<void> {
 	try {
 		const input = await readInput(jobDir);
 		await assertOutsideCheckouts(jobDir, input.toolEnv.root);
+		await rm(join(jobDir, "findings.json"), { force: true });
 		await writeAtomic(jobDir, "status.json", status("running"));
 		const findings = await runJob(input, deps.runStage ?? runReviewAgents);
 		await writeAtomic(jobDir, "findings.json", findings);
 		await writeAtomic(jobDir, "status.json", status("done"));
 	} catch (error) {
 		if (error instanceof JobDirRefused) throw error;
-		const message = error instanceof Error ? error.message : String(error);
+		console.error("job failed", redact(describe(error)));
+		await rm(join(jobDir, "findings.json"), { force: true }).catch(
+			(removeError: unknown) => {
+				console.error(
+					"could not remove findings.json",
+					redact(describe(removeError)),
+				);
+			},
+		);
 		await writeAtomic(
 			jobDir,
 			"status.json",
-			status("failed", message.slice(0, MAX_ERROR_CHARS)),
+			status("failed", publicMessage(error).slice(0, MAX_ERROR_CHARS)),
 		).catch((writeError: unknown) => {
-			console.error("could not record the failed job status", writeError);
+			console.error(
+				"could not record the failed job status",
+				redact(describe(writeError)),
+			);
 		});
 		throw error;
 	}

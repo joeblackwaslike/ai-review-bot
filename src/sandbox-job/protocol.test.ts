@@ -54,6 +54,23 @@ describe("JobInput", () => {
 			JobInputSchema.safeParse({ ...base, runId: "01J-abc" }).success,
 		).toBe(true);
 	});
+
+	it.each([
+		"https://user:pw@github.com/o/r.git",
+		"https://token@github.com/o/r.git",
+	])("rejects a repo url carrying credentials %s", (url) => {
+		const parsed = JobInputSchema.safeParse({
+			version: 1,
+			runId: "r1",
+			pr: { number: 1, headSha: "a".repeat(40), baseSha: "b".repeat(40) },
+			repo: { id: 1, url, defaultBranch: "main" },
+			toolEnv: { home: "/h", root: "/r", path: "/usr/bin" },
+			budgets: { jobMs: 1000 },
+			stage: { files: [], pricing: {} },
+		});
+
+		expect(parsed.success).toBe(false);
+	});
 });
 
 const validInput = () => ({

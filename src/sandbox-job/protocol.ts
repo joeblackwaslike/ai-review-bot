@@ -4,7 +4,7 @@ import { AgentStageInputSchema } from "./stage-input.js";
 
 const RUN_ID = /^[A-Za-z0-9._-]{1,128}$/;
 const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
-const AGENT_NAME = /^[\w. -]{1,100}$/;
+export const AGENT_NAME = /^[\w. -]{1,100}$/;
 const MAX_ANY_TEXT = 100_000;
 const count = z.number().int().nonnegative();
 
@@ -78,6 +78,7 @@ export const FindingsFileSchema = z.object({
 	findings: z.array(FindingSchema).max(10_000),
 	run: z.object({
 		model: z.string().max(500),
+		droppedFindings: count.optional(),
 		agents: z.array(AgentRunFactSchema).max(200),
 		usageByModel: z.record(
 			z.string().max(500),
