@@ -13472,3 +13472,191 @@ describe("buildReview reviewer tools", () => {
 		warn.mockRestore();
 	});
 });
+
+describe("buildReview composition", () => {
+	const clean = () =>
+		buildGenerateObjectResponse(
+			buildModelReview({
+				event: "COMMENT",
+				general_findings: [],
+				inline_comments: [],
+			}),
+		);
+	const finding = {
+		title: "Nit",
+		body: "Minor.",
+		severity: "P3" as const,
+		category: "style" as const,
+		confidence: 0.8,
+		evidence: "See diff.",
+		suppressible: true,
+	};
+	const routes = (octokit: ReturnType<typeof buildOctokit>) =>
+		octokit.request.mock.calls.map(([route]) => String(route));
+	const isCheckRunsGet = (route: string) =>
+		route === "GET /repos/{owner}/{repo}/commits/{ref}/check-runs";
+
+	beforeEach(() => {
+		mockGenerateObject.mockReset();
+		mockBuildUserMessage.mockReset();
+		mockBuildUserMessage.mockReturnValue("user");
+		mockTriageReReview.mockReset();
+	});
+
+	it("awaits the check-run restamp before returning null on a skip with a verdict", async () => {
+		mockTriageReReview.mockResolvedValue({
+			recommendation: "INCREMENTAL",
+			resolved: [],
+			newRisk: false,
+		});
+		mockGenerateObject.mockResolvedValue(clean());
+		const octokit = buildOctokit({
+			existingReviews: [
+				{
+					body: buildOwnReviewBody({ sha: "0dd5a1234567", count: 1, rows: [] }),
+				},
+			],
+		});
+		const base = octokit.request.getMockImplementation();
+		let release: () => void = () => {};
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		octokit.request.mockImplementation(async (route: string, ...rest) => {
+			if (route === "POST /repos/{owner}/{repo}/check-runs") await gate;
+			return base?.(route, ...rest);
+		});
+
+		let settled = false;
+		const pending = buildReview({
+			octokit,
+			...baseContext,
+			headSha: "eee5a0987654321",
+		}).then((decision) => {
+			settled = true;
+			return decision;
+		});
+		await vi.waitFor(() =>
+			expect(routes(octokit)).toContain(
+				"POST /repos/{owner}/{repo}/check-runs",
+			),
+		);
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		expect(settled).toBe(false);
+		release();
+
+		expect(await pending).toBeNull();
+		expect(postedCheckRuns(octokit)).toEqual([
+			expect.objectContaining({ conclusion: "neutral" }),
+		]);
+	});
+
+	it("fetches outstanding checks once, after the agents, only for an APPROVE", async () => {
+		mockGenerateObject.mockResolvedValue(clean());
+		const octokit = buildOctokit({
+			checkRuns: [{ name: "lint", status: "in_progress", conclusion: null }],
+		});
+
+		const decision = await buildReview({ octokit, ...baseContext });
+
+		expect(decision?.event).toBe("APPROVE");
+		expect(routes(octokit).filter(isCheckRunsGet)).toHaveLength(1);
+		const checkRunsOrder = octokit.request.mock.invocationCallOrder[
+			routes(octokit).findIndex(isCheckRunsGet)
+		] as number;
+		expect(
+			Math.max(...mockGenerateObject.mock.invocationCallOrder),
+		).toBeLessThan(checkRunsOrder);
+		expect(decision?.body).toContain("lint (in_progress)");
+	});
+
+	it.each([
+		[
+			"COMMENT",
+			buildModelReview({
+				event: "COMMENT",
+				general_findings: [finding],
+				inline_comments: [],
+			}),
+		],
+		[
+			"REQUEST_CHANGES",
+			buildModelReview({
+				event: "REQUEST_CHANGES",
+				general_findings: [{ ...finding, severity: "P1" }],
+				inline_comments: [],
+			}),
+		],
+	] as const)("never fetches outstanding checks for a %s decision", async (event, review) => {
+		mockGenerateObject.mockResolvedValue(buildGenerateObjectResponse(review));
+		const octokit = buildOctokit();
+
+		const decision = await buildReview({ octokit, ...baseContext });
+
+		expect(decision?.event).toBe(event);
+		expect(routes(octokit).filter(isCheckRunsGet)).toHaveLength(0);
+	});
+
+	it("disposes tool sessions before flushing discards", async () => {
+		const originalToolLoop = REVIEWER_TUNING.toolLoop;
+		REVIEWER_TUNING.toolLoop = true;
+		vi.mocked(createAIModel).mockReturnValue({
+			specificationVersion: "v3",
+		} as never);
+		const empty = buildModelReview({
+			event: "COMMENT",
+			general_findings: [],
+			inline_comments: [],
+		});
+		mockGenerateObject.mockImplementation(async (call: { system?: string }) =>
+			typeof call.system === "string"
+				? {
+						object: { summary: "Summary." },
+						usage: { inputTokens: 10, outputTokens: 5 },
+					}
+				: buildGenerateObjectResponse(empty),
+		);
+		mockRunToolAgent.mockReset();
+		mockRunToolAgent.mockImplementation(async () => ({
+			...buildGenerateObjectResponse(empty),
+			review: empty,
+			steps: 1,
+			run: { steps: 1, toolCalls: [] },
+			providerMetadata: undefined,
+			headers: undefined,
+		}));
+		const order: string[] = [];
+		const toolEnv = toolEnvForCheckout(
+			{ path: "/tmp/x", baseSha: "a".repeat(40), headSha: "b".repeat(40) },
+			[],
+		).env;
+		const session = {
+			env: toolEnv,
+			dispose: vi.fn(async () => {
+				order.push("dispose");
+			}),
+		};
+		const recordDiscards = vi.fn(async () => {
+			order.push("flush");
+		});
+		try {
+			await buildReview({
+				octokit: buildOctokit(),
+				...baseContext,
+				openTools: async () => session,
+				recordDiscards,
+			});
+		} finally {
+			REVIEWER_TUNING.toolLoop = originalToolLoop;
+			vi.mocked(createAIModel).mockReturnValue("mocked-model" as never);
+			const actual = await vi.importActual<
+				typeof import("./reviewer-tools/loop.js")
+			>("./reviewer-tools/loop.js");
+			mockRunToolAgent.mockReset();
+			mockRunToolAgent.mockImplementation(actual.runToolAgent);
+			mockGenerateObject.mockReset();
+		}
+
+		expect(order).toEqual(["dispose", "flush"]);
+	});
+});
