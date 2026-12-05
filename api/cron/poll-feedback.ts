@@ -9,8 +9,8 @@ import { drainKvEvents } from "../../src/improve/drain.js";
 import type { ReviewerId } from "../../src/reviewer-id.js";
 import { logReviewerReadiness } from "../../src/reviewers.js";
 
-/** Leaves the rest of the 60 s function limit for pruning and the corpus drain. */
-const POLL_BUDGET_MS = 35_000;
+/** Stops starting comments 30 s in; a comment started at the edge can take up to 10 s more (8 s request, 2 s stamp), leaving about 20 s of the 60 s limit for pruning and the corpus drain. */
+const POLL_BUDGET_MS = 30_000;
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
 	logReviewerReadiness();

@@ -93,12 +93,15 @@ export async function drainKvEvents(deps: {
 	const { events, malformed } = parseEvents(raw);
 	let inserted = 0;
 	for (let i = 0; i < events.length; i += INSERT_CONCURRENCY) {
-		const counts = await Promise.all(
+		const settled = await Promise.allSettled(
 			events
 				.slice(i, i + INSERT_CONCURRENCY)
 				.map((event) => insertRawFeedback(deps.db, mapKvEventToRaw(event))),
 		);
-		for (const count of counts) inserted += count;
+		for (const result of settled) {
+			if (result.status === "rejected") throw result.reason;
+			inserted += result.value;
+		}
 	}
 	return { read: raw.length, inserted, malformed };
 }

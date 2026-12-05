@@ -150,3 +150,45 @@ describe("feedback store", () => {
 		]);
 	});
 });
+
+describe("store batching", () => {
+	const NOW2 = 1_000_000;
+	const record = (commentId: number, expiresAtMs: number) => ({
+		commentId,
+		provider: "anthropic",
+		reviewer: "claude" as const,
+		installationId: 5,
+		owner: "o",
+		repo: "r",
+		pr: 7,
+		headSha: "sha",
+		path: "a.ts",
+		line: 1,
+		skills: [],
+		title: "t",
+		body: "b",
+		postedAtMs: NOW2,
+		expiresAtMs,
+		lastSeenReactions: {},
+	});
+
+	it("lists every active record across read batches", async () => {
+		const kv = createFakeKv();
+		for (let id = 1; id <= 60; id++) {
+			await recordPostedComment(kv, record(id, NOW2 + 1000), NOW2);
+		}
+		const listed = await listActiveComments(kv, NOW2);
+		expect(listed.map((r) => r.commentId).sort((a, b) => a - b)).toEqual(
+			Array.from({ length: 60 }, (_, i) => i + 1),
+		);
+	});
+
+	it("prunes more than one delete batch of expired records", async () => {
+		const kv = createFakeKv();
+		for (let id = 1; id <= 450; id++) {
+			await recordPostedComment(kv, record(id, NOW2 - 1), NOW2 - 10);
+		}
+		expect(await prune(kv, NOW2)).toBe(450);
+		expect(await listActiveComments(kv, 0)).toHaveLength(0);
+	});
+});

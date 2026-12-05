@@ -217,7 +217,7 @@ describe("runFeedbackPoll under a deadline", () => {
 });
 
 describe("runFeedbackPoll failures", () => {
-	it("stamps a failed comment so it rotates behind unpolled ones", async () => {
+	it("stamps every comment it polled, failed ones included", async () => {
 		const kv = createFakeKv();
 		await recordPostedComment(kv, rec({ commentId: 1 }), NOW);
 		await recordPostedComment(kv, rec({ commentId: 2 }), NOW);
@@ -254,7 +254,7 @@ describe("runFeedbackPoll failures", () => {
 		}
 	});
 
-	it("lets a timed-out comment finish late without appending events or overwriting the failure stamp", async () => {
+	it("lets a timed-out comment finish late without appending events", async () => {
 		vi.useFakeTimers();
 		try {
 			const kv = createFakeKv();

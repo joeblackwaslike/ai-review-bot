@@ -6,6 +6,7 @@ const POLL_SET = "fb:poll";
 const EVENTS_LIST = "fb:events";
 const READ_CONCURRENCY = 25;
 const DEL_BATCH = 200;
+const PRUNE_LIMIT = 2000;
 
 function ref(provider: string, commentId: number): string {
 	return `${provider}:${commentId}`;
@@ -90,7 +91,10 @@ export async function appendFeedbackEvent(
 
 /** Remove comments whose expiry is strictly before now (score < now). Returns count removed. */
 export async function prune(kv: KvClient, nowMs: number): Promise<number> {
-	const expired = await kv.zrangebyscore(POLL_SET, "-inf", `(${nowMs}`);
+	const expired = (await kv.zrangebyscore(POLL_SET, "-inf", `(${nowMs}`)).slice(
+		0,
+		PRUNE_LIMIT,
+	);
 	for (let i = 0; i < expired.length; i += DEL_BATCH) {
 		await kv.del(
 			...expired.slice(i, i + DEL_BATCH).map((r) => {
