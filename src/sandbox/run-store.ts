@@ -24,6 +24,18 @@ const recordSchema = z.object({
 export type RunRecord = z.infer<typeof recordSchema>;
 export type RunState = RunRecord["state"];
 
+/** A record exists for the run but cannot be parsed. Recovery must stop rather
+ * than treat it as a run that never started. The message carries no record content. */
+export class CorruptRunRecordError extends Error {
+	constructor(
+		readonly runId: string,
+		detail: string,
+	) {
+		super(`corrupt run record for ${runId}: ${detail}`);
+		this.name = "CorruptRunRecordError";
+	}
+}
+
 export interface Lease {
 	runId: string;
 	owner: string;
@@ -32,6 +44,7 @@ export interface Lease {
 }
 
 export interface RunStore {
+	/** Null only when no record exists; throws CorruptRunRecordError when one is unreadable. */
 	get(runId: string): Promise<RunRecord | null>;
 	/** Writes only while `lease` is still the live lease; otherwise throws. */
 	put(runId: string, record: RunRecord, lease: Lease): Promise<void>;
@@ -57,12 +70,24 @@ export function createKvRunStore(kv: KvClient): RunStore {
 		async get(runId) {
 			const raw = await kv.get(recordKey(runId));
 			if (raw === null) return null;
+			let json: unknown;
 			try {
-				const parsed = recordSchema.safeParse(JSON.parse(raw));
-				return parsed.success ? parsed.data : null;
-			} catch {
-				return null;
+				json = JSON.parse(raw);
+			} catch (error) {
+				throw new CorruptRunRecordError(
+					runId,
+					error instanceof Error ? error.message : "invalid JSON",
+				);
 			}
+			const parsed = recordSchema.safeParse(json);
+			if (!parsed.success)
+				throw new CorruptRunRecordError(
+					runId,
+					parsed.error.issues
+						.map((issue) => `${issue.path.join(".")}: ${issue.message}`)
+						.join("; "),
+				);
+			return parsed.data;
 		},
 		async put(runId, record, lease) {
 			const written =

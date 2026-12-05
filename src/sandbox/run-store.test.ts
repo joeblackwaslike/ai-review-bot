@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createFakeKv } from "../feedback/kv.fake.js";
 import { interleaveBeforeWrite } from "./interleave.fake.js";
 import { createMemoryRunStore } from "./run-store.fake.js";
-import { createKvRunStore } from "./run-store.js";
+import { CorruptRunRecordError, createKvRunStore } from "./run-store.js";
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
@@ -134,16 +134,20 @@ describe("RunStore", () => {
 		["an empty object", "{}"],
 		["an unknown state", '{"state":"exploded","updatedAt":1}'],
 		["a non-numeric updatedAt", '{"state":"posted","updatedAt":"1"}'],
-	])("treats %s as a missing record", async (_name, raw) => {
+		["invalid JSON", "{not json"],
+	])("throws CorruptRunRecordError for %s", async (_name, raw) => {
 		const kv = createFakeKv();
 		await kv.set("run:run-1", raw);
-		expect(await createKvRunStore(kv).get("run-1")).toBeNull();
+		const error = await createKvRunStore(kv)
+			.get("run-1")
+			.catch((e: unknown) => e);
+		expect(error).toBeInstanceOf(CorruptRunRecordError);
+		expect((error as CorruptRunRecordError).runId).toBe("run-1");
+		expect((error as Error).message).not.toContain(raw);
 	});
 
-	it("treats a corrupt stored record as missing", async () => {
-		const kv = createFakeKv();
-		await kv.set("run:run-1", "{not json");
-		expect(await createKvRunStore(kv).get("run-1")).toBeNull();
+	it("returns null for a run that has no record", async () => {
+		expect(await createKvRunStore(createFakeKv()).get("run-1")).toBeNull();
 	});
 
 	describe("when another holder takes over between read and write", () => {
