@@ -6,6 +6,7 @@ import {
 	SET_IF_HELD,
 } from "../feedback/kv-scripts.js";
 import { newRunId } from "./run-id.js";
+import { storedSubmissionSchema } from "./submission.js";
 
 const recordSchema = z.object({
 	state: z.enum([
@@ -17,8 +18,12 @@ const recordSchema = z.object({
 		"posted",
 		"cancelled",
 		"fallback",
+		"failed",
 	]),
 	updatedAt: z.number(),
+	submission: storedSubmissionSchema.optional(),
+	lookupDeadline: z.number().optional(),
+	postedReviewId: z.number().optional(),
 });
 
 export type RunRecord = z.infer<typeof recordSchema>;
