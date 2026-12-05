@@ -930,8 +930,8 @@ export function mergeReviewsDetailed(
 ): MergeOutcome {
 	const isResolvedGeneral = (title: string) =>
 		resolved.has(`general:${title.toLowerCase().trim()}`);
-	const isResolvedInline = (path: string, line: number) =>
-		resolved.has(`inline:${path}:${line}`);
+	const isResolvedInline = (comment: ModelInlineComment) =>
+		resolved.has(`inline:${commentKey(comment)}`);
 
 	const resolvedSkipped: Array<ModelInlineComment | ModelFinding> = [];
 	const byTitle = new Map<string, ModelFinding>();
@@ -959,7 +959,7 @@ export function mergeReviewsDetailed(
 	const commentGroups = new Map<string, ModelInlineComment[]>();
 	for (const review of agentResults) {
 		for (const comment of review.inline_comments) {
-			if (isResolvedInline(comment.path, comment.line)) {
+			if (isResolvedInline(comment)) {
 				resolvedSkipped.push(comment);
 				continue;
 			}
@@ -1210,8 +1210,19 @@ export function formatFindings(findings: ModelFinding[]): string {
 				`| ${SEVERITY_EMOJI[f.severity] ?? "⚪"} | ${f.category} | **${neutralizeModelTitle(f.title)}** |`,
 		)
 		.join("\n");
+	const details = findings
+		.map((f) => {
+			const evidence = neutralizeModelText(f.evidence).replace(/\s+/g, " ");
+			const fence = fenceFor(evidence);
+			return [
+				`**${neutralizeModelTitle(f.title)}**`,
+				neutralizeModelText(f.body),
+				`Evidence: ${fence} ${evidence} ${fence}`,
+			].join("\n\n");
+		})
+		.join("\n\n");
 
-	return `| Sev | Category | Finding |\n|---|---|---|\n${rows}`;
+	return `| Sev | Category | Finding |\n|---|---|---|\n${rows}\n\n${details}`;
 }
 
 export interface ReadinessScoreOptions {
@@ -2606,7 +2617,7 @@ async function buildReviewInner(
 			f.status = "resolved";
 			resolvedNowIds.add(f.id);
 			if (f.path && f.line != null) {
-				resolvedKeys.add(`inline:${f.path}:${f.line}`);
+				resolvedKeys.add(`inline:${commentKey(f)}`);
 			}
 			resolvedKeys.add(`general:${f.title.toLowerCase().trim()}`);
 		}
@@ -3827,7 +3838,9 @@ export async function runReviewAgents(
 				disposition: "dropped",
 			});
 	};
-	for (const c of overflowComments)
+	const isBlocking = (c: ModelInlineComment) =>
+		c.severity === "P0" || c.severity === "P1";
+	for (const c of overflowComments.filter((c) => !isBlocking(c)))
 		lateDiscard(c, { reason: "CAP", code: null });
 
 	const offDiffCodes = new Map<string, OffDiffCode>();
@@ -3838,7 +3851,7 @@ export async function runReviewAgents(
 	);
 
 	const { dropped, routed, routedKeys } = routeDroppedComments(
-		effectiveInlineComments,
+		[...effectiveInlineComments, ...overflowComments.filter(isBlocking)],
 		reviewComments,
 	);
 	for (const c of dropped) {
