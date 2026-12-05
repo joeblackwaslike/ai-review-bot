@@ -357,7 +357,8 @@ const STANDING_REVIEW_STATES = new Set([
 	"DISMISSED",
 ]);
 
-interface TokenUsage {
+/** Token counts for one model request. */
+export interface TokenUsage {
 	promptTokens: number;
 	cachedPromptTokens?: number;
 	completionTokens: number;
@@ -2776,9 +2777,15 @@ async function buildReviewInner(
 		resolvedNowIds,
 		resolvedThisRound,
 		ledgerSnapshot: loadedLedger,
-		discards,
 		toolSessions,
+	}).catch((error: unknown) => {
+		if (error instanceof AgentStageFailure) {
+			discards.push(...error.discards);
+			throw error.cause;
+		}
+		throw error;
 	});
+	discards.push(...stage.discards);
 	if (stage.kind === "skip") {
 		if (stage.verdict) await restampCheckRun(context, stage.verdict);
 		return null;
@@ -2808,9 +2815,9 @@ async function buildReviewInner(
 
 /** Everything the agent stage reads, as plain data. It has no GitHub client, KV
  * accessor or discard recorder (it still carries the tool opener and auth): the caller gathers the PR, prior reviews,
- * ledger snapshot and baseline, and posts or records what comes back. The two
- * arrays are sinks the caller owns so it can dispose tool sessions and flush
- * discards however the stage ends. */
+ * ledger snapshot and baseline, and posts or records what comes back.
+ * `toolSessions` is a sink the caller owns so it can dispose tool sessions
+ * however the stage ends. */
 export type AgentStageContext = Omit<
 	ReviewContext,
 	"octokit" | "getKv" | "recordDiscards" | "repoNote"
@@ -2842,7 +2849,6 @@ export type AgentStageContext = Omit<
 	resolvedNowIds: Set<string>;
 	resolvedThisRound: PersistedFinding[];
 	ledgerSnapshot: LoadedLedger | null;
-	discards: Discard[];
 	toolSessions: ToolSession[];
 };
 
@@ -2883,15 +2889,60 @@ export interface ReviewedStage {
 
 /** What a stage run produced. `skip` posts nothing, and a non-null `verdict`
  * is the check-run verdict the caller carries forward. `decision` is a final
- * RATE_LIMITED or QUOTA_EXHAUSTED decision that needs no rendering. */
-export type AgentStageResult =
+ * RATE_LIMITED or QUOTA_EXHAUSTED decision that needs no rendering. Every kind
+ * carries the findings the run dropped or held back. */
+export type AgentStageResult = (
+	| { kind: "skip"; verdict: ReviewState["event"] | null }
+	| { kind: "decision"; decision: ReviewDecision }
+	| ReviewedStage
+) & {
+	discards: Discard[];
+	/** Every billed request by model label, on every kind, so a caller can price the whole run. */
+	usageByModel: Record<string, TokenUsage[]>;
+};
+
+/** Thrown when the agent stage fails, so the caller can still record the
+ * findings the run discarded and price the requests it billed before it
+ * failed. `cause` is the original error. */
+export class AgentStageFailure extends Error {
+	constructor(
+		cause: unknown,
+		readonly discards: Discard[],
+		readonly usageByModel: Record<string, TokenUsage[]>,
+	) {
+		super(cause instanceof Error ? cause.message : String(cause), { cause });
+		this.name = "AgentStageFailure";
+	}
+}
+
+/** Runs the agents over a prepared context. Returns the discards it produced
+ * instead of filling a caller array; a failure throws `AgentStageFailure`. */
+export async function runReviewAgents(
+	context: AgentStageContext,
+): Promise<AgentStageResult> {
+	const discards: Discard[] = [];
+	const usage = new Map<string, TokenUsage[]>();
+	try {
+		return {
+			...(await runStage(context, discards, usage)),
+			discards,
+			usageByModel: Object.fromEntries(usage),
+		};
+	} catch (error) {
+		throw new AgentStageFailure(error, discards, Object.fromEntries(usage));
+	}
+}
+
+type StageOutput =
 	| { kind: "skip"; verdict: ReviewState["event"] | null }
 	| { kind: "decision"; decision: ReviewDecision }
 	| ReviewedStage;
 
-export async function runReviewAgents(
+async function runStage(
 	context: AgentStageContext,
-): Promise<AgentStageResult> {
+	discards: Discard[],
+	usageByModel: Map<string, TokenUsage[]>,
+): Promise<StageOutput> {
 	const {
 		files,
 		scopedFiles,
@@ -2919,7 +2970,6 @@ export async function runReviewAgents(
 		resolvedNowIds,
 		resolvedThisRound,
 		ledgerSnapshot: loadedLedger,
-		discards,
 		toolSessions,
 		repoOverrides,
 	} = context;
@@ -3324,7 +3374,6 @@ export async function runReviewAgents(
 	const quotaExhausted: ModelSelection["provider"][] = [];
 	const skipped: string[] = [];
 	const errored: string[] = [];
-	const usageByModel = new Map<string, TokenUsage[]>();
 	const bill = (model: string, usage: TokenUsage) => {
 		const requests = usageByModel.get(model) ?? [];
 		requests.push({
@@ -3422,7 +3471,7 @@ export async function runReviewAgents(
 			deltaInputComplete,
 		});
 	}
-	const skipFallback = (): AgentStageResult => {
+	const skipFallback = (): StageOutput => {
 		console.log("pending skills changed nothing; keeping the SKIP verdict", {
 			...prLog,
 			cleared,

@@ -1,7 +1,9 @@
+import { NoObjectGeneratedError } from "ai";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getConfigTree } from "./config/load.js";
 import {
 	type AgentStageContext,
+	AgentStageFailure,
 	buildReview,
 	DEFAULT_CUSTOM_PROMPT,
 	type RenderInput,
@@ -278,7 +280,6 @@ function stageContext(): AgentStageContext {
 		resolvedNowIds: new Set(),
 		resolvedThisRound: [],
 		ledgerSnapshot: null,
-		discards: [],
 		toolSessions: [],
 	};
 }
@@ -405,6 +406,211 @@ describe("runReviewAgents", () => {
 		expect("finalSurvivingPrior" in result).toBe(true);
 	});
 
+	it("the stage's discards are returned not mutated", async () => {
+		mockGenerateObject.mockResolvedValue(
+			buildGenerateObjectResponse(
+				buildModelReview({
+					inline_comments: [
+						buildInlineComment({
+							title: "Off diff",
+							path: "src/review.ts",
+							line: 999,
+						}),
+					],
+				}),
+			),
+		);
+		const context = stageContext();
+
+		const first = await runReviewAgents(context);
+		const second = await runReviewAgents(context);
+
+		expect("discards" in context).toBe(false);
+		expect(first.discards.length).toBeGreaterThan(0);
+		for (const discard of first.discards) {
+			expect(discard).toMatchObject({
+				reason: "OFF_DIFF",
+				title: "Off diff",
+			});
+		}
+		expect(second.discards).not.toBe(first.discards);
+		expect(second.discards).toHaveLength(first.discards.length);
+	});
+
+	it("returns the exact per-model token usage the provider reported", async () => {
+		mockGenerateObject.mockResolvedValue({
+			object: buildModelReview(),
+			usage: {
+				inputTokens: 100,
+				outputTokens: 50,
+				inputTokenDetails: { cacheReadTokens: 30 },
+			},
+		});
+
+		const result = await runReviewAgents(stageContext());
+
+		if (result.kind !== "reviewed") throw new Error(result.kind);
+		const models = Object.keys(result.usageByModel);
+		expect(models).toHaveLength(1);
+		const requests = result.usageByModel[models[0] ?? ""] ?? [];
+		expect(requests.length).toBeGreaterThanOrEqual(TIER1_SKILLS.length);
+		for (const request of requests.slice(0, TIER1_SKILLS.length)) {
+			expect(request).toStrictEqual({
+				promptTokens: 100,
+				cachedPromptTokens: 30,
+				completionTokens: 50,
+			});
+		}
+	});
+
+	const billedRefusal = (statusCode: number) =>
+		Object.assign(
+			new Error("refused", {
+				cause: new NoObjectGeneratedError({
+					message: "no object",
+					text: "",
+					response: { id: "r", timestamp: new Date(0), modelId: "m" },
+					usage: {
+						inputTokens: 7,
+						outputTokens: 3,
+						totalTokens: 10,
+						inputTokenDetails: {
+							noCacheTokens: 7,
+							cacheReadTokens: undefined,
+							cacheWriteTokens: undefined,
+						},
+						outputTokenDetails: {
+							textTokens: 3,
+							reasoningTokens: undefined,
+						},
+					},
+					finishReason: "other",
+				}),
+			}),
+			{ statusCode, responseHeaders: { "retry-after": "1" } },
+		);
+
+	const billedTotal = (usage: Record<string, { promptTokens: number }[]>) =>
+		Object.values(usage)
+			.flat()
+			.reduce((sum, r) => sum + r.promptTokens, 0);
+
+	it("returns the billed usage on a rate-limit decision", async () => {
+		vi.useRealTimers();
+		vi.useFakeTimers();
+		mockGenerateObject.mockRejectedValue(billedRefusal(429));
+
+		const promise = runReviewAgents(stageContext());
+		await vi.runAllTimersAsync();
+		const result = await promise;
+
+		expect(result.kind).toBe("decision");
+		expect(billedTotal(result.usageByModel)).toBeGreaterThanOrEqual(
+			7 * TIER1_SKILLS.length,
+		);
+		for (const request of Object.values(result.usageByModel).flat()) {
+			expect(request).toStrictEqual({
+				promptTokens: 7,
+				cachedPromptTokens: 0,
+				completionTokens: 3,
+			});
+		}
+	});
+
+	it("returns the billed usage when every agent failed", async () => {
+		mockGenerateObject.mockRejectedValue(billedRefusal(500));
+
+		const usage = await runReviewAgents(stageContext()).then(
+			(result) => result.usageByModel,
+			(error: unknown) => {
+				if (error instanceof AgentStageFailure) return error.usageByModel;
+				throw error;
+			},
+		);
+
+		expect(billedTotal(usage)).toBeGreaterThanOrEqual(7 * TIER1_SKILLS.length);
+	});
+
+	it("returns empty usage on a skip that billed nothing", async () => {
+		const result = await runReviewAgents({
+			...stageContext(),
+			repoOverrides: {
+				reviewerDisabled: false,
+				disabledSkills: new Set(
+					TIER1_SKILLS.map((s) =>
+						(s.split("/").pop() ?? s).replace(/\.md$/, ""),
+					),
+				),
+				repoDisabledSkills: new Set(),
+				extraSensitivePatterns: [],
+				minSeverity: "P3" as const,
+				ignoredKeys: [],
+			},
+		});
+
+		expect(result).toMatchObject({ kind: "skip", usageByModel: {} });
+	});
+
+	it("keeps the billed usage on AgentStageFailure", async () => {
+		mockGenerateObject.mockResolvedValue({
+			object: buildModelReview({
+				inline_comments: [
+					buildInlineComment({
+						title: "Off diff",
+						path: "src/review.ts",
+						line: 999,
+					}),
+				],
+			}),
+			usage: { inputTokens: 100, outputTokens: 50 },
+		});
+		const log = vi.spyOn(console, "log").mockImplementation((message) => {
+			if (message === "inline comments after validation") {
+				throw new Error("late failure");
+			}
+		});
+
+		const outcome = await runReviewAgents(stageContext()).catch(
+			(error: unknown) => error,
+		);
+		log.mockRestore();
+
+		if (!(outcome instanceof AgentStageFailure)) throw new Error("no failure");
+		expect(billedTotal(outcome.usageByModel)).toBe(100 * TIER1_SKILLS.length);
+	});
+
+	it("throws AgentStageFailure carrying the discards recorded before the failure", async () => {
+		mockGenerateObject.mockResolvedValue(
+			buildGenerateObjectResponse(
+				buildModelReview({
+					inline_comments: [
+						buildInlineComment({
+							title: "Off diff",
+							path: "src/review.ts",
+							line: 999,
+						}),
+					],
+				}),
+			),
+		);
+		const failure = new Error("late failure");
+		const log = vi.spyOn(console, "log").mockImplementation((message) => {
+			if (message === "inline comments after validation") throw failure;
+		});
+
+		const outcome = await runReviewAgents(stageContext()).catch(
+			(error: unknown) => error,
+		);
+		log.mockRestore();
+
+		expect(outcome).toBeInstanceOf(AgentStageFailure);
+		if (!(outcome instanceof AgentStageFailure)) return;
+		expect(outcome.cause).toBe(failure);
+		expect(outcome.message).toBe("late failure");
+		expect(outcome.discards.length).toBeGreaterThan(0);
+		expect(outcome.discards[0]).toMatchObject({ reason: "OFF_DIFF" });
+	});
+
 	it("returns the carry-forward verdict as data on the skip path", async () => {
 		mockGenerateObject.mockResolvedValue(
 			buildGenerateObjectResponse(buildModelReview()),
@@ -414,7 +620,12 @@ describe("runReviewAgents", () => {
 			trapped({ ...stageContext(), hasOwnReview: true }),
 		);
 
-		expect(result).toEqual({ kind: "skip", verdict: "COMMENT" });
+		expect(result).toEqual({
+			kind: "skip",
+			verdict: "COMMENT",
+			discards: [],
+			usageByModel: expect.any(Object),
+		});
 	});
 
 	it("returns a rate-limit decision as data", async () => {
@@ -465,7 +676,12 @@ describe("runReviewAgents", () => {
 			}),
 		);
 
-		expect(result).toEqual({ kind: "skip", verdict: null });
+		expect(result).toEqual({
+			kind: "skip",
+			verdict: null,
+			discards: [],
+			usageByModel: {},
+		});
 		expect(mockGenerateObject).not.toHaveBeenCalled();
 	});
 });
