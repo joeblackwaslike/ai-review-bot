@@ -252,7 +252,7 @@ Serena 2.1.0
 
 All four pinned versions match `src/materialize/tool-versions.ts` (git 2.56.1, pnpm 12.25.1, uv 0.13.12, Node 26.14.0), as do ripgrep 14.1.1, coreutils 9.7 and Serena 2.1.0.
 
-Live-sandbox answers, recorded on bead ai-review-bot-to32.1. Commands run as root (HOME `/root`, cwd `/`) and the image has no `vercel-sandbox` user; `/opt/ai-review-bot` is readable and writable for root, so the permissions work, but a non-root job user would have to be added to the image. One sandbox created without `--vcpus` showed 2 vCPUs and 4 GiB. That is an observation from a default sandbox, not a documented limit; the spec's 8 vCPU / 16 GB assumption was not tested.
+Live-sandbox answers on the pre-change image, recorded on bead ai-review-bot-to32.1. Commands run as root (HOME `/root`, cwd `/`) and the image has no `vercel-sandbox` user; `/opt/ai-review-bot` is readable and writable for root, which says nothing about whether a non-root user is blocked, because root writes succeed regardless of file mode; a non-root job user would have to be added to the image. One sandbox created without `--vcpus` showed 2 vCPUs and 4 GiB. That is an observation from a default sandbox, not a documented limit; the spec's 8 vCPU / 16 GB assumption was not tested.
 
 Both sandboxes used `--rm` and the CLI listed none afterwards. The image's `ENTRYPOINT` and `CMD` are not run by Sandbox, per the [images docs](https://vercel.com/docs/sandbox/concepts/images).
 
