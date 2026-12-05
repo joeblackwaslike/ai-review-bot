@@ -278,7 +278,6 @@ function stageContext(): AgentStageContext {
 		resolvedNowIds: new Set(),
 		resolvedThisRound: [],
 		ledgerSnapshot: null,
-		discards: [],
 		toolSessions: [],
 	};
 }
@@ -405,6 +404,56 @@ describe("runReviewAgents", () => {
 		expect("finalSurvivingPrior" in result).toBe(true);
 	});
 
+	it("the stage's discards are returned not mutated", async () => {
+		mockGenerateObject.mockResolvedValue(
+			buildGenerateObjectResponse(
+				buildModelReview({
+					inline_comments: [
+						buildInlineComment({
+							title: "Off diff",
+							path: "src/review.ts",
+							line: 999,
+						}),
+					],
+				}),
+			),
+		);
+		const context = stageContext();
+
+		const first = await runReviewAgents(context);
+		const second = await runReviewAgents(context);
+
+		expect("discards" in context).toBe(false);
+		expect(first.discards.length).toBeGreaterThan(0);
+		for (const discard of first.discards) {
+			expect(discard).toMatchObject({
+				reason: "OFF_DIFF",
+				title: "Off diff",
+			});
+		}
+		expect(second.discards).not.toBe(first.discards);
+		expect(second.discards).toHaveLength(first.discards.length);
+	});
+
+	it("returns per-model token usage on a reviewed stage", async () => {
+		mockGenerateObject.mockResolvedValue(
+			buildGenerateObjectResponse(buildModelReview()),
+		);
+
+		const result = await runReviewAgents(stageContext());
+
+		if (result.kind !== "reviewed") throw new Error(result.kind);
+		const requests = Object.values(result.usageByModel).flat();
+		expect(requests.length).toBeGreaterThan(0);
+		for (const request of requests) {
+			expect(request).toEqual({
+				promptTokens: expect.any(Number),
+				cachedPromptTokens: expect.any(Number),
+				completionTokens: expect.any(Number),
+			});
+		}
+	});
+
 	it("returns the carry-forward verdict as data on the skip path", async () => {
 		mockGenerateObject.mockResolvedValue(
 			buildGenerateObjectResponse(buildModelReview()),
@@ -414,7 +463,11 @@ describe("runReviewAgents", () => {
 			trapped({ ...stageContext(), hasOwnReview: true }),
 		);
 
-		expect(result).toEqual({ kind: "skip", verdict: "COMMENT" });
+		expect(result).toEqual({
+			kind: "skip",
+			verdict: "COMMENT",
+			discards: [],
+		});
 	});
 
 	it("returns a rate-limit decision as data", async () => {
@@ -465,7 +518,7 @@ describe("runReviewAgents", () => {
 			}),
 		);
 
-		expect(result).toEqual({ kind: "skip", verdict: null });
+		expect(result).toEqual({ kind: "skip", verdict: null, discards: [] });
 		expect(mockGenerateObject).not.toHaveBeenCalled();
 	});
 });
