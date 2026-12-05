@@ -1,5 +1,7 @@
+const MAX_REDACT_INPUT = 20_000;
+
 const PATTERNS: [RegExp, string][] = [
-	[/([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi, "$1[redacted]@"],
+	[/\b([a-z][a-z0-9+.-]{0,31}:\/\/)[^\s/]+@/gi, "$1[redacted]@"],
 	[/\beyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]*/g, "[redacted]"],
 	[/\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{20,}/g, "[redacted]"],
 	[/\bsk-[A-Za-z0-9_-]{16,}/g, "[redacted]"],
@@ -7,15 +9,15 @@ const PATTERNS: [RegExp, string][] = [
 	[/\bxox[abprs]-[A-Za-z0-9-]{10,}/g, "[redacted]"],
 	[/\b(Bearer|Basic)\s+[\w.~+/=-]{8,}/gi, "$1 [redacted]"],
 	[
-		/\b(x-access-token|authorization|x-api-key|api[_-]?key|token|password|passwd|secret)(["']?\s*[:=]\s*)["']?[^\s"',;]+/gi,
+		/(token|secret|password|passwd|authorization|api[_-]?key)([\w-]{0,64}["']?\s{0,8}[:=]\s{0,8})["']?[^\s"',;&]+/gi,
 		"$1$2[redacted]",
 	],
 ];
 
-/** Masks credentials in text bound for a status file or a log: URL userinfo, common token shapes, bearer and key headers, and `password=` style pairs. */
+/** Masks credentials in text bound for a status file or a log: URL userinfo (up to the last `@` before the path), common token shapes, bearer headers, and `name=value` pairs whose name contains token, secret, password or key. Input is cut to 20,000 characters first, and every pattern is bounded, so cost stays linear. */
 export function redact(text: string): string {
 	return PATTERNS.reduce(
 		(out, [pattern, to]) => out.replace(pattern, to),
-		text,
+		text.slice(0, MAX_REDACT_INPUT),
 	);
 }

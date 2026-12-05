@@ -45,7 +45,7 @@ describe("bundle-job", () => {
 
 		expect(result).toMatchObject({
 			code: 2,
-			stderr: expect.stringContaining("usage: job.mjs <jobDir>"),
+			stderr: expect.stringContaining("usage: job.mjs <jobDir> <root>"),
 		});
 	});
 

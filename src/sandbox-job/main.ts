@@ -7,7 +7,7 @@ import {
 	rm,
 	writeFile,
 } from "node:fs/promises";
-import { dirname, isAbsolute, join, relative, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { ZodError } from "zod";
 import type { CacheContext } from "../materialize/cache.js";
 import { buildEnv } from "../materialize/env.js";
@@ -44,8 +44,8 @@ async function writeAtomic(
 	value: unknown,
 ): Promise<void> {
 	const temp = join(jobDir, `.${name}.${randomUUID()}.tmp`);
-	await writeFile(temp, JSON.stringify(value), { mode: 0o600, flag: "wx" });
 	try {
+		await writeFile(temp, JSON.stringify(value), { mode: 0o600, flag: "wx" });
 		await rename(temp, join(jobDir, name));
 	} catch (error) {
 		await rm(temp, { force: true });
@@ -62,10 +62,10 @@ class JobDirRefused extends Error {}
 
 async function assertOutsideCheckouts(
 	jobDir: string,
-	root: string,
+	trustedRoot: string,
 ): Promise<void> {
 	const real = await realpath(jobDir);
-	const realRoot = await realpath(root);
+	const realRoot = await realpath(trustedRoot);
 	for (const forbidden of ["wt", "git"]) {
 		const rel = relative(join(realRoot, forbidden), real);
 		const escapes =
@@ -166,7 +166,10 @@ async function runJob(
 		await Promise.all(
 			toolSessions.map((session) =>
 				session.dispose().catch((error: unknown) => {
-					console.error("reviewer tool session cleanup failed", error);
+					console.error(
+						"reviewer tool session cleanup failed",
+						redact(describe(error)),
+					);
 				}),
 			),
 		);
@@ -188,12 +191,16 @@ function publicMessage(error: unknown): string {
  * Runs one review job. Reads `input.json` from `jobDir`, runs only the agent
  * stage with tools bound to a checkout of the PR, and writes `findings.json`
  * then `status.json`, each by atomic rename, into `jobDir`. `jobDir` must sit
- * outside the checkout area (`<root>/wt`, `<root>/git`, symlinks resolved) so
+ * outside the checkout area (`<root>/wt`, `<root>/git`, symlinks resolved), where `trustedRoot` comes from the caller and must match the root input.json names so
  * the PR cannot plant either file; otherwise main throws before writing. Any failure is
  * written to `status.json` as `failed` and then rethrown. The job holds no
  * GitHub client and posts nothing.
  */
-export async function main(jobDir: string, deps: JobDeps = {}): Promise<void> {
+export async function main(
+	jobDir: string,
+	trustedRoot: string,
+	deps: JobDeps = {},
+): Promise<void> {
 	const startedAt = new Date().toISOString();
 	const status = (state: JobStatus["state"], error?: string): JobStatus => ({
 		state,
@@ -202,8 +209,13 @@ export async function main(jobDir: string, deps: JobDeps = {}): Promise<void> {
 		...(error !== undefined && { error }),
 	});
 	try {
+		await assertOutsideCheckouts(jobDir, trustedRoot);
 		const input = await readInput(jobDir);
-		await assertOutsideCheckouts(jobDir, input.toolEnv.root);
+		if (resolve(input.toolEnv.root) !== resolve(trustedRoot)) {
+			throw new JobDirRefused(
+				"input.json names a different root than the caller",
+			);
+		}
 		await rm(join(jobDir, "findings.json"), { force: true });
 		await writeAtomic(jobDir, "status.json", status("running"));
 		const findings = await runJob(input, deps.runStage ?? runReviewAgents);

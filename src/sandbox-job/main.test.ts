@@ -21,6 +21,7 @@ const writes = vi.hoisted(() => ({
 	order: [] as string[],
 	findingsAtDone: false,
 	failDone: false,
+	failWrite: false,
 }));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -33,6 +34,17 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 	} = await import("node:path");
 	return {
 		...real,
+		writeFile: async (
+			path: string,
+			data: string,
+			options: Parameters<typeof real.writeFile>[2],
+		) => {
+			if (writes.failWrite && String(path).includes(".status.json.")) {
+				await real.writeFile(path, "partial", options);
+				throw new Error("disk full");
+			}
+			return real.writeFile(path, data, options);
+		},
 		rename: async (from: string, to: string) => {
 			const name = base(to);
 			const state =
@@ -110,6 +122,7 @@ beforeEach(async () => {
 	writes.order.length = 0;
 	writes.findingsAtDone = false;
 	writes.failDone = false;
+	writes.failWrite = false;
 	jobDir = join(root, "jobs", "run1");
 	await mkdir(jobDir, { recursive: true });
 });
@@ -122,7 +135,7 @@ describe("main", () => {
 	it("writes findings.json and status.json into the job dir", async () => {
 		await writeInput(input());
 
-		await main(jobDir, { runStage: async () => reviewed });
+		await main(jobDir, root, { runStage: async () => reviewed });
 
 		const findings = FindingsFileSchema.parse(await readJson("findings.json"));
 		expect(findings.findings).toEqual([
@@ -147,7 +160,7 @@ describe("main", () => {
 	it("publishes findings.json before status.json reports done", async () => {
 		await writeInput(input());
 
-		await main(jobDir, { runStage: async () => reviewed });
+		await main(jobDir, root, { runStage: async () => reviewed });
 
 		expect(writes.order).toEqual([
 			"status.json:running",
@@ -163,7 +176,7 @@ describe("main", () => {
 		await writeFile(join(inside, "input.json"), JSON.stringify(input()));
 		const runStage = vi.fn(async () => reviewed);
 
-		await expect(main(inside, { runStage })).rejects.toThrow(/checkout/);
+		await expect(main(inside, root, { runStage })).rejects.toThrow(/checkout/);
 
 		expect(runStage).not.toHaveBeenCalled();
 		expect(await readdir(inside)).toEqual(["input.json"]);
@@ -177,7 +190,7 @@ describe("main", () => {
 		await writeFile(join(target, "input.json"), JSON.stringify(input()));
 
 		await expect(
-			main(link, { runStage: async () => reviewed }),
+			main(link, root, { runStage: async () => reviewed }),
 		).rejects.toThrow(/checkout/);
 
 		expect(await readdir(target)).toEqual(["input.json"]);
@@ -187,7 +200,7 @@ describe("main", () => {
 		await writeInput(input());
 		let during: unknown;
 
-		await main(jobDir, {
+		await main(jobDir, root, {
 			runStage: async () => {
 				during = await readJson("status.json");
 				return reviewed;
@@ -201,7 +214,7 @@ describe("main", () => {
 		await writeInput(input());
 		const seen: AgentStageContext[] = [];
 
-		await main(jobDir, {
+		await main(jobDir, root, {
 			runStage: async (context) => {
 				seen.push(context);
 				return reviewed;
@@ -218,7 +231,7 @@ describe("main", () => {
 		await writeInput(input());
 
 		await expect(
-			main(jobDir, {
+			main(jobDir, root, {
 				runStage: async () => {
 					throw new Error("boom");
 				},
@@ -236,7 +249,7 @@ describe("main", () => {
 		await writeInput(input());
 
 		await expect(
-			main(jobDir, {
+			main(jobDir, root, {
 				runStage: async () => ({
 					kind: "skip",
 					verdict: null,
@@ -253,7 +266,7 @@ describe("main", () => {
 		await writeInput({ version: 2 });
 
 		await expect(
-			main(jobDir, { runStage: async () => reviewed }),
+			main(jobDir, root, { runStage: async () => reviewed }),
 		).rejects.toThrow();
 
 		expect(await readJson("status.json")).toMatchObject({ state: "failed" });
@@ -268,7 +281,7 @@ describe("main", () => {
 		};
 
 		await expect(
-			main(jobDir, {
+			main(jobDir, root, {
 				runStage: async (context) => {
 					context.toolSessions.push(session);
 					throw new Error("boom");
@@ -288,7 +301,7 @@ describe("main", () => {
 		await writeFile(join(inside, "input.json"), JSON.stringify(input()));
 
 		await expect(
-			main(inside, { runStage: async () => reviewed }),
+			main(inside, root, { runStage: async () => reviewed }),
 		).rejects.toThrow(/checkout/);
 
 		expect(await readdir(inside)).toEqual(["input.json"]);
@@ -299,7 +312,7 @@ describe("main", () => {
 		await writeFile(join(jobDir, "findings.json"), '{"stale":true}');
 		let during: string[] = [];
 
-		await main(jobDir, {
+		await main(jobDir, root, {
 			runStage: async () => {
 				during = await readdir(jobDir);
 				return reviewed;
@@ -314,7 +327,7 @@ describe("main", () => {
 		writes.failDone = true;
 
 		await expect(
-			main(jobDir, { runStage: async () => reviewed }),
+			main(jobDir, root, { runStage: async () => reviewed }),
 		).rejects.toThrow("disk full");
 
 		const names = await readdir(jobDir);
@@ -329,7 +342,7 @@ describe("main", () => {
 		await writeFile(victim, "keep");
 		await symlink(victim, join(jobDir, `.status.json.${process.pid}.tmp`));
 
-		await main(jobDir, { runStage: async () => reviewed });
+		await main(jobDir, root, { runStage: async () => reviewed });
 
 		expect(await readFile(victim, "utf8")).toBe("keep");
 	});
@@ -366,7 +379,7 @@ describe("main", () => {
 			],
 		} as unknown as AgentStageResult;
 
-		await main(jobDir, { runStage: async () => messy });
+		await main(jobDir, root, { runStage: async () => messy });
 
 		const parsed = FindingsFileSchema.parse(await readJson("findings.json"));
 		expect(parsed.findings.map((f) => [f.line, f.agent])).toEqual([
@@ -384,7 +397,7 @@ describe("main", () => {
 		const logged = vi.spyOn(console, "error").mockImplementation(() => {});
 
 		await expect(
-			main(jobDir, {
+			main(jobDir, root, {
 				runStage: async () => {
 					throw new Error(
 						`clone https://x-access-token:${secret}@github.com/o/r failed; Authorization: Bearer ${secret}`,
@@ -408,7 +421,7 @@ describe("main", () => {
 			secret: "ghp_abcdefghijklmnopqrstuvwxyz0123456789",
 		});
 		await expect(
-			main(jobDir, { runStage: async () => reviewed }),
+			main(jobDir, root, { runStage: async () => reviewed }),
 		).rejects.toThrow();
 		const mismatch = (await readJson("status.json")) as { error: string };
 		expect(mismatch.error).toBe(
@@ -417,7 +430,7 @@ describe("main", () => {
 
 		await writeInput(input());
 		await expect(
-			main(jobDir, {
+			main(jobDir, root, {
 				runStage: async () => {
 					throw new GitError(
 						["clone", "https://u:pw@github.com/o/r"],
@@ -429,5 +442,57 @@ describe("main", () => {
 		).rejects.toThrow();
 		const git = (await readJson("status.json")) as { error: string };
 		expect(git.error).toBe("git operation failed");
+	});
+
+	it("removes the temp file when writing it fails", async () => {
+		await writeInput(input());
+		writes.failWrite = true;
+
+		await expect(
+			main(jobDir, root, { runStage: async () => reviewed }),
+		).rejects.toThrow("disk full");
+
+		expect((await readdir(jobDir)).filter((n) => n.endsWith(".tmp"))).toEqual(
+			[],
+		);
+	});
+
+	it("takes the checkout root from the caller, not from input.json", async () => {
+		const planted = join(root, "planted-root");
+		await mkdir(join(planted, "wt"), { recursive: true });
+		await writeInput(
+			input({
+				toolEnv: { home: join(root, "home"), root: planted, path: "/usr/bin" },
+			}),
+		);
+		const runStage = vi.fn(async () => reviewed);
+
+		await expect(main(jobDir, root, { runStage })).rejects.toThrow(/root/);
+
+		expect(runStage).not.toHaveBeenCalled();
+		expect(await readdir(jobDir)).toEqual(["input.json"]);
+	});
+
+	it("redacts the error it logs when tool cleanup fails", async () => {
+		await writeInput(input());
+		const secret = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+		const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+
+		await main(jobDir, root, {
+			runStage: async (context) => {
+				context.toolSessions.push({
+					env: {} as ToolSession["env"],
+					dispose: async () => {
+						throw new Error(`cleanup https://u:${secret}@github.com/o/r`);
+					},
+				});
+				return reviewed;
+			},
+		});
+		const output = JSON.stringify(logged.mock.calls);
+		logged.mockRestore();
+
+		expect(output).toContain("cleanup");
+		expect(output).not.toContain(secret);
 	});
 });
