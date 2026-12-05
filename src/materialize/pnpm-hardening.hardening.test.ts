@@ -16,6 +16,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { buildEnv } from "./env.js";
 import {
 	buildHostileRepo,
+	HOSTILE_NODE_VERSION,
 	nodeMirrorEnv,
 	PLAIN_DEP_NAME,
 	pointLockfileAtCanary,
@@ -319,8 +320,8 @@ const withoutPrefix = (prefix: string) => (argv: string[]) =>
 	argv.filter((a) => !a.startsWith(prefix));
 
 const DOCUMENTED_MIRROR_REQUESTS = [
-	"/registry/node-mirror/v17.9.1/SHASUMS256.txt",
-	"/registry/node-mirror/v17.9.1/SHASUMS256.txt.sig",
+	`/registry/node-mirror/v${HOSTILE_NODE_VERSION}/SHASUMS256.txt`,
+	`/registry/node-mirror/v${HOSTILE_NODE_VERSION}/SHASUMS256.txt.sig`,
 ];
 
 const expectInstalled = (o: Outcome) => {
@@ -442,7 +443,7 @@ describe("hardened pnpm install against a hostile repo", {
 		const o = await scenario({ transform: without("--no-runtime") });
 		try {
 			expect(o.canaryRequests).toContain(
-				`/nodejs/v17.9.1/node-v17.9.1-${process.platform}-${process.arch}.tar.gz`,
+				`/nodejs/v${HOSTILE_NODE_VERSION}/node-v${HOSTILE_NODE_VERSION}-${process.platform}-${process.arch}.tar.gz`,
 			);
 		} finally {
 			await cleanup(o);
