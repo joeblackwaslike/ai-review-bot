@@ -1214,12 +1214,14 @@ export function formatFindings(findings: ModelFinding[]): string {
 		)
 		.join("\n");
 	const detailBlocks = findings.map((f) => {
-		const evidence = neutralizeModelText(f.evidence).replace(/\s+/g, " ");
+		const evidence = neutralizeModelText(f.evidence)
+			.replace(/\s+/g, " ")
+			.slice(0, GENERAL_FINDING_BODY_CHARS);
 		const fence = fenceFor(evidence);
 		return [
 			`**${neutralizeModelTitle(f.title)}**`,
 			neutralizeModelText(f.body).slice(0, GENERAL_FINDING_BODY_CHARS),
-			`Evidence: ${fence} ${evidence.slice(0, GENERAL_FINDING_BODY_CHARS)} ${fence}`,
+			`Evidence: ${fence} ${evidence} ${fence}`,
 		].join("\n\n");
 	});
 	const shown: string[] = [];

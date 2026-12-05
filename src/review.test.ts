@@ -5226,7 +5226,9 @@ describe("formatFindings", () => {
 				suppressible: false,
 			})),
 		);
-		expect(result.length).toBeLessThan(40000);
+		const details = result.slice(result.indexOf("\n\n**Finding 0**"));
+		expect(details.length).toBeLessThanOrEqual(20000 + 200);
+		expect(details).not.toContain("x".repeat(1501));
 		expect(result).toMatch(/\d+ more finding details omitted/);
 		expect(result).toContain("**Finding 79**");
 	});
