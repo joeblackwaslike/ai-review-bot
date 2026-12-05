@@ -661,6 +661,35 @@ describe("sensitive paths", () => {
 	});
 });
 
+describe("find_symbol source backstop", () => {
+	it("returns no source for a declaration in a file that holds a token", async () => {
+		const repo = await makeFixtureRepo({
+			"cfg.ts": `export const x = "ghp_${"a".repeat(30)}";\n`,
+		});
+		dirs.push(repo.dir);
+		const set = createReviewerTools({
+			blobs: gitShowReader(repo.dir, repo),
+			ws: {
+				headRoot: repo.dir,
+				baseRoot: async () => repo.dir,
+				renamedFrom: () => undefined,
+				excluded: () => false,
+				skippedPaths: [],
+				trusted: true,
+			},
+			symbols: {
+				...backend,
+				find: async () => [
+					{ name: "x", path: "cfg.ts", line: 1, end: 1, kind: "const" },
+				],
+			},
+		});
+		const out = await call(set, "find_symbol", { name: "x", ref: "head" });
+		expect(JSON.stringify(out)).not.toContain("ghp_");
+		expect(JSON.stringify(out)).toContain("source unavailable");
+	});
+});
+
 describe("reader signal", () => {
 	it("aborts the signal handed to the blob reader when the call times out", async () => {
 		let seen: AbortSignal | undefined;

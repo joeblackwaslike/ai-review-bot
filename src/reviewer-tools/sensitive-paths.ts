@@ -54,8 +54,9 @@ const SENSITIVE_DIRS = new Set([
 	".docker",
 	".azure",
 	".secrets",
-	"secrets",
 ]);
+const DATA_NAME = /\.(json|ya?ml|toml|env|txt|ini|properties)$|^[^.]*$/;
+const SOURCE_NAME = /\.(ts|js|py|go|rs|md)$/;
 const SENSITIVE_DIR_PAIRS: ReadonlyArray<readonly [string, string]> = [
 	[".config", "gcloud"],
 	[".config", "gh"],
@@ -63,26 +64,37 @@ const SENSITIVE_DIR_PAIRS: ReadonlyArray<readonly [string, string]> = [
 const BACKUP_SUFFIX = /(~|\.(bak|orig|old|save|swp|tmp))+$/;
 const ENV_FILE = /^\.env([._-]|$)|\.env$/;
 const ENV_TEMPLATE = /^\.env(rc)?(\.[^.]+)?\.(example|sample|template|dist)$/;
-const KEY_NAME = /^id_(rsa|ed25519|ecdsa|dsa)/;
+const KEY_NAME = /^id_(rsa|ed25519|ecdsa|dsa)($|[._])/;
 const GPG_NAME = /(secring|private|secret)[^/]*\.(gpg|asc)$/;
 const SERVICE_ACCOUNT = /^(service-?account.*|client_secret.*)\.json$/;
+const SCHEMA_JSON = /\.schema\.json$/;
+const LEFT = "(?<![A-Za-z0-9])";
 const SECRET_CONTENT = new RegExp(
 	[
-		"-----BEGIN [A-Z ]*PRIVATE KEY-----",
-		"AKIA[0-9A-Z]{16}",
-		"gh[pousr]_[A-Za-z0-9]{20,}",
-		"xox[abp]-[A-Za-z0-9-]{10,}",
-		"sk-[A-Za-z0-9]{20,}",
+		"-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----",
+		`${LEFT}AKIA(?!IOSFODNN7EXAMPLE)[0-9A-Z]{16}`,
+		`${LEFT}gh[pousr]_[A-Za-z0-9]{20,}`,
+		`${LEFT}github_pat_[A-Za-z0-9_]{22,}`,
+		`${LEFT}xox[abprse]-[A-Za-z0-9-]{10,}`,
+		`${LEFT}sk-[A-Za-z0-9_-]{32,}`,
+		`${LEFT}sk_live_[A-Za-z0-9]{16,}`,
 	].join("|"),
 );
 
 function nameIsSensitive(name: string, parent: string | undefined): boolean {
 	if (ENV_TEMPLATE.test(name)) return false;
 	if (ENV_FILE.test(name) || SENSITIVE_NAMES.has(name)) return true;
-	if (KEY_NAME.test(name) && !name.endsWith(".pub")) return true;
+	if (
+		KEY_NAME.test(name) &&
+		!name.endsWith(".pub") &&
+		!SOURCE_NAME.test(name)
+	) {
+		return true;
+	}
 	if (name.includes(".tfstate")) return true;
 	if (SENSITIVE_EXTENSIONS.some((ext) => name.endsWith(ext))) return true;
-	if (GPG_NAME.test(name) || SERVICE_ACCOUNT.test(name)) return true;
+	if (GPG_NAME.test(name)) return true;
+	if (SERVICE_ACCOUNT.test(name)) return !SCHEMA_JSON.test(name);
 	if (parent === ".cargo" && name.startsWith("credentials")) return true;
 	return parent === ".gem" && name === "credentials";
 }
@@ -103,6 +115,7 @@ export function isSensitivePath(path: string): boolean {
 	);
 	if (pairHit) return true;
 	const name = (segments.at(-1) ?? "").replace(BACKUP_SUFFIX, "");
+	if (segments.includes("secrets") && DATA_NAME.test(name)) return true;
 	return nameIsSensitive(name, segments.at(-2));
 }
 

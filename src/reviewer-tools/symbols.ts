@@ -17,7 +17,7 @@ import {
 	safeGlob,
 } from "./paths.js";
 import { perFile, searchAll } from "./search.js";
-import { isSensitivePath } from "./sensitive-paths.js";
+import { containsSecret, isSensitivePath } from "./sensitive-paths.js";
 import type {
 	BlobReader,
 	Declaration,
@@ -280,7 +280,9 @@ async function withSources(
 		let file = loaded.get(d.path);
 		if (file === undefined) {
 			const blob = await env.reader.read("head", d.path, env.signal);
-			if (blob.kind === "text") {
+			if (blob.kind === "text" && containsSecret(blob.text)) {
+				file = { unavailable: "excluded" };
+			} else if (blob.kind === "text") {
 				const lines = blob.text.split(/\r?\n/);
 				if (lines.at(-1) === "") lines.pop();
 				file = { lines };
