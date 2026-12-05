@@ -39,8 +39,12 @@ Decisions 1 to 6 are my calls. Each is reversible and listed here so they can be
 2. **TypeScript.** The architecture doc sketches the interfaces in Python. They carry over unchanged in shape.
 3. **One feature flag.** The sandbox path runs when `REVIEWER_TUNING.toolLoop` is on and `RUNNER_IMAGE` is set. No second flag.
 4. **The job code reaches the sandbox as one bundle.** `src/sandbox-job/main.ts` is bundled to a single `job.mjs` at release time and uploaded to `$ROOT/bin/job-<hash>.mjs` when a job starts, skipped when the file already exists. The image holds tools, not bot code, so bot releases don't need an image rebuild.
-5. **The orchestrator derives the review event.** The job returns findings and comments. The orchestrator computes `event` from validated findings with the same rule `buildReview` uses, and never reads it from the job output.
-6. **The reaper is a delayed QStash message** to `/api/github/sandbox-reaper`, scheduled when a job ends and guarded by the Redis `SET NX` key from the architecture doc.
+5. **Sandbox reviews post as `COMMENT` only.** The job's output is untrusted, and the approval guard depends on facts the sandbox cannot attest (agents succeeded, coverage complete, no pending skills). An empty or fabricated findings list must not be able to produce `APPROVE` or `REQUEST_CHANGES`. This is architecture doc §9. Raising the event for sandbox output needs trusted verification and is a later change.
+6. **The reaper is a delayed QStash message** to `/api/github/sandbox-reaper`, scheduled when a job ends. It always re-evaluates idle time and reschedules itself for the remaining interval (see Reaper below).
+7. **The job returns findings only. The orchestrator renders everything else.** The wire format carries findings (path, line, severity, text, agent) and agent run facts. Review body, thread resolutions, provenance and metadata markers are rebuilt outside the sandbox from trusted inputs. The job never sees a GitHub API client.
+8. **The orchestrator fetches the trusted GitHub inputs and passes them in `input.json`:** PR metadata, file list, diff, prior reviews and the findings ledger. The job's only GitHub access is `git` over HTTPS with a `contents: read` token. This replaces running `buildReview` unchanged in the sandbox: it reads reviews and writes a check run, which the job can do neither.
+9. **Sandbox policy is the union of the active jobs' needs.** Model-provider hosts and key headers are recomputed from the set of live jobs on every acquire, release and refresh, and provider access is removed when the last job that needed it ends. A persistent sandbox never keeps a provider key past its job.
+10. **No model gateway in this work.** Header injection plus removal at job end bounds the key's lifetime to the job. A compromised job can still spend against the provider during its own run. That residual risk is accepted here and tracked with bead `ii90`.
 
 ## Design
 
@@ -49,11 +53,17 @@ Decisions 1 to 6 are my calls. Each is reversible and listed here so they can be
 1. The webhook enqueues a QStash message as today. `runScheduledReview` refetches the PR and checks that `head.sha` has not moved.
 2. If the sandbox path applies (flag on, author trusted, repo has a known installation), `runSandboxReview` takes over. Otherwise the existing `maybeSubmitReview` runs unchanged.
 3. `runSandboxReview` builds a `RunInput` (architecture doc §2c.1, with `merge_base` resolved from the compare API), then runs `acquire_slot`, `start_job`, a poll loop, `collect`, validation, posting, and `release_slot` in a `finally`.
-4. If any step before posting throws, the handler logs `sandbox_fallback {reason}` and runs the diff-only `maybeSubmitReview`.
+4. If a step before the `posting` state throws, the handler cancels the job, confirms it has stopped, logs `sandbox_fallback {reason}` and runs the diff-only review. Once `run:<RUN_ID>` reaches `posting` there is no fallback (see Posting).
+5. **Deadlines.** The function has 800s and `FINISH_RESERVE_MS` of 60s. The sandbox job budget is 420s and the orchestrator reserves 300s for a diff-only fallback (my call, tune with measurements). If a failure arrives with less than the diff-only need remaining, the handler enqueues a separate QStash message flagged diff-only instead of running it inline, after confirming the job is cancelled.
+6. **Claim.** The existing `review-claim` entry becomes `{run_id, owner_started_at}` and is renewed on every poll. A retry carrying the same `run_id` resumes that run. Another run's claim is respected, and release is owner-checked. A resumed run that outlives the original TTL renews it before it lapses.
 
 ### Backend interface (orchestrator layer)
 
-`SandboxBackend` implements the `Backend` protocol from architecture doc §2c.1: `acquireSlot`, `startJob`, `pollJob`, `collect`, `cancelJob`, `releaseSlot`. Plain serializable records in and out (`RunInput`, `SlotRecord`, `JobRecord`, `JobStatus`). Every method is idempotent per `run_id`, because a QStash retry re-enters the handler.
+`SandboxBackend` implements the `Backend` protocol from architecture doc §2c.1: `acquireSlot`, `startJob`, `pollJob`, `collect`, `cancelJob`, `releaseSlot`. Plain serializable records in and out (`RunInput`, `SlotRecord`, `JobRecord`, `JobStatus`). Every method is idempotent per `run_id`, because a QStash retry re-enters the handler. Idempotency covers each gap between an external call and its Redis write:
+
+- **Sandbox create.** The sandbox name is deterministic per repo and the call is get-or-create, so a crash after creation and before the slot record re-finds it.
+- **Job launch.** The launch script does an atomic `mkdir $ROOT/jobs/<run_id>` and writes the command id into it. A retry that finds the directory reads the command id from there instead of launching again.
+- **Heartbeat expiry means uncertain, not dead.** Before a slot is declared idle or a job entry deleted, the orchestrator checks command liveness inside the sandbox. A sandbox with a live command is never rotated or reaped.
 
 State lives in Redis exactly as the architecture doc defines: `sbx:<sandbox>` (state, `session_id`, `session_started_at`, `token_minted_at`, `last_job_end`), `jobs:<sandbox>` (sorted set of `RUN_ID` to heartbeat), `lock:sbx:<sandbox>` (2-minute TTL, fencing token), `run:<RUN_ID>` (slot, command id, status), `reaper:<sandbox>`. All sandbox operations go through a pinned session handle so a stale step can't wake a stopped sandbox.
 
@@ -61,7 +71,9 @@ A thin `SandboxClient` wraps `@vercel/sandbox` (create, `get({resume})`, `curren
 
 ### Job layer (inside the sandbox)
 
-`job.mjs` reads `$JOBDIR/input.json`, builds a `CacheContext` rooted at the sandbox filesystem, and reuses the existing job-layer code (`ensureCache`, `fetchPr`, `resolveMergeBase`, `leaseWorktree`, `updateWorktree`, `toolEnvForCheckout`, all in `src/materialize/`). It then runs the review (agents and tools) through `buildReview` with `openTools` bound to that checkout, and writes `findings.json` and `status.json` to `$JOBDIR`, which sits outside the worktree so the PR cannot pre-plant either file. It never posts anything: it has no write credential.
+`job.mjs` reads `$JOBDIR/input.json`, builds a `CacheContext` rooted at the sandbox filesystem, and reuses the existing job-layer code (`ensureCache`, `fetchPr`, `resolveMergeBase`, `leaseWorktree`, `updateWorktree`, `toolEnvForCheckout`, all in `src/materialize/`). It then runs only the agent stage of the review with `openTools` bound to that checkout, taking PR metadata, files, diff, prior reviews and ledger from `input.json` (decision 8), and writes `findings.json` and `status.json` to `$JOBDIR`, which sits outside the worktree so the PR cannot pre-plant either file. It has no GitHub API client and no write credential.
+
+This needs `buildReview` split at the seam between running agents and rendering a decision (the first work item, below). The split point is the builder's to find by reading `buildReviewInner`; the requirement is that the agent stage has no GitHub or Redis dependency.
 
 Differences from the watch path: git credentials come from the network policy, not the credential socket; the job runs with no Redis access, so adaptive limits use defaults unless the orchestrator puts a snapshot in `input.json`.
 
@@ -69,21 +81,27 @@ Differences from the watch path: git credentials come from the network policy, n
 
 ### Credentials and network policy (bead `gm2e`)
 
-The sandbox is created with a network policy that allows only: `github.com` and `api.github.com`, the selected model provider's host, and the package hosts the dependency phase needs (architecture doc §9 phases). The policy injects `Authorization` for GitHub (a read-only installation token scoped to the one repo, `contents: read` and `metadata: read`, reusing `mintRepoToken`) and the provider key header (`x-api-key`, `Authorization: Bearer` or `x-goog-api-key`, to be confirmed against the installed SDKs). The job process receives placeholder values so SDKs start. The orchestrator refreshes the policy when the token is older than 45 minutes.
+The sandbox is created with a network policy that allows only: `github.com` and `api.github.com`, the selected model provider's host, and the package hosts the dependency phase needs (architecture doc §9 phases). The policy is the union across live jobs (decision 9). It injects `Authorization` for GitHub (a read-only installation token scoped to the one repo, `contents: read` and `metadata: read`, used for git only, reusing `mintRepoToken`) and the provider key header (`x-api-key`, `Authorization: Bearer` or `x-goog-api-key`, to be confirmed against the installed SDKs). The job process receives placeholder values so SDKs start. The orchestrator refreshes the policy when the token is older than 45 minutes.
 
 The biggest open risk is whether header injection works for every client the job uses (Node `fetch`, git over HTTPS, the Anthropic and OpenAI SDKs) when TLS is intercepted. Architecture doc §4 lists it as a Verify item. A spike answers it before items 4 and 5 start, and if it fails, the credential design changes.
 
 ### Validation (orchestrator layer)
 
-`collect` returns bytes. The validator parses them with a zod schema and enforces: total size cap; at most N comments; every `path` is in the PR's file list (fetched by the orchestrator, not the job); lines map to RIGHT-side lines of the diff at `head_sha` (re-checked, since the PR can move); bodies pass the existing sanitizers; the `event` field is ignored (decision 5). Anything that fails validation is dropped and counted in `sandbox_findings_rejected`. A file that fails the schema as a whole triggers the diff-only fallback.
+`collect` returns bytes. The validator parses them with a zod schema for the findings-only wire format (decision 7) and enforces: total size cap; at most N findings; every `path` is in the PR's file list (fetched by the orchestrator, not the job); lines map to RIGHT-side lines of the diff at `head_sha` (re-checked, since the PR can move). Every string that reaches GitHub (titles, bodies, summaries) goes through one external-boundary text sanitizer: it strips reserved review markers and metadata, mentions, images, HTML and non-allowlisted links, and caps length. The existing inline-range sanitizer repairs line ranges only and does not count. Bot metadata is rendered outside the sandbox. Findings that fail validation are dropped and counted in `sandbox_findings_rejected`. If every finding is rejected, or the file fails the schema as a whole, the run is treated as failed and falls back. A run is never reported clean because validation emptied it.
 
 ### Posting
 
-`maybeSubmitReview` mixes building and posting. The first slice splits it into `buildDecision` and `submitReviewDecision(args, decision)`. The sandbox path calls `submitReviewDecision` with the validated decision, so rate-limit comments, check runs, stale-thread resolution, feedback persistence and claim release behave the same on both paths. `ReviewDecision` carries `Map` and `Set` fields, so it gets a JSON codec with a zod schema.
+`maybeSubmitReview` mixes building and posting. The first slice splits it into an agent stage (`runReviewAgents`), a render stage that builds the `ReviewDecision` from findings plus trusted inputs, and `submitReviewDecision(args, decision)`. The sandbox path runs the agent stage in the job, then renders and submits outside it, so rate-limit comments, check runs, thread resolution (from the orchestrator's own ledger, never from the job), feedback persistence and claim release behave the same on both paths. No `ReviewDecision` crosses the sandbox boundary, so no codec is needed.
+
+Posting is a durable state machine in `run:<RUN_ID>`. Before the POST the orchestrator persists `posting` with a hash of the decision and a run marker in the review body. A retry that finds `posting` first looks on GitHub for a review on this head SHA carrying the marker, and records `posted` if it exists, or posts if not. A lost POST response therefore never causes a second review, and fallback is never chosen while the posting outcome is unknown. The sandbox path and the diff-only fallback post under the same claim.
 
 ### Untrusted runs
 
 Last slice. Per architecture doc §2a: a non-persistent sandbox created from the repo's latest snapshot, a Redis counting semaphore (`sem:untrusted`), discarded in `release_slot`. Tools stay closed for untrusted authors until this slice and the isolation work in bead `ii90` both land.
+
+### Reaper
+
+The one-shot guard in the architecture doc can miss shutdown: job B ends inside job A's reaper window, the guard blocks a second message, and the reaper finds the sandbox only one minute idle and exits. The reaper here always recomputes idle time from `last_job_end`. If the idle interval has not elapsed, it publishes a new message for the remainder. The guard carries a generation number, and the reaper acts only on the current one. The guard has a TTL shorter than the reaper delay, so a crash between setting it and publishing is repaired by the next job end.
 
 ### Observability
 
@@ -100,8 +118,8 @@ The §15 events, emitted as structured logs from the orchestrator: `sandbox_acqu
 Each item is one PR, under about 400 hand-written lines, through `/self-review` and `/pr-loop`.
 
 0. Spike: header injection and TLS per client (gates items 4 and 5). Sensitive-path denylist (`0vwz`), gating the flag.
-1. Split `maybeSubmitReview` into build and submit, plus the `ReviewDecision` codec.
-2. `src/sandbox-job/`: bundle, input and status protocol, `findings.json` schema and the validator.
+1. Split `maybeSubmitReview` into agent stage, render stage and submit, with the durable `posting` state and owner-checked claim.
+2. `src/sandbox-job/`: bundle, input and status protocol, `findings.json` schema, the validator and the external-boundary sanitizer.
 3. `SandboxClient`, the in-memory fake, `SandboxBackend` and the Redis state machine with the reaper endpoint.
 4. Network policy: token and model-key injection, refresh.
 5. `runSandboxReview` wired into `review-run`, flag, fallback, events. A guarded end-to-end script (`pnpm sandbox:e2e`) that runs a real review on a real sandbox and costs about a cent per run.
@@ -109,7 +127,7 @@ Each item is one PR, under about 400 hand-written lines, through `/self-review` 
 
 ## Testing
 
-Unit tests run against the fake `SandboxClient`. State machine tests cover admission, retry-after-crash (re-entering with an existing `run:<RUN_ID>`), session rotation, and reaper races. The validator gets a corpus of hostile `findings.json` files. The end-to-end script is the only test that touches Vercel, and it is excluded from CI by default.
+Unit tests run against the fake `SandboxClient`. State machine tests cover admission, retry-after-crash (re-entering with an existing `run:<RUN_ID>`), session rotation, and reaper races. Crash injection covers each gap: after sandbox create, after launch, after the POST is accepted but before the response is persisted, termination at 800s, an orchestrator outage over three minutes with a live job, failure near the deadline, and the two reaper timelines. Concurrent reviewers with different providers get a policy refresh test. The validator gets a corpus of hostile `findings.json` files: empty, fabricated, partial, fully rejected, forged resolution references and metadata markers, reference links, autolinks, images, HTML and mentions. The end-to-end script is the only test that touches Vercel, and it is excluded from CI by default.
 
 ## Left to the builder
 
