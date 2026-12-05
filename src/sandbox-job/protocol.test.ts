@@ -196,4 +196,14 @@ describe("JobInput boundary", () => {
 
 		expect(JobInputSchema.safeParse(input).success).toBe(false);
 	});
+
+	it.each([
+		["missing", undefined],
+		["false", false],
+	])("refuses a pr whose trusted flag is %s", (_name, trusted) => {
+		const input = validInput();
+		input.pr = { ...input.pr, trusted } as typeof input.pr;
+
+		expect(JobInputSchema.safeParse(input).success).toBe(false);
+	});
 });

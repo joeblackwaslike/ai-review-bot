@@ -16,6 +16,8 @@ import type { AgentStageContext, AgentStageResult } from "../review.js";
 import type { ToolSession } from "../reviewer-tools/checkout-env.js";
 import { main } from "./main.js";
 import { FindingsFileSchema, JobStatusSchema } from "./protocol.js";
+import { stagePricing, stageSource } from "./stage-fixture.js";
+import { toAgentStageInput } from "./stage-input.js";
 
 const writes = vi.hoisted(() => ({
 	order: [] as string[],
@@ -132,15 +134,9 @@ const input = (over: Record<string, unknown> = {}) => ({
 	},
 	toolEnv: { home: join(root, "home"), root, path: "/usr/bin:/bin" },
 	budgets: { jobMs: 1000 },
-	stage: {
-		owner: "o",
-		repo: "r",
-		headSha: "a".repeat(40),
-		files: [],
-		resolvedKeys: ["k"],
-		resolvedNowIds: [],
-		pricing: { "anthropic/m": { input: 3, cachedInput: 1, output: 15 } },
-	},
+	stage: JSON.parse(
+		JSON.stringify(toAgentStageInput(stageSource, stagePricing)),
+	) as unknown,
 	...over,
 });
 
@@ -256,7 +252,7 @@ describe("main", () => {
 		});
 
 		expect(seen[0]?.owner).toBe("o");
-		expect(seen[0]?.resolvedKeys).toEqual(new Set(["k"]));
+		expect(seen[0]?.resolvedKeys).toEqual(new Set(["k1"]));
 		expect(typeof seen[0]?.openTools).toBe("function");
 		expect(lookupPrice("anthropic/m", 1)?.output).toBe(15);
 	});
@@ -574,14 +570,24 @@ describe("main", () => {
 	});
 
 	it.each([
-		["a trusted root that does not exist", () => join(root, "no-such-root")],
-		["a trusted root that is a file", () => join(jobDir, "input.json")],
-	])("writes and removes nothing when %s", async (_name, trustedRoot) => {
+		[
+			"a trusted root that does not exist",
+			() => join(root, "no-such-root"),
+			/ENOENT/,
+		],
+		[
+			"a trusted root that is a file",
+			() => join(jobDir, "input.json"),
+			/ENOTDIR/,
+		],
+	])("writes and removes nothing when %s", async (_name, trustedRoot, failure) => {
 		await writeInput(input());
 		await writeFile(join(jobDir, "findings.json"), '{"prior":true}');
 		const runStage = vi.fn(async () => reviewed);
 
-		await expect(main(jobDir, trustedRoot(), { runStage })).rejects.toThrow();
+		await expect(main(jobDir, trustedRoot(), { runStage })).rejects.toThrow(
+			failure,
+		);
 
 		expect(runStage).not.toHaveBeenCalled();
 		expect((await readdir(jobDir)).sort()).toEqual([
@@ -591,5 +597,16 @@ describe("main", () => {
 		expect(await readFile(join(jobDir, "findings.json"), "utf8")).toBe(
 			'{"prior":true}',
 		);
+	});
+
+	it("fails closed when the checkout directory cannot be resolved", async () => {
+		await writeInput(input());
+		await symlink("wt", join(root, "wt"));
+		const runStage = vi.fn(async () => reviewed);
+
+		await expect(main(jobDir, root, { runStage })).rejects.toThrow(/ELOOP/);
+
+		expect(runStage).not.toHaveBeenCalled();
+		expect(await readdir(jobDir)).toEqual(["input.json"]);
 	});
 });

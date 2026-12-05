@@ -60,6 +60,15 @@ async function readInput(jobDir: string): Promise<JobInput> {
 
 class JobDirRefused extends Error {}
 
+async function realpathOrLexical(path: string): Promise<string> {
+	try {
+		return await realpath(path);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return path;
+		throw error;
+	}
+}
+
 async function assertOutsideCheckouts(
 	jobDir: string,
 	trustedRoot: string,
@@ -68,7 +77,7 @@ async function assertOutsideCheckouts(
 	const realRoot = await realpath(trustedRoot);
 	for (const forbidden of ["wt", "git"]) {
 		const area = join(realRoot, forbidden);
-		const rel = relative(await realpath(area).catch(() => area), real);
+		const rel = relative(await realpathOrLexical(area), real);
 		const escapes =
 			rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel);
 		if (!escapes) {
