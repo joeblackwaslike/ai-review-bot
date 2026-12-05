@@ -126,11 +126,19 @@ describe("redact", () => {
 		for (const word of leaked) expect(out).not.toContain(word);
 	});
 
-	it("keeps text after the header line and after a closing quote", () => {
+	it("masks an authorization value that spans an escaped line break", () => {
+		expect(
+			redact('Authorization: "Bearer first\\\nsecret-tail" end'),
+		).not.toContain("secret-tail");
+	});
+
+	it("keeps the next line after a header, and masks the rest of an authorization line", () => {
 		expect(redact("Authorization: Bearer abc def\nnext line")).toContain(
 			"next line",
 		);
-		expect(redact('"Authorization": "Bearer abc", "x": 1')).toContain('"x": 1');
+		expect(redact('"Authorization": "Bearer abc", "x": 1')).toBe(
+			'"Authorization": [redacted]',
+		);
 	});
 
 	it("redacts a scheme-less authorization credential", () => {
@@ -347,12 +355,74 @@ describe("redact", () => {
 		['password="first\\\nsecret-tail" end', "secret-tail"],
 		['password="first\\\r\nsecret-tail" end', "secret-tail"],
 		["password='first\\\nsecret-tail' end", "secret-tail"],
-		['Authorization: "Bearer first\\\nsecret-tail" end', "secret-tail"],
 	])("keeps a quoted value open across an escaped line break in %j", (text, leaked) => {
 		const out = redact(text);
 
 		expect(out).not.toContain(leaked);
 		expect(out).toContain("end");
+	});
+
+	it.each([
+		"Authorization: [redacted] hunter2value",
+		'Authorization: "[redacted]" hunter2value',
+		"password=[redacted] hunter2value",
+		'password="[redacted]" hunter2value',
+		"api_key: [redacted] hunter2value",
+		"cookie: [redacted]; session=hunter2value",
+		"\uff30assword=[redacted] hunter2value",
+	])("does not trust a marker written by the input: %s", (text) => {
+		expect(redact(text)).not.toContain("hunter2value");
+	});
+
+	it("keeps already masked output stable when masked again", () => {
+		for (const text of [
+			"Authorization: [redacted]",
+			"password=[redacted]",
+			'{"api_key": [redacted]}',
+			"Authorization: Bearer abc",
+			"password=hunter2value",
+		]) {
+			const once = redact(text);
+
+			expect(redact(once)).toBe(once);
+		}
+	});
+
+	it("does not let the input forge the internal mask", () => {
+		const out = redact("Authorization: \ue000redacted\ue001 hunter2value");
+
+		expect(out).not.toContain("hunter2value");
+		expect(out).not.toMatch(/[\ue000\ue001]/);
+	});
+
+	it.each([
+		[String.raw`{"\u0070assword":"hunter2value"}`],
+		[String.raw`{"passw\u006frd":"hunter2value"}`],
+		[String.raw`{"\u0061pi_key":"hunter2value"}`],
+		[String.raw`{"pass\x77ord":"hunter2value"}`],
+		[String.raw`{\\"pass\\u0077ord\\":\\"hunter2value\\"}`],
+		[String.raw`\u0070\u0061ssword=hunter2value`],
+		[String.raw`password\u003dhunter2value`],
+		[String.raw`password\u003a hunter2value`],
+		[String.raw`{"password":"a\u0022 hunter2value"}`],
+		[String.raw`{"SECRET\u005fKEY":"hunter2value"}`],
+	])("decodes escaped names before redacting: %s", (text) => {
+		expect(redact(text)).not.toContain("hunter2value");
+	});
+
+	it("leaves a malformed escape alone", () => {
+		expect(redact(String.raw`note \u00zz and \x4`)).toBe(
+			String.raw`note \u00zz and \x4`,
+		);
+	});
+
+	it("caps the second pass at the scan limit", () => {
+		const text = "pwd:1,".repeat(166_000);
+		const started = performance.now();
+		const out = redact(text);
+
+		expect(performance.now() - started).toBeLessThan(1000);
+		expect(out.length).toBeLessThanOrEqual(20_000);
 	});
 
 	it("never lets normalization push the output past the cutoff", () => {
@@ -442,6 +512,12 @@ describe("redact", () => {
 		],
 		["a normalization-expanding character repeated", "\ufdfa".repeat(500_000)],
 		["zero-width characters repeated", "\u200b".repeat(900_000)],
+		["a unicode escape prefix repeated", "\\u00".repeat(250_000)],
+		["valid unicode escapes repeated", "\\u0061".repeat(166_000)],
+		["hex escapes repeated", "\\x6".repeat(250_000)],
+		["a long backslash run", "\\".repeat(1_000_000)],
+		["a long backslash run then u", `${"\\".repeat(999_990)}u0061`],
+		["already masked markers repeated", "password=[redacted] ".repeat(50_000)],
 		["a million name characters with no separator", "a".repeat(1_000_000)],
 		["a long name ending in a keyword", `${"a_".repeat(500_000)}key`],
 		["a keyword name repeated with separators", "a_key=".repeat(160_000)],

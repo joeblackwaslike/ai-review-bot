@@ -1,5 +1,8 @@
 const MAX_SCAN_INPUT = 1_000_000;
 const MAX_OUTPUT = 20_000;
+const MASK = "\ue000redacted\ue001";
+const RESERVED = /[\ue000\ue001]/g;
+const ESCAPE = /(?<!\\)\\+(?:u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2}))/g;
 
 const JWT_RUN = /^eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]*/;
 
@@ -18,7 +21,7 @@ const AFTER_NAME = new RegExp(
 );
 const COOKIE_VALUE = /[^\n]+/y;
 const PAIR_VALUE = new RegExp(
-	String.raw`${DQUOTED}|${SQUOTED}|[^\s"',;&]+`,
+	String.raw`\[redacted\][^\n]*|\\*["']\[redacted\]\\*["'][^\n]*|${DQUOTED}|${SQUOTED}|[^\s"',;&]+`,
 	"y",
 );
 
@@ -43,7 +46,7 @@ function redactPairs(text: string): string {
 		pattern.lastIndex = valueStart;
 		const value = pattern.exec(text);
 		if (!value) continue;
-		out += `${text.slice(copied, valueStart)}[redacted]`;
+		out += `${text.slice(copied, valueStart)}${MASK}`;
 		copied = valueStart + value[0].length;
 		NAME_RUN.lastIndex = copied;
 	}
@@ -61,35 +64,48 @@ function redactOnce(text: string): string {
 const PATTERNS: [RegExp, string | ((match: string) => string)][] = [
 	[
 		/-----BEGIN [A-Z ]{0,40}PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z ]{0,40}PRIVATE KEY(?: BLOCK)?-----|$)/g,
-		"[redacted]",
+		MASK,
 	],
-	[/\b([a-z][a-z0-9+.-]{0,31}:\/\/)[^\s/]+@/gi, "$1[redacted]@"],
-	[/(?<![\w.-])[\w.-]+/g, (run) => (JWT_RUN.test(run) ? "[redacted]" : run)],
-	[/\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{20,}/g, "[redacted]"],
-	[/\bsk-[A-Za-z0-9_-]{16,}/g, "[redacted]"],
-	[/\bsk_(?:live|test)_[A-Za-z0-9]{16,}/g, "[redacted]"],
-	[/\bAIza[\w-]{30,}/g, "[redacted]"],
-	[/\b(?:AKIA|ASIA)[0-9A-Z]{16}(?![0-9A-Z])/g, "[redacted]"],
-	[/\bnpm_[A-Za-z0-9]{20,}/g, "[redacted]"],
-	[/\bglpat-[\w-]{20,}/g, "[redacted]"],
-	[/\bxox[abprs]-[A-Za-z0-9-]{10,}/g, "[redacted]"],
+	[/\b([a-z][a-z0-9+.-]{0,31}:\/\/)[^\s/]+@/gi, `$1${MASK}@`],
+	[/(?<![\w.-])[\w.-]+/g, (run) => (JWT_RUN.test(run) ? MASK : run)],
+	[/\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{20,}/g, MASK],
+	[/\bsk-[A-Za-z0-9_-]{16,}/g, MASK],
+	[/\bsk_(?:live|test)_[A-Za-z0-9]{16,}/g, MASK],
+	[/\bAIza[\w-]{30,}/g, MASK],
+	[/\b(?:AKIA|ASIA)[0-9A-Z]{16}(?![0-9A-Z])/g, MASK],
+	[/\bnpm_[A-Za-z0-9]{20,}/g, MASK],
+	[/\bglpat-[\w-]{20,}/g, MASK],
+	[/\bxox[abprs]-[A-Za-z0-9-]{10,}/g, MASK],
 	[
 		new RegExp(
-			String.raw`(authorization["']?\s{0,8}${SEPARATOR}(?!\s{0,8}\[redacted\])\s{0,8})(?:"(?:[^"\\\n]|\\[\s\S])*"?|'(?:[^'\\\n]|\\[\s\S])*'?|[^\n]+)`,
+			String.raw`(authorization["']?\s{0,8}${SEPARATOR}\s{0,8})(?:"(?:[^"\\\n]|\\[\s\S])*"?|'(?:[^'\\\n]|\\[\s\S])*'?|[^\n]+)`,
 			"gi",
 		),
-		"$1[redacted]",
+		`$1${MASK}`,
 	],
-	[/\b(Bearer|Basic)\s+[\w.~+/=-]+/gi, "$1 [redacted]"],
+	[/\b(Bearer|Basic)\s+[\w.~+/=-]+/gi, `$1 ${MASK}`],
 ];
 
-/** Masks credentials in text bound for a status file or a log: URL userinfo (up to the last `@` before the path), common token shapes, bearer headers, and `name=value` pairs whose name contains token, secret, password, passwd, pwd, passphrase, cookie, credential or key (so api_key, PRIVATE_KEY and SECRET_ACCESS_KEY alike), quoted values included. Redaction runs twice, first on the input as written so quoted values keep their original boundaries, then on its NFKC form so names and separators that only appear after normalization are caught. Everything is redacted first and the result cut to 20,000 characters after, so a credential cannot straddle the cutoff; the scan itself reads at most 1,000,000 characters and every pattern is bounded and the name scan reads each character once, so cost stays linear. */
+function decodeEscape(
+	match: string,
+	unicode: string | undefined,
+	hex: string | undefined,
+): string {
+	const code = Number.parseInt(unicode ?? hex ?? "", 16);
+	return code < 0x20 || code === 0x22 || code === 0x27 || code === 0x5c
+		? match
+		: String.fromCharCode(code);
+}
+
+/** Masks credentials in text bound for a status file or a log: URL userinfo (up to the last `@` before the path), common token shapes, bearer headers, and `name=value` pairs whose name contains token, secret, password, passwd, pwd, passphrase, cookie, credential or key (so api_key, PRIVATE_KEY and SECRET_ACCESS_KEY alike), quoted values included. `\\uXXXX` and `\\xHH` escapes are decoded first, except for control characters, quotes and backslashes, so an escaped name cannot hide and an escaped quote cannot move a value boundary. Redaction runs twice, first on the input as written so quoted values keep their original boundaries, then on its NFKC form so names and separators that only appear after normalization are caught. Masks are written as a private marker during the passes and turned into `[redacted]` at the end, so text that already reads `[redacted]` is never trusted: a literal marker in a pair value masks the rest of its line. Everything is redacted first and the result cut to 20,000 characters after, so a credential cannot straddle the cutoff; the scan itself reads at most 1,000,000 characters and every pattern is bounded and the name scan reads each character once, so cost stays linear. */
 export function redact(text: string): string {
-	const original = redactOnce(
-		text.slice(0, MAX_SCAN_INPUT).replace(INVISIBLE, ""),
-	);
-	return redactOnce(original.normalize("NFKC").replace(INVISIBLE, "")).slice(
-		0,
-		MAX_OUTPUT,
-	);
+	const decoded = text
+		.slice(0, MAX_SCAN_INPUT)
+		.replace(RESERVED, "")
+		.replace(ESCAPE, decodeEscape)
+		.replace(INVISIBLE, "");
+	const original = redactOnce(decoded).slice(0, MAX_SCAN_INPUT);
+	return redactOnce(original.normalize("NFKC").replace(INVISIBLE, ""))
+		.replaceAll(MASK, "[redacted]")
+		.slice(0, MAX_OUTPUT);
 }
