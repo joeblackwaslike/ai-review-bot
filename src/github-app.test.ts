@@ -94,43 +94,23 @@ vi.mock("./feedback/persist.js", () => ({
 	persistPostedComments: vi.fn(async () => 1),
 }));
 
-// Backing store for the fake KV so the idempotency claim is exercised for real.
-const kvStore = vi.hoisted(() => new Map<string, string>());
-const kvExpiry = vi.hoisted(() => new Map<string, number>());
+// One real fake KV (TTLs, scripts) backs the idempotency claim; only the outage switch is added.
+const fakeKv = await vi.hoisted(async () => {
+	const { createFakeKv } = await import("./feedback/kv.fake.js");
+	return createFakeKv();
+});
+const kvStore = fakeKv._dump().strings;
 const kvDown = vi.hoisted(() => ({ on: false }));
 vi.mock("./feedback/kv.js", () => ({
 	createUpstashKv: vi.fn(() => ({
+		...fakeKv,
 		setNx: async (key: string, value: string, ttlSeconds: number) => {
 			if (kvDown.on) throw new Error("kv down");
-			// Guard the TTL contract so a caller that forgets it (0/undefined) — which
-			// would set a never-expiring key in production Upstash — fails the test
-			// instead of silently diverging.
-			if (!(ttlSeconds > 0)) {
-				throw new Error(
-					`setNx requires a positive ttlSeconds, got ${ttlSeconds}`,
-				);
-			}
-			// Honour TTL expiry so the stale-lock recovery path is testable here
-			// (integration layer) in addition to createFakeKv's own unit coverage.
-			const exp = kvExpiry.get(key);
-			if (exp !== undefined && Date.now() >= exp) {
-				kvStore.delete(key);
-				kvExpiry.delete(key);
-			}
-			if (kvStore.has(key)) return false;
-			kvStore.set(key, value);
-			kvExpiry.set(key, Date.now() + ttlSeconds * 1000);
-			return true;
+			return fakeKv.setNx(key, value, ttlSeconds);
 		},
-		del: async (...keys: string[]) => {
-			for (const key of keys) {
-				kvStore.delete(key);
-				kvExpiry.delete(key);
-			}
-		},
-		get: async (key: string) => kvStore.get(key) ?? null,
-		set: async (key: string, value: string) => {
-			kvStore.set(key, value);
+		eval: async (script: string, keys: string[], args: string[]) => {
+			if (kvDown.on) throw new Error("kv down");
+			return fakeKv.eval(script, keys, args);
 		},
 	})),
 }));
@@ -177,7 +157,7 @@ const baseArgs = {
 describe("maybeSubmitReview", () => {
 	beforeEach(() => {
 		kvStore.clear();
-		kvExpiry.clear();
+		fakeKv._dump().expiries.clear();
 		kvDown.on = false;
 	});
 	afterEach(() => {
@@ -2139,6 +2119,7 @@ describe("runScheduledReview", () => {
 		headSha: "abc1234567890def",
 		action: "synchronize",
 		installationId: 123,
+		runId: "01JTESTRUNID0000000000000A",
 	};
 
 	it("no-ops (superseded) when the PR head has moved past the scheduled SHA", async () => {
@@ -2283,6 +2264,178 @@ describe("runScheduledReview", () => {
 		).toBe(false);
 		expect(mockScheduleReview).not.toHaveBeenCalled();
 		expect(mockBuildReview).toHaveBeenCalledTimes(1);
+	});
+});
+
+describe("run identity wiring", () => {
+	const SNAPSHOT_ENV = { ...process.env };
+	const KEY =
+		"-----BEGIN PRIVATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQC7\n-----END PRIVATE KEY-----";
+	const SHA = "abc1234567890def";
+	const claimKey = `review-claim:anthropic:owner/repo#1@${SHA}`;
+	const message: ReviewRunMessage = {
+		provider: "anthropic",
+		owner: "owner",
+		repo: "repo",
+		pullNumber: 1,
+		headSha: SHA,
+		action: "synchronize",
+		installationId: 123,
+		runId: "01JTESTRUNID0000000000000A",
+	};
+	const appFor = () => {
+		const octokit = {
+			paginate: vi.fn(async () => []),
+			request: vi.fn(async () => ({
+				data: { ...pr, head: { ...pr.head, sha: SHA } },
+			})),
+		};
+		return { getInstallationOctokit: vi.fn(async () => octokit) } as never;
+	};
+
+	beforeEach(() => {
+		kvStore.clear();
+		mockScheduleReview.mockReset().mockResolvedValue(null);
+		mockBuildReview.mockReset().mockResolvedValue(null);
+		Object.assign(process.env, {
+			GITHUB_APP_ID: "123",
+			GITHUB_APP_PRIVATE_KEY: KEY,
+			GITHUB_WEBHOOK_SECRET: "secret",
+			ANTHROPIC_API_KEY: "sk-ant",
+		});
+	});
+	afterEach(() => {
+		for (const k of Object.keys(process.env))
+			if (!(k in SNAPSHOT_ENV)) delete process.env[k];
+		Object.assign(process.env, SNAPSHOT_ENV);
+	});
+
+	it("runScheduledReview stores a claim owned by the message's runId", async () => {
+		let claim: string | undefined;
+		mockBuildReview.mockImplementation(async () => {
+			claim = kvStore.get(claimKey);
+			return null;
+		});
+		await runScheduledReview(message, appFor(), baseArgs.config);
+		expect(JSON.parse(claim as string).runId).toBe(message.runId);
+	});
+
+	it("two overlapping deliveries of one message produce exactly one review run", async () => {
+		let open!: () => void;
+		const gate = new Promise<void>((resolve) => {
+			open = resolve;
+		});
+		mockBuildReview.mockImplementation(async () => {
+			await gate;
+			return null;
+		});
+		const first = runScheduledReview(message, appFor(), baseArgs.config);
+		const second = runScheduledReview(message, appFor(), baseArgs.config);
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		open();
+		await Promise.all([first, second]);
+		expect(mockBuildReview).toHaveBeenCalledTimes(1);
+	});
+
+	it("warns when the claim could not be released because another run owns it", async () => {
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		mockBuildReview.mockImplementation(async () => {
+			kvStore.set(
+				claimKey,
+				JSON.stringify({ runId: "someone-else", startedAt: "2026-12-04" }),
+			);
+			return null;
+		});
+		await runScheduledReview(message, appFor(), baseArgs.config);
+		expect(warn).toHaveBeenCalledWith(
+			expect.stringMatching(
+				/review claim was not released: not owned or already gone/,
+			),
+			expect.anything(),
+		);
+		expect(JSON.parse(kvStore.get(claimKey) as string).runId).toBe(
+			"someone-else",
+		);
+		warn.mockRestore();
+	});
+
+	it("maybeSubmitReview claims under the runId it is given", async () => {
+		let claim: string | undefined;
+		mockBuildReview.mockImplementation(async () => {
+			claim = kvStore.get(claimKey);
+			return null;
+		});
+		const { app } = buildMockApp();
+		await maybeSubmitReview({
+			app,
+			...baseArgs,
+			pullRequest: { ...pr, head: { ...pr.head, sha: SHA } },
+			runId: "01JGIVENRUNID000000000000C",
+		});
+		expect(JSON.parse(claim as string).runId).toBe(
+			"01JGIVENRUNID000000000000C",
+		);
+	});
+
+	async function openPullRequest(
+		extra: { sender?: unknown; association?: string } = {
+			sender: { login: "joe", type: "User" },
+			association: "MEMBER",
+		},
+	) {
+		const octokit = { request: vi.fn().mockResolvedValue({ data: pr }) };
+		const app = getReviewerGitHubApp("claude");
+		app.getInstallationOctokit = vi.fn().mockResolvedValue(octokit) as never;
+		const payload = buildPullRequestPayload();
+		await app.webhooks.receive({
+			id: "9",
+			name: "pull_request",
+			payload: {
+				...payload,
+				action: "opened",
+				installation: { id: 123 },
+				sender: extra.sender,
+				pull_request: {
+					...payload.pull_request,
+					head: { ...payload.pull_request.head, sha: SHA },
+					author_association: extra.association,
+				},
+			},
+		} as never);
+	}
+
+	it("the webhook publishes a ULID runId, the sender and the author association", async () => {
+		mockScheduleReview.mockResolvedValue({ messageId: "m1" });
+		await openPullRequest();
+		const published = (
+			mockScheduleReview.mock.calls[0] as unknown as [unknown, ReviewRunMessage]
+		)[1];
+		expect(published.runId).toMatch(/^[0-9A-HJKMNP-TV-Z]{26}$/);
+		expect(published.sender).toEqual({ login: "joe", type: "User" });
+		expect(published.authorAssociation).toBe("MEMBER");
+	});
+
+	it("leaves sender and authorAssociation off the message when the payload has neither", async () => {
+		mockScheduleReview.mockResolvedValue({ messageId: "m1" });
+		await openPullRequest({});
+		const published = (
+			mockScheduleReview.mock.calls[0] as unknown as [unknown, ReviewRunMessage]
+		)[1];
+		expect("sender" in published).toBe(false);
+		expect("authorAssociation" in published).toBe(false);
+	});
+
+	it("the inline fallback reviews under the same runId the webhook generated", async () => {
+		let claim: string | undefined;
+		mockBuildReview.mockImplementation(async () => {
+			claim = kvStore.get(claimKey);
+			return null;
+		});
+		await openPullRequest();
+		const published = (
+			mockScheduleReview.mock.calls[0] as unknown as [unknown, ReviewRunMessage]
+		)[1];
+		expect(JSON.parse(claim as string).runId).toBe(published.runId);
 	});
 });
 

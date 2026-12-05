@@ -122,6 +122,84 @@ describe("review-run request handling", () => {
 		expect(runScheduledReview).toHaveBeenCalledTimes(1);
 	});
 
+	it("keeps a well-formed runId", async () => {
+		await call({ ...BASE, provider: "anthropic", runId: "01JKEEP_this-id" });
+		expect(runScheduledReview.mock.calls[0]?.[0].runId).toBe("01JKEEP_this-id");
+	});
+
+	it("derives the same runId for every delivery of a legacy message", async () => {
+		await call({ ...BASE, provider: "anthropic" });
+		await call({ ...BASE, provider: "anthropic" });
+		await call({ ...BASE, provider: "anthropic", headSha: "def" });
+		const [first, second, other] = runScheduledReview.mock.calls.map(
+			(c) => c[0].runId,
+		);
+		expect(first).toMatch(/^legacy-[0-9a-f]{20}$/);
+		expect(second).toBe(first);
+		expect(other).not.toBe(first);
+	});
+
+	it.each([
+		["a number", 123],
+		["an empty string", ""],
+		["null", null],
+		["an object", { a: 1 }],
+		["a string with a space", "a b"],
+		["a string with a colon", "a:b"],
+		["a 65 character string", "a".repeat(65)],
+	])("replaces %s instead of trusting it", async (_name, runId) => {
+		const res = await call({ ...BASE, provider: "anthropic", runId });
+		expect(res.statusCode).toBe(200);
+		expect(runScheduledReview.mock.calls[0]?.[0].runId).toMatch(
+			/^legacy-[0-9a-f]{20}$/,
+		);
+	});
+
+	it("gives distinct runIds to messages whose lossy dedup ids would collide", async () => {
+		const bodies = [
+			{ ...BASE, provider: "anthropic", owner: "foo.bar" },
+			{ ...BASE, provider: "anthropic", owner: "foo-bar" },
+			{ ...BASE, provider: "anthropic", repo: "x.y" },
+			{ ...BASE, provider: "anthropic", repo: "x-y" },
+			{ ...BASE, provider: "anthropic", pullNumber: 8 },
+			{ ...BASE, provider: "anthropic", headSha: "abd" },
+			{ ...BASE, provider: "anthropic" },
+		];
+		for (const body of bodies) await call(body);
+		const ids = runScheduledReview.mock.calls.map((c) => c[0].runId);
+		expect(new Set(ids).size).toBe(bodies.length);
+	});
+
+	it("does not let a hostile body crash the handler or skip signature verification", async () => {
+		const hostile = {
+			...BASE,
+			provider: "anthropic",
+			owner: { toString: 1 },
+			repo: [1, { toString: 1 }],
+		};
+		verifyQStashSignature.mockResolvedValue(false);
+		const rejected = await call(hostile);
+		expect(rejected.statusCode).toBe(401);
+		expect(runScheduledReview).not.toHaveBeenCalled();
+
+		verifyQStashSignature.mockResolvedValue(true);
+		const accepted = await call(hostile);
+		expect(accepted.statusCode).toBe(200);
+		expect(runScheduledReview.mock.calls[0]?.[0].runId).toMatch(
+			/^legacy-[0-9a-f]{20}$/,
+		);
+	});
+
+	it("carries sender, authorAssociation and mode through to runScheduledReview", async () => {
+		const extra = {
+			sender: { login: "joe", type: "User", permission: "write" },
+			authorAssociation: "MEMBER",
+			mode: "diff-only",
+		};
+		await call({ ...BASE, provider: "anthropic", runId: "r1", ...extra });
+		expect(runScheduledReview.mock.calls[0]?.[0]).toMatchObject(extra);
+	});
+
 	it("passes the request start to runScheduledReview", async () => {
 		const before = Date.now();
 		await call({ ...BASE, provider: "anthropic" });
