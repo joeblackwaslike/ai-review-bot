@@ -215,3 +215,42 @@ describe("runFeedbackPoll under a deadline", () => {
 		expect(order[0]).toBe(2);
 	});
 });
+
+describe("runFeedbackPoll failures", () => {
+	it("stamps a failed comment so it rotates behind unpolled ones", async () => {
+		const kv = createFakeKv();
+		await recordPostedComment(kv, rec({ commentId: 1 }), NOW);
+		await recordPostedComment(kv, rec({ commentId: 2 }), NOW);
+		vi.spyOn(console, "error").mockImplementation(() => {});
+		let mints = 0;
+		const getOctokit = vi.fn(async () => {
+			mints++;
+			if (mints === 1) throw new Error("token mint failed");
+			return { request: vi.fn(async () => ({ data: [] })) } as never;
+		});
+		await runFeedbackPoll({ kv, getOctokit, nowMs: NOW });
+		const stamped = (await listActiveComments(kv, NOW)).map(
+			(r) => r.lastPolledAtMs,
+		);
+		expect(stamped).toEqual([NOW, NOW]);
+	});
+
+	it("gives up on a comment whose request hangs", async () => {
+		vi.useFakeTimers();
+		try {
+			const kv = createFakeKv();
+			await recordPostedComment(kv, rec({ commentId: 1 }), NOW);
+			vi.spyOn(console, "error").mockImplementation(() => {});
+			const hang = { request: () => new Promise(() => {}) };
+			const run = runFeedbackPoll({
+				kv,
+				getOctokit: async () => hang as never,
+				nowMs: NOW,
+			});
+			await vi.advanceTimersByTimeAsync(9_000);
+			await expect(run).resolves.toMatchObject({ polled: 1 });
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+});

@@ -21,6 +21,22 @@ export interface PollDeps {
 }
 
 const POLL_CONCURRENCY = 8;
+const RECORD_TIMEOUT_MS = 8_000;
+
+function withTimeout<T>(
+	work: Promise<T>,
+	ms: number,
+	what: string,
+): Promise<T> {
+	let timer: NodeJS.Timeout | undefined;
+	const timeout = new Promise<never>((_, reject) => {
+		timer = setTimeout(
+			() => reject(new Error(`${what} timed out after ${ms}ms`)),
+			ms,
+		);
+	});
+	return Promise.race([work, timeout]).finally(() => clearTimeout(timer));
+}
 
 /** One poll pass: for each active comment, fetch reactions, append new verdict events, persist
  * last-seen, then prune expired comments. Comments are served longest-unpolled first, a few at
@@ -45,6 +61,7 @@ export async function runFeedbackPoll(deps: PollDeps): Promise<{
 		if (!pending) {
 			pending = getOctokit(reviewer, installationId);
 			octokits.set(key, pending);
+			pending.catch(() => octokits.delete(key));
 		}
 		return pending;
 	};
@@ -52,32 +69,40 @@ export async function runFeedbackPoll(deps: PollDeps): Promise<{
 	let polled = 0;
 	let next = 0;
 
+	async function pollOne(record: PostedCommentRecord): Promise<void> {
+		const octokit = await octokitFor(record.reviewer, record.installationId);
+		const { events: newEvents, lastSeen } = await diffReactions(
+			octokit,
+			record,
+			nowMs,
+		);
+		for (const event of newEvents) {
+			await appendFeedbackEvent(kv, event);
+			events++;
+		}
+		await markPolled(kv, record, lastSeen, nowMs);
+	}
+
 	async function worker(): Promise<void> {
 		while (next < records.length) {
 			if (deadlineMs !== undefined && Date.now() >= deadlineMs) return;
 			const record = records[next++] as PostedCommentRecord;
 			polled++;
 			try {
-				const octokit = await octokitFor(
-					record.reviewer,
-					record.installationId,
+				await withTimeout(
+					pollOne(record),
+					RECORD_TIMEOUT_MS,
+					`comment ${record.commentId}`,
 				);
-				const { events: newEvents, lastSeen } = await diffReactions(
-					octokit,
-					record,
-					nowMs,
-				);
-				for (const event of newEvents) {
-					await appendFeedbackEvent(kv, event);
-					events++;
-				}
-				await markPolled(kv, record, lastSeen, nowMs);
 			} catch (err) {
 				console.error("feedback poll: comment failed", {
 					commentId: record.commentId,
 					reviewer: record.reviewer,
 					err,
 				});
+				await markPolled(kv, record, record.lastSeenReactions, nowMs).catch(
+					() => undefined,
+				);
 			}
 		}
 	}

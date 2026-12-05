@@ -5,6 +5,7 @@ import type { FeedbackEvent, PostedCommentRecord, Verdict } from "./types.js";
 const POLL_SET = "fb:poll";
 const EVENTS_LIST = "fb:events";
 const READ_CONCURRENCY = 25;
+const DEL_BATCH = 200;
 
 function ref(provider: string, commentId: number): string {
 	return `${provider}:${commentId}`;
@@ -90,9 +91,13 @@ export async function appendFeedbackEvent(
 /** Remove comments whose expiry is strictly before now (score < now). Returns count removed. */
 export async function prune(kv: KvClient, nowMs: number): Promise<number> {
 	const expired = await kv.zrangebyscore(POLL_SET, "-inf", `(${nowMs}`);
-	for (const r of expired) {
-		const sep = r.indexOf(":");
-		await kv.del(cmtKey(r.slice(0, sep), Number(r.slice(sep + 1))));
+	for (let i = 0; i < expired.length; i += DEL_BATCH) {
+		await kv.del(
+			...expired.slice(i, i + DEL_BATCH).map((r) => {
+				const sep = r.indexOf(":");
+				return cmtKey(r.slice(0, sep), Number(r.slice(sep + 1)));
+			}),
+		);
 	}
 	return kv.zremrangebyscore(POLL_SET, "-inf", `(${nowMs}`);
 }
