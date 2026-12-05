@@ -2224,6 +2224,9 @@ export async function buildReview(
 	}
 }
 
+export const DEFAULT_CUSTOM_PROMPT =
+	"Focus on correctness, security, regressions, and missing tests.";
+
 const OPEN_TOOLS_TIMEOUT_MS = 60_000;
 
 async function openToolSession(
@@ -2401,7 +2404,7 @@ async function buildReviewInner(
 	const customPrompt =
 		repoOverrides?.customPrompt ??
 		getConfigTree().review.customPrompt ??
-		"Focus on correctness, security, regressions, and missing tests.";
+		DEFAULT_CUSTOM_PROMPT;
 
 	const filePaths = files.map((f) => f.filename);
 	const routerContext = {

@@ -3,6 +3,7 @@ import { getConfigTree } from "./config/load.js";
 import {
 	type AgentStageContext,
 	buildReview,
+	DEFAULT_CUSTOM_PROMPT,
 	type RenderInput,
 	type ReviewDecision,
 	type ReviewedStage,
@@ -253,7 +254,7 @@ function stageContext(): AgentStageContext {
 		hasOwnReview: false,
 		needsFreshApprove: false,
 		standingVerdict: undefined,
-		customPrompt: "Focus on correctness.",
+		customPrompt: DEFAULT_CUSTOM_PROMPT,
 		selection,
 		routedTier: tier,
 		summarySelection: resolveReviewerRole(
@@ -358,9 +359,12 @@ describe("runReviewAgents", () => {
 	});
 
 	afterEach(() => {
-		expect(trapHits).toEqual([]);
-		vi.useRealTimers();
-		vi.unstubAllGlobals();
+		try {
+			vi.useRealTimers();
+			vi.unstubAllGlobals();
+		} finally {
+			expect(trapHits).toEqual([]);
+		}
 	});
 
 	it("type-level: the stage context has no GitHub client or KV accessor", () => {

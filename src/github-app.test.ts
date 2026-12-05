@@ -2866,6 +2866,41 @@ describe("submitReviewDecision", () => {
 		vi.restoreAllMocks();
 	});
 
+	it("keeps the claim when a post-POST step throws uncaught and the fallback comment also fails", async () => {
+		kvStore.clear();
+		vi.spyOn(console, "error").mockImplementation(() => {});
+		const { app, request } = buildMockApp();
+		request.mockImplementation(async (route: string) => {
+			if (route === POST_REVIEW) return { data: { id: 55 } };
+			if (route === POST_COMMENT) throw new Error("comment POST failed");
+			return { data: [] };
+		});
+		const review = {
+			event: "COMMENT" as const,
+			body: "Review body.",
+			comments: [{ path: "src/x.ts", line: 10, body: "c", side: "RIGHT" }],
+			metadata: DEFAULT_METADATA,
+		};
+		Object.defineProperty(review, "commentProvenance", {
+			get() {
+				throw new Error("provenance read failed");
+			},
+		});
+		mockBuildReview.mockReset().mockResolvedValue(review);
+
+		await expect(
+			maybeSubmitReview({
+				app,
+				...baseArgs,
+				config: { ...baseArgs.config, feedbackEnabled: true },
+			}),
+		).rejects.toThrow();
+
+		expect(request.mock.calls.map(([route]) => route)).toContain(POST_REVIEW);
+		const claimKey = `review-claim:${legacyProviderOf(baseArgs.config.reviewer)}:${baseArgs.owner}/${baseArgs.repo}#${baseArgs.pullNumber}@${pr.head.sha}`;
+		expect(kvStore.has(claimKey)).toBe(true);
+	});
+
 	it("posts the rate-limit marker and reset time, and posts nothing when that comment exists", async () => {
 		const marker = rateLimitCommentMarker("anthropic");
 		const posted: string[] = [];
@@ -2954,6 +2989,11 @@ describe("submitReviewDecision", () => {
 		const assertion = expect(promise).rejects.toThrow("review POST failed");
 		await vi.runAllTimersAsync();
 		await assertion;
+		expect(routesOf(octokit)).toContain(POST_COMMENT);
+		const routes = routesOf(octokit);
+		expect(routes.lastIndexOf(POST_REVIEW)).toBeLessThan(
+			routes.indexOf(POST_COMMENT),
+		);
 	});
 
 	it("drops the cached KV client on a persistence error and still reports posted", async () => {

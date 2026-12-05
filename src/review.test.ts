@@ -13561,6 +13561,12 @@ describe("buildReview composition", () => {
 
 		expect(decision?.event).toBe("APPROVE");
 		expect(routes(octokit).filter(isCheckRunsGet)).toHaveLength(1);
+		const checkRunsOrder = octokit.request.mock.invocationCallOrder[
+			routes(octokit).findIndex(isCheckRunsGet)
+		] as number;
+		expect(
+			Math.max(...mockGenerateObject.mock.invocationCallOrder),
+		).toBeLessThan(checkRunsOrder);
 		expect(decision?.body).toContain("lint (in_progress)");
 	});
 

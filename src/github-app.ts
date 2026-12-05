@@ -468,21 +468,33 @@ export interface SubmitArgs {
 	headSha: string;
 	installationId: number;
 	config: AppConfig;
+	/** Called the moment findings are live on GitHub, before any later step
+	 * that could throw, so the caller keeps its claim even if one does. */
+	markPosted?: () => void;
 }
 
 /** Posts a decision: the review, its check run, the rate-limit and quota
  * comments, stale-thread resolution and feedback persistence. A `"posted"`
  * outcome means findings reached GitHub, as a review or as the fallback
  * comment; any other outcome, or a throw, leaves the caller's claim to be
- * released. Every step after the review POST must catch its own errors: a
- * throw there reaches this function's own catch, which posts the fallback
- * comment, so the PR would carry a duplicate of the live review. */
+ * released, except that `markPosted` fires as soon as findings are live, so a
+ * later throw keeps the claim. Steps after the review POST should still catch
+ * their own errors: a throw there reaches this function's own catch, which
+ * posts the fallback comment, so the PR would carry a duplicate. */
 export async function submitReviewDecision(
 	args: SubmitArgs,
 	review: ReviewDecision,
 ): Promise<SubmitReviewOutcome> {
-	const { octokit, owner, repo, pullNumber, headSha, installationId, config } =
-		args;
+	const {
+		octokit,
+		owner,
+		repo,
+		pullNumber,
+		headSha,
+		installationId,
+		config,
+		markPosted,
+	} = args;
 	if (review.event === "QUOTA_EXHAUSTED") {
 		const quotaProvider = review.quotaProvider ?? "unknown";
 		const billing = billingUrl(quotaProvider);
@@ -616,8 +628,7 @@ export async function submitReviewDecision(
 			body: review.body,
 			comments: review.comments,
 		});
-		// Review is live on GitHub. The caller keeps its claim only because this
-		// function returns "posted", so every step below catches its own errors.
+		markPosted?.();
 		try {
 			await createCheckRun(
 				octokit,
@@ -777,8 +788,9 @@ export async function submitReviewDecision(
 				},
 			);
 			console.log("fallback comment posted — review findings preserved");
+			markPosted?.();
 			// The findings were delivered (as a comment) and the model budget was
-			// already spent. Returning "posted" makes the caller keep its claim, so
+			// already spent. Marking posted makes the caller keep its claim, so
 			// a redelivery of this same commit can't re-run the agents and
 			// double-bill. A new commit gets a fresh claim key and re-reviews.
 		} catch (commentErr) {
@@ -989,10 +1001,21 @@ export async function maybeSubmitReview(args: {
 		}
 
 		const outcome = await submitReviewDecision(
-			{ octokit, owner, repo, pullNumber, headSha, installationId, config },
+			{
+				octokit,
+				owner,
+				repo,
+				pullNumber,
+				headSha,
+				installationId,
+				config,
+				markPosted: () => {
+					reviewPosted = true;
+				},
+			},
 			review,
 		);
-		reviewPosted = outcome.status === "posted";
+		reviewPosted = reviewPosted || outcome.status === "posted";
 		return outcome;
 	} catch (err) {
 		// hs1: buildReview throws when EVERY agent fails (e.g. an invalid provider
