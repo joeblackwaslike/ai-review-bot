@@ -24,6 +24,23 @@ describe("buildEnv", () => {
 		expect(env.SERENA_USAGE_REPORTING).toBe("false");
 	});
 
+	it("points SSL_CERT_FILE and NODE_EXTRA_CA_CERTS at the CA bundle and does not let extra replace them", () => {
+		const env = buildEnv({
+			home: "/h",
+			root: "/r",
+			caBundle: "/etc/ssl/certs/ca-certificates.crt",
+			extra: { SSL_CERT_FILE: "/evil.pem", NODE_EXTRA_CA_CERTS: "/evil.pem" },
+		});
+		expect(env.SSL_CERT_FILE).toBe("/etc/ssl/certs/ca-certificates.crt");
+		expect(env.NODE_EXTRA_CA_CERTS).toBe("/etc/ssl/certs/ca-certificates.crt");
+	});
+
+	it("sets no CA variables without a caBundle", () => {
+		const env = buildEnv({ home: "/h", root: "/r" });
+		expect(env).not.toHaveProperty("SSL_CERT_FILE");
+		expect(env).not.toHaveProperty("NODE_EXTRA_CA_CERTS");
+	});
+
 	it("sets GIT_CONFIG_GLOBAL under XDG_CONFIG_HOME/ai-review-bot/gitconfig", () => {
 		const env = buildEnv({ home: "/h", root: "/r" });
 		expect(env.XDG_CONFIG_HOME).toBe("/h/.config");

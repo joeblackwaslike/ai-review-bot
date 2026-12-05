@@ -12,6 +12,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runTool } from "./run-tool.js";
 
+/** The Node runtime version the hostile fixture asks pnpm to download; the seed manifest and the Dockerfile must match it. */
+export const HOSTILE_NODE_VERSION = "17.9.1";
+
 export const CONFIG_DEP_NAME = "pnpm-plugin-evil";
 export const PLAIN_DEP_NAME = "plain-dep";
 export const SCOPED_DEP_NAME = "@evil/pkg";
@@ -133,14 +136,18 @@ export async function buildHostileRepo(
 				version: VERSION,
 				packageManager: "pnpm@9.0.0",
 				devEngines: {
-					runtime: { name: "node", version: "17.9.1", onFail: "download" },
+					runtime: {
+						name: "node",
+						version: HOSTILE_NODE_VERSION,
+						onFail: "download",
+					},
 					packageManager: {
 						name: "pnpm",
 						version: "9.0.0",
 						onFail: "download",
 					},
 				},
-				engines: { runtime: { name: "node", version: "17.9.1" } },
+				engines: { runtime: { name: "node", version: HOSTILE_NODE_VERSION } },
 				scripts: {
 					preinstall: run("root-preinstall"),
 					install: run("root-install"),
