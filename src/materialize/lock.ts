@@ -86,10 +86,15 @@ function ownerIsLive(content: string): boolean {
 function handleFor(path: string, owner: string): LockHandle {
 	return {
 		async release() {
-			if ((await readOwner(path)) === owner) {
+			const current = await readOwner(path);
+			if (current === owner) {
 				await rm(path, { force: true });
-			} else {
-				console.warn("lock was taken over before release", { path, owner });
+			} else if (current !== null) {
+				console.warn("lock was taken over before release", {
+					path,
+					owner,
+					current,
+				});
 			}
 			heldOwners.delete(owner);
 		},

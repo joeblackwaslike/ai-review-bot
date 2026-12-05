@@ -155,9 +155,19 @@ describe("release", () => {
 
 		expect(warn).toHaveBeenCalledWith(
 			"lock was taken over before release",
-			expect.objectContaining({ path }),
+			expect.objectContaining({ path, current: "999999:someone-else" }),
 		);
 		expect(await readFile(path, "utf8")).toBe("999999:someone-else");
+	});
+
+	it("stays silent on a normal release and when the lock file is already gone", async () => {
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const normal = await tryLock(lockDir, "a");
+		await normal?.release();
+		const vanished = await tryLock(lockDir, "b");
+		await rm(join(lockDir, "b.lock"));
+		await vanished?.release();
+		expect(warn).not.toHaveBeenCalled();
 	});
 });
 

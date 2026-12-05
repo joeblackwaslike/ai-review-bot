@@ -225,7 +225,9 @@ export async function resolveMergeBase(
 		});
 		const mergeBase = stdout.toString("utf8").trim();
 		if (!mergeBase) {
-			throw new Error("git merge-base succeeded with empty output");
+			throw new Error(
+				`git merge-base ${baseSha} ${headSha} succeeded with empty output`,
+			);
 		}
 		return mergeBase;
 	} catch (err) {
