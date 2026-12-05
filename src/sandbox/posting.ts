@@ -17,6 +17,7 @@ export type PostEvent =
 	| { type: "review_found_by_marker"; runId: string; reviewId: number }
 	| { type: "duplicate_review"; runId: string; reviewIds: number[] }
 	| { type: "duplicate_scan_failed"; runId: string }
+	| { type: "rescan_schedule_failed"; runId: string }
 	| { type: "submission_differs"; runId: string };
 
 export interface PostDeps {
@@ -27,6 +28,9 @@ export interface PostDeps {
 		headSha: string,
 		marker: string,
 	): Promise<{ id: number }[]>;
+	/** The adapter must enforce `options.signal`, and must not reuse
+	 * `postReviewWithRetry` unchanged: its internal retries and its own marker
+	 * would add POSTs inside this state machine's attempt budget. */
 	createReview(
 		submission: StoredSubmission,
 		options: { signal: AbortSignal },
@@ -41,6 +45,7 @@ export interface PostDeps {
 export type PostResult =
 	| { status: "posted"; reviewId: number }
 	| { status: "unresolved" }
+	| { status: "failed" }
 	| { status: "pending"; retryAtMs: number; reason: "lookup_window" };
 
 type PostingErrorKind =
@@ -95,7 +100,7 @@ function hasRateLimitSignal(error: unknown): boolean {
 	return (
 		headers["retry-after"] !== undefined ||
 		String(headers["x-ratelimit-remaining"]) === "0" ||
-		/secondary rate limit/i.test(String(shape.message))
+		/rate limit|abuse/i.test(String(shape.message))
 	);
 }
 
@@ -137,7 +142,15 @@ export async function storeSubmission(
 	const record = await store.get(runId);
 	if (!record) throw new PostingError(runId, "missing_record", "no record");
 	if (record.submission) {
-		if (!isDeepStrictEqual(record.submission, submission))
+		const normalized = storedSubmissionSchema.safeParse(submission);
+		if (
+			!isDeepStrictEqual(
+				record.submission,
+				JSON.parse(
+					JSON.stringify(normalized.success ? normalized.data : submission),
+				),
+			)
+		)
 			safeEmit(deps, { type: "submission_differs", runId });
 		return;
 	}
@@ -185,9 +198,10 @@ export async function postWithState(
 	if (!record) throw new PostingError(runId, "missing_record", "no record");
 	if (record.state === "posted" && record.postedReviewId !== undefined)
 		return { status: "posted", reviewId: record.postedReviewId };
-	if (record.state === "unresolved") return { status: "unresolved" };
+	if (record.state === "failed") return { status: "failed" };
 	if (
 		record.state !== "collected" &&
+		record.state !== "unresolved" &&
 		record.state !== "posting" &&
 		record.state !== "posting_unknown"
 	)
@@ -212,7 +226,11 @@ export async function postWithState(
 		reason: "lookup_window",
 	});
 	const recordPosted = async (reviewId: number): Promise<PostResult> => {
-		await deps.scheduleRescan(runId, deps.clock() + RESCAN_DELAY_MS);
+		try {
+			await deps.scheduleRescan(runId, deps.clock() + RESCAN_DELAY_MS);
+		} catch {
+			emit({ type: "rescan_schedule_failed", runId });
+		}
 		await write({
 			state: "posted",
 			postedReviewId: reviewId,
@@ -243,6 +261,7 @@ export async function postWithState(
 		return recordPosted(existing);
 	}
 
+	if (current.state === "unresolved") return { status: "unresolved" };
 	if (current.state === "posting") return openWindow();
 	if (current.state === "posting_unknown") {
 		const deadline = current.lookupDeadline;
@@ -258,8 +277,6 @@ export async function postWithState(
 		lookupDeadline: undefined,
 	});
 	emit({ type: "review_post_attempt", runId });
-	const afterAmbiguous = () =>
-		posts + 1 >= MAX_POSTS ? giveUp() : openWindow();
 
 	let created: unknown;
 	try {
@@ -268,7 +285,7 @@ export async function postWithState(
 		});
 	} catch (error) {
 		const kind = classify(error);
-		if (kind === "ambiguous") return afterAmbiguous();
+		if (kind === "ambiguous") return openWindow();
 		if (kind === "unknown")
 			throw new PostingError(
 				runId,
@@ -276,7 +293,12 @@ export async function postWithState(
 				error instanceof Error ? error.name : typeof error,
 				{ cause: error },
 			);
-		const [landed] = await marked();
+		let landed: number | undefined;
+		try {
+			[landed] = await marked();
+		} catch {
+			return openWindow();
+		}
 		if (landed !== undefined) {
 			emit({ type: "review_found_by_marker", runId, reviewId: landed });
 			return recordPosted(landed);
@@ -287,6 +309,6 @@ export async function postWithState(
 		});
 	}
 	const id = (created as { id?: unknown } | null)?.id;
-	if (typeof id !== "number" || !Number.isInteger(id)) return afterAmbiguous();
+	if (typeof id !== "number" || !Number.isInteger(id)) return openWindow();
 	return recordPosted(id);
 }
