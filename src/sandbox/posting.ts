@@ -124,6 +124,12 @@ function hasRateLimitSignal(error: unknown): boolean {
 
 function classify(error: unknown): "ambiguous" | "definitive" | "unknown" {
 	const shape = (error ?? {}) as ErrorShape;
+	const status = statusOf(error);
+	if (status !== undefined) {
+		if (status >= 500 || status === 408 || status === 429) return "ambiguous";
+		if (status === 403 && hasRateLimitSignal(error)) return "ambiguous";
+		if (status >= 400 && status < 500) return "definitive";
+	}
 	const code = typeof shape.code === "string" ? shape.code : "";
 	if (
 		AMBIGUOUS_NAMES.has(String(shape.name)) ||
@@ -132,11 +138,7 @@ function classify(error: unknown): "ambiguous" | "definitive" | "unknown" {
 		/fetch failed/i.test(String(shape.message))
 	)
 		return "ambiguous";
-	const status = statusOf(error);
-	if (status === undefined) return "unknown";
-	if (status >= 500 || status === 408 || status === 429) return "ambiguous";
-	if (status === 403 && hasRateLimitSignal(error)) return "ambiguous";
-	return status >= 400 && status < 500 ? "definitive" : "unknown";
+	return "unknown";
 }
 
 const nameOf = (error: unknown): string =>

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { createFakeKv } from "../feedback/kv.fake.js";
 import {
 	LOOKUP_POLL_MS,
 	LOOKUP_WINDOW_MS,
@@ -14,7 +15,13 @@ import {
 	storeSubmission,
 } from "./posting.js";
 import { createMemoryRunStore } from "./run-store.fake.js";
-import type { Lease, RunRecord, RunStore } from "./run-store.js";
+import {
+	CorruptRunRecordError,
+	createKvRunStore,
+	type Lease,
+	type RunRecord,
+	type RunStore,
+} from "./run-store.js";
 
 const RUN = "run-1";
 const T0 = 1_000_000;
@@ -592,6 +599,14 @@ describe("postWithState", () => {
 		["404", withStatus(404)],
 		["409", withStatus(409)],
 		["422", withStatus(422)],
+		[
+			"400 carrying fetch failed",
+			Object.assign(new TypeError("fetch failed"), { status: 400 }),
+		],
+		[
+			"404 carrying an undici code",
+			withStatus(404, { code: "UND_ERR_SOCKET" }),
+		],
 	])("a definitive %s is terminal after one marker lookup and never retried", async (_name, error) => {
 		const gh = fakeGithub(() => ({ land: false, error }));
 		const { store, lease } = await setup(gh);
@@ -888,37 +903,45 @@ describe("postWithState", () => {
 		for (const sent of gh.created) expect(JSON.stringify(sent)).toBe(before);
 	});
 
-	it("a posting_unknown record without a deadline opens one fresh window instead of looping hot", async () => {
+	it("a posting_unknown record past its deadline posts once more", async () => {
 		const gh = fakeGithub();
-		const inner = createMemoryRunStore();
-		const store: RunStore = {
-			...inner,
-			get: async (runId) => {
-				const record = await inner.get(runId);
-				if (record?.state !== "posting_unknown") return record;
-				const { lookupDeadline: _drop, ...rest } = record;
-				return rest;
-			},
-		};
-		const lease = await inner.acquireLease(RUN, "w", 600_000);
-		if (!lease) throw new Error("lease expected");
-		await inner.put(RUN, { state: "collected", updatedAt: T0 }, lease);
-		await storeSubmission(gh.deps, inner, lease, RUN, submission());
-		const base = await inner.get(RUN);
+		const { store, lease } = await setup(gh);
+		const base = await store.get(RUN);
 		if (!base) throw new Error("record expected");
-		await inner.put(
+		await store.put(
 			RUN,
-			{ ...base, state: "posting_unknown", attempts: 1, lookupDeadline: 1 },
+			{
+				...base,
+				state: "posting_unknown",
+				attempts: 1,
+				lookupDeadline: T0 + 50,
+			},
 			lease,
 		);
-		const result = await step(gh, store, lease, T0 + 100);
-		expect(result).toEqual({
-			status: "pending",
-			retryAtMs: T0 + 100 + 15_000,
-			reason: "lookup_window",
-		});
+		expect((await step(gh, store, lease, T0 + 100)).status).toBe("posted");
+		expect(gh.calls()).toBe(1);
+	});
+
+	it("rejects a posting_unknown record without a deadline as corrupt before any lookup or POST", async () => {
+		const gh = fakeGithub();
+		const kv = createFakeKv();
+		const store = createKvRunStore(kv);
+		const lease = await store.acquireLease(RUN, "w", 600_000);
+		if (!lease) throw new Error("lease expected");
+		await store.put(RUN, { state: "collected", updatedAt: T0 }, lease);
+		await storeSubmission(gh.deps, store, lease, RUN, submission());
+		const base = await store.get(RUN);
+		if (!base) throw new Error("record expected");
+		await store.put(
+			RUN,
+			{ ...base, state: "posting_unknown", attempts: 1 },
+			lease,
+		);
+		await expect(step(gh, store, lease, T0 + 100)).rejects.toBeInstanceOf(
+			CorruptRunRecordError,
+		);
+		expect(gh.lookups).toHaveLength(0);
 		expect(gh.calls()).toBe(0);
-		expect((await inner.get(RUN))?.lookupDeadline).toBe(T0 + 100 + 600_000);
 	});
 
 	it("posted clears the lookup deadline", async () => {
