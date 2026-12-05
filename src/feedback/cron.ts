@@ -12,6 +12,8 @@ export async function pollFeedbackRequest(opts: {
 	secret: string | undefined;
 	feedbackEnabled: boolean;
 	buildDeps: () => PollDeps;
+	/** How long the poll may keep starting comments; the rest of the function limit is left for pruning and the caller's follow-up work. */
+	budgetMs?: number;
 }): Promise<{ status: number; body: unknown }> {
 	if (!opts.feedbackEnabled) {
 		return { status: 200, body: { skipped: "FEEDBACK_ENABLED is not true" } };
@@ -23,7 +25,13 @@ export async function pollFeedbackRequest(opts: {
 	// (KV unreachable, missing env, installation auth) reach here. Keep the status+body
 	// contract instead of letting the cron function 500 with a raw stack trace.
 	try {
-		const result = await runFeedbackPoll(opts.buildDeps());
+		const deps = opts.buildDeps();
+		const result = await runFeedbackPoll({
+			...deps,
+			deadlineMs:
+				deps.deadlineMs ??
+				(opts.budgetMs === undefined ? undefined : Date.now() + opts.budgetMs),
+		});
 		return { status: 200, body: result };
 	} catch (err) {
 		console.error("feedback cron: poll failed", { err });

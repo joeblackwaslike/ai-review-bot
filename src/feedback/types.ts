@@ -38,6 +38,8 @@ export interface PostedCommentRecord {
 	expiresAtMs: number;
 	/** Latest verdict we have already recorded per reactor login — for idempotent diffs. */
 	lastSeenReactions: Record<string, Verdict>;
+	/** When the poll last read this comment's reactions; the poll serves the longest-unpolled records first. */
+	lastPolledAtMs?: number;
 }
 
 /** An append-only verdict observation, denormalized so the events log is self-contained. */

@@ -4,6 +4,9 @@ import type { FeedbackEvent, PostedCommentRecord, Verdict } from "./types.js";
 
 const POLL_SET = "fb:poll";
 const EVENTS_LIST = "fb:events";
+const READ_CONCURRENCY = 25;
+const DEL_BATCH = 200;
+const PRUNE_LIMIT = 2000;
 
 function ref(provider: string, commentId: number): string {
 	return `${provider}:${commentId}`;
@@ -47,12 +50,16 @@ export async function listActiveComments(
 ): Promise<PostedCommentRecord[]> {
 	const refs = await kv.zrangebyscore(POLL_SET, nowMs, "+inf");
 	const out: PostedCommentRecord[] = [];
-	for (const r of refs) {
-		const sep = r.indexOf(":");
-		const provider = r.slice(0, sep);
-		const commentId = Number(r.slice(sep + 1));
-		const raw = await kv.get(cmtKey(provider, commentId));
-		if (raw) out.push(normalizeRecord(JSON.parse(raw)));
+	for (let i = 0; i < refs.length; i += READ_CONCURRENCY) {
+		const raws = await Promise.all(
+			refs.slice(i, i + READ_CONCURRENCY).map((r) => {
+				const sep = r.indexOf(":");
+				return kv.get(cmtKey(r.slice(0, sep), Number(r.slice(sep + 1))));
+			}),
+		);
+		for (const raw of raws) {
+			if (raw) out.push(normalizeRecord(JSON.parse(raw)));
+		}
 	}
 	return out;
 }
@@ -63,7 +70,11 @@ export async function markPolled(
 	lastSeenReactions: Record<string, Verdict>,
 	nowMs: number,
 ): Promise<void> {
-	const updated: PostedCommentRecord = { ...record, lastSeenReactions };
+	const updated: PostedCommentRecord = {
+		...record,
+		lastSeenReactions,
+		lastPolledAtMs: nowMs,
+	};
 	await kv.set(
 		cmtKey(record.provider, record.commentId),
 		JSON.stringify(updated),
@@ -80,10 +91,17 @@ export async function appendFeedbackEvent(
 
 /** Remove comments whose expiry is strictly before now (score < now). Returns count removed. */
 export async function prune(kv: KvClient, nowMs: number): Promise<number> {
-	const expired = await kv.zrangebyscore(POLL_SET, "-inf", `(${nowMs}`);
-	for (const r of expired) {
-		const sep = r.indexOf(":");
-		await kv.del(cmtKey(r.slice(0, sep), Number(r.slice(sep + 1))));
+	const expired = (await kv.zrangebyscore(POLL_SET, "-inf", `(${nowMs}`)).slice(
+		0,
+		PRUNE_LIMIT,
+	);
+	for (let i = 0; i < expired.length; i += DEL_BATCH) {
+		await kv.del(
+			...expired.slice(i, i + DEL_BATCH).map((r) => {
+				const sep = r.indexOf(":");
+				return cmtKey(r.slice(0, sep), Number(r.slice(sep + 1)));
+			}),
+		);
 	}
 	return kv.zremrangebyscore(POLL_SET, "-inf", `(${nowMs}`);
 }

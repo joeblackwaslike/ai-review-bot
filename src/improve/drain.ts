@@ -72,6 +72,8 @@ export function parseEvents(raw: string[]): {
 	return { events, malformed };
 }
 
+const INSERT_CONCURRENCY = 20;
+
 /** Copy the KV event buffer into the corpus.
  *
  * Read-only against KV: the list is not trimmed here. Every write is keyed, so
@@ -90,8 +92,16 @@ export async function drainKvEvents(deps: {
 	const raw = await deps.kv.lrange(EVENTS_LIST, 0, limit - 1);
 	const { events, malformed } = parseEvents(raw);
 	let inserted = 0;
-	for (const event of events) {
-		inserted += await insertRawFeedback(deps.db, mapKvEventToRaw(event));
+	for (let i = 0; i < events.length; i += INSERT_CONCURRENCY) {
+		const settled = await Promise.allSettled(
+			events
+				.slice(i, i + INSERT_CONCURRENCY)
+				.map((event) => insertRawFeedback(deps.db, mapKvEventToRaw(event))),
+		);
+		for (const result of settled) {
+			if (result.status === "rejected") throw result.reason;
+			inserted += result.value;
+		}
 	}
 	return { read: raw.length, inserted, malformed };
 }
