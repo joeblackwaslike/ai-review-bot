@@ -1,5 +1,5 @@
 import { type Finding, FindingsFileSchema } from "./protocol.js";
-import { sanitizeText } from "./sanitize.js";
+import { sanitizeText, unfenceUnclosed } from "./sanitize.js";
 
 /** The sandbox output cannot be used and the run must fall back. */
 export class RunRejectedError extends Error {
@@ -57,7 +57,8 @@ function anchored(finding: Finding, trusted: TrustedDiff): boolean {
 /**
  * Checks hostile sandbox output against the orchestrator's own view of the PR.
  * Findings with a path outside the PR or a line off the RIGHT side of the
- * diff are dropped and counted, as are findings past the count cap; accepted
+ * diff are dropped and counted, as are findings whose sanitized text is empty,
+ * duplicates (same path, line and text) and findings past the count cap; accepted
  * text is sanitized and capped. Throws `RunRejectedError` when the file fails
  * its schema or when findings were submitted and none survive, so an emptied
  * run is never reported clean. Returns only findings: no other field of the
@@ -74,16 +75,21 @@ export function validateFindings(
 	}
 	const submitted = parsed.data.findings;
 	const accepted: Finding[] = [];
+	const seen = new Set<string>();
 	for (const finding of submitted) {
 		if (accepted.length >= limits.maxFindings) break;
 		if (!anchored(finding, trusted)) continue;
-		accepted.push({
-			...finding,
-			text: capText(
-				sanitizeText(finding.text.slice(0, limits.maxTextChars)),
+		const text = unfenceUnclosed(
+			capText(
+				sanitizeText(finding.text.slice(0, limits.maxTextChars)).trim(),
 				limits.maxTextChars,
 			),
-		});
+		).trim();
+		if (text === "") continue;
+		const key = JSON.stringify([finding.path, finding.line, text]);
+		if (seen.has(key)) continue;
+		seen.add(key);
+		accepted.push({ ...finding, text });
 	}
 	if (submitted.length > 0 && accepted.length === 0) {
 		throw new RunRejectedError("every finding was rejected");

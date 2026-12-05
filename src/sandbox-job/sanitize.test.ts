@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { readMetadataValue } from "../review-metadata.js";
-import { sanitizeText } from "./sanitize.js";
+import { sanitizeText, unfenceUnclosed } from "./sanitize.js";
+
+const withoutEscapes = (text: string): string => text.replace(/\\[\\[\]]/g, "");
 
 const hostile = [
 	"@octocat please look",
@@ -55,9 +57,11 @@ describe("sanitizeText", () => {
 	});
 
 	it("keeps ordinary prose and github links", () => {
-		const text = "Use `a[0]` here; see https://github.com/o/r/pull/1 for more.";
-
-		expect(sanitizeText(text)).toBe(text);
+		expect(
+			sanitizeText(
+				"Use `a[0]` here; see https://github.com/o/r/pull/1 for more.",
+			),
+		).toBe("Use `a\\[0\\]` here; see https://github.com/o/r/pull/1 for more.");
 	});
 
 	it("keeps only the label of a markdown link", () => {
@@ -131,5 +135,66 @@ describe("sanitizeText", () => {
 		for (const key of ["sha", "model", "review", "reviewer", "agents"]) {
 			expect(readMetadataValue(out, key)).toBeUndefined();
 		}
+	});
+
+	it.each([
+		"[a\\]](//evil.com/x)",
+		"[`]`](//evil.com/x)",
+		"[[[x]]](//evil.com)",
+		"[[x](//evil.com)](v)",
+		"[click][a\\]b]\n\n[a\\]b]: //evil.com",
+		"[a\nb]: //evil.com",
+		"[a][b]\n\n[b]: //evil.com",
+		"[a\\\\]](//evil.com)",
+	])("leaves no unescaped bracket to build a link from %j", (text) => {
+		const out = sanitizeText(text);
+
+		expect(withoutEscapes(out)).not.toMatch(/[[\]]/);
+	});
+
+	it("escapes brackets in ordinary text instead of dropping them", () => {
+		expect(sanitizeText("Use a[0] here")).toBe("Use a\\[0\\] here");
+	});
+
+	it.each([
+		["GH-123", /GH-\d/i],
+		["gh-9", /GH-\d/i],
+		["fixes #123", /#\d/],
+		["org/repo#45", /#\d/],
+		["&amp;#60;", /#\d/],
+		["see deadbeef", /[0-9a-f]{7}/i],
+		["a".repeat(40), /[0-9a-f]{7}/i],
+		["commit 0123456789abcdef0123456789abcdef01234567 broke", /[0-9a-f]{7}/i],
+	])("defangs the autolink in %j", (text, pattern) => {
+		expect(sanitizeText(text)).not.toMatch(pattern);
+	});
+
+	it("removes control characters and invisible lookalikes but keeps newlines", () => {
+		const out = sanitizeText("a\u0000b\u0007c\u001b[31md\u3164e\u2800f\tg\nh");
+
+		expect(out).toBe("abc\\[31mdef\tg\nh");
+	});
+
+	it.each([
+		"```ts\ncode",
+		"~~~\ncode",
+		"````\ncode\n```",
+		"> ```\ncode",
+		"- ```\n  code",
+	])("neutralizes the unclosed fence in %j", (text) => {
+		expect(sanitizeText(text)).not.toMatch(/^[ \t>-]*(?:`{3,}|~{3,})/m);
+	});
+
+	it("keeps a closed fence and a fence-like line inside one", () => {
+		const text = "```ts\nconst a = 1;\n```\nafter";
+
+		expect(sanitizeText(text)).toContain("```ts\nconst a = 1;\n```");
+		expect(unfenceUnclosed("```\n~~~\nx\n```")).toBe("```\n~~~\nx\n```");
+	});
+
+	it("unfenceUnclosed is idempotent", () => {
+		const once = unfenceUnclosed("```\nx");
+
+		expect(unfenceUnclosed(once)).toBe(once);
 	});
 });

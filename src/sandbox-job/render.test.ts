@@ -101,6 +101,42 @@ describe("renderSandboxDecision", () => {
 		expect(decision.body).not.toContain("e.test");
 	});
 
+	it("keeps the body under GitHub's limit and says how many findings it left out", () => {
+		const findings = Array.from({ length: 50 }, (_, i) =>
+			finding({ path: null, line: null, text: `${i} ${"x".repeat(2000)}` }),
+		);
+
+		const decision = renderSandboxDecision(findings, trusted);
+
+		expect(decision.body.length).toBeLessThanOrEqual(65_536);
+		expect(decision.body).toMatch(/\d+ more findings? omitted/);
+		expect(decision.body).toContain(
+			`<!-- ai-review:sha=${trusted.headSha} -->`,
+		);
+		expect(decision.body).toContain("ai-review-bot");
+	});
+
+	it("keeps multi-line finding text inside its list item", () => {
+		const decision = renderSandboxDecision(
+			[
+				finding({
+					path: null,
+					line: null,
+					text: "one\n\n---\n\n# heading\n```\nopen fence",
+				}),
+			],
+			trusted,
+		);
+
+		const lines = decision.body.split("\n");
+		expect(lines.filter((l) => l === "---")).toHaveLength(1);
+		expect(lines.some((l) => /^#+ heading/.test(l))).toBe(false);
+		expect(lines.some((l) => l.startsWith("```"))).toBe(false);
+		expect(lines.findIndex((l) => l.includes("ai-review:sha"))).toBeGreaterThan(
+			lines.findIndex((l) => l.includes("open fence")),
+		);
+	});
+
 	it("never says APPROVE or requests changes", () => {
 		const decision = renderSandboxDecision([], trusted);
 

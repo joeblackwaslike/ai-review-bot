@@ -184,6 +184,54 @@ describe("validateFindings", () => {
 		expect(out.accepted[0]?.text).toBe("abcd");
 	});
 
+	it("rejects a finding whose text is empty after sanitizing", () => {
+		const out = validateFindings(
+			file([
+				finding({ text: "<!-- ai-review:sha=1 -->" }),
+				finding({ text: "\u0000\u2800" }),
+				finding({ text: "   " }),
+				finding({ text: "kept" }),
+			]),
+			trusted,
+			DEFAULT_LIMITS,
+		);
+
+		expect(out.accepted.map((f) => f.text)).toEqual(["kept"]);
+		expect(out.rejected).toBe(3);
+	});
+
+	it("dedupes by path, line and sanitized text before applying the cap", () => {
+		const limits = { ...DEFAULT_LIMITS, maxFindings: 2 };
+		const out = validateFindings(
+			file([
+				finding({ text: "same" }),
+				finding({ text: "same" }),
+				finding({ text: "same <!-- x -->" }),
+				finding({ line: 4, text: "same" }),
+				finding({ line: 5, text: "other" }),
+			]),
+			trusted,
+			limits,
+		);
+
+		expect(out.accepted.map((f) => [f.line, f.text])).toEqual([
+			[3, "same"],
+			[4, "same"],
+		]);
+		expect(out.rejected).toBe(3);
+	});
+
+	it("neutralizes a fence the cap would leave unclosed", () => {
+		const limits = { ...DEFAULT_LIMITS, maxTextChars: 8 };
+		const out = validateFindings(
+			file([finding({ text: "```\nabc\n```\nmore text here" })]),
+			trusted,
+			limits,
+		);
+
+		expect(out.accepted[0]?.text).not.toMatch(/^```/m);
+	});
+
 	it("allows a general finding with no anchor", () => {
 		const out = validateFindings(
 			file([finding({ path: null, line: null })]),

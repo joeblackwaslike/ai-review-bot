@@ -15,6 +15,51 @@ const SUGGESTION_FENCE = new RegExp(
 );
 const REFERENCE_IMAGE = /!(?=\[)/g;
 const MENTION = /@(?=[\w-])/g;
+const CONTROLS = /[^\P{Cc}\n\t]/gu;
+const INVISIBLES = /[\u3164\u2800\u115f\u1160\u17b4\u17b5\uffa0]/g;
+const BRACKET_RUN = /(\\*)([[\]])/g;
+const ISSUE_NUMBER = /#(?=\d)/g;
+const GH_REFERENCE = /\bgh-(?=\d)/gi;
+const HEX_SHA = /\b[0-9a-f]{7,40}\b/gi;
+const FENCE_LINE = new RegExp(String.raw`^(${CONTAINER})(\x60{3,}|~{3,})(.*)$`);
+
+/**
+ * Turns an opening code fence that never closes into plain text, so the
+ * markers and footer a caller writes after the text cannot be swallowed into
+ * a code block. Closed fences are left alone. Only ever shortens the text, so
+ * it is idempotent and safe to apply again after a length cap.
+ */
+export function unfenceUnclosed(text: string): string {
+	const next = unfenceOnce(text);
+	return next === text ? text : unfenceUnclosed(next);
+}
+
+function unfenceOnce(text: string): string {
+	const lines = text.split("\n");
+	let open: { index: number; char: string; length: number } | null = null;
+	lines.forEach((line, index) => {
+		const match = FENCE_LINE.exec(line);
+		if (!match) return;
+		const [, , fence = "", rest = ""] = match;
+		const char = fence[0] ?? "";
+		if (open) {
+			if (
+				char === open.char &&
+				fence.length >= open.length &&
+				rest.trim() === ""
+			) {
+				open = null;
+			}
+			return;
+		}
+		if (char === "`" && rest.includes("`")) return;
+		open = { index, char, length: fence.length };
+	});
+	if (!open) return text;
+	const { index } = open;
+	lines[index] = (lines[index] ?? "").replace(/(\x60{3,}|~{3,})/, "");
+	return lines.join("\n");
+}
 
 /** Longest text `sanitizeText` returns, before the escaping it applies. */
 export const MAX_SANITIZED_INPUT = MAX_EVIDENCE_INPUT;
@@ -32,15 +77,27 @@ export const MAX_SANITIZED_INPUT = MAX_EVIDENCE_INPUT;
  * apply it once, to raw text.
  */
 export function sanitizeText(text: string): string {
-	return neutralizeEvidenceMarkup(
-		text
-			.slice(0, MAX_SANITIZED_INPUT)
-			.normalize("NFKC")
-			.replace(/\p{Cf}/gu, "")
-			.replace(HTML_COMMENT, "")
-			.replace(REFERENCE_DEFINITION, "")
-			.replace(SUGGESTION_FENCE, "$1text"),
-	)
-		.replace(MENTION, "@\u200b")
-		.replace(REFERENCE_IMAGE, "!\u200b");
+	return unfenceUnclosed(
+		neutralizeEvidenceMarkup(
+			text
+				.slice(0, MAX_SANITIZED_INPUT)
+				.normalize("NFKC")
+				.replace(/\p{Cf}/gu, "")
+				.replace(CONTROLS, "")
+				.replace(INVISIBLES, "")
+				.replace(HTML_COMMENT, "")
+				.replace(REFERENCE_DEFINITION, "")
+				.replace(SUGGESTION_FENCE, "$1text"),
+		)
+			.replace(MENTION, "@\u200b")
+			.replace(ISSUE_NUMBER, "#\u200b")
+			.replace(GH_REFERENCE, (m) => `${m}\u200b`)
+			.replace(HEX_SHA, (m) => m.replace(/.{6}/g, "$&\u200b"))
+			.replace(REFERENCE_IMAGE, "!\u200b")
+			.replace(
+				BRACKET_RUN,
+				(_, slashes: string, bracket: string) =>
+					`${slashes}${slashes}\\${bracket}`,
+			),
+	);
 }

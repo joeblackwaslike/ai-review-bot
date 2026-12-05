@@ -5,7 +5,7 @@ import {
 } from "../review.js";
 import type { ReviewerId } from "../reviewer-id.js";
 import type { Finding } from "./protocol.js";
-import { sanitizeText } from "./sanitize.js";
+import { sanitizeText, unfenceUnclosed } from "./sanitize.js";
 
 /** Facts the orchestrator holds itself. The sandbox supplies none of them. */
 export interface TrustedInputs {
@@ -17,8 +17,31 @@ export interface TrustedInputs {
 	validLinesByPath: Map<string, Set<number>>;
 }
 
+const MAX_GENERAL_CHARS = 60_000;
+
 const line = (finding: Finding): string =>
-	`${severityBadge(finding.severity)} ${finding.text}`;
+	`${severityBadge(finding.severity)} ${unfenceUnclosed(finding.text)}`;
+
+const bullet = (finding: Finding): string =>
+	`- ${line(finding).replaceAll("\n", "\n  ")} (${sanitizeText(finding.agent)})`;
+
+function generalBlock(general: Finding[]): string[] {
+	const kept: string[] = [];
+	let used = 0;
+	for (const finding of general) {
+		const item = bullet(finding);
+		if (used + item.length + 1 > MAX_GENERAL_CHARS) break;
+		kept.push(item);
+		used += item.length + 1;
+	}
+	const omitted = general.length - kept.length;
+	if (omitted > 0) {
+		kept.push(
+			`- ${omitted} more finding${omitted === 1 ? "" : "s"} omitted to fit GitHub's size limit.`,
+		);
+	}
+	return kept.length > 0 ? [kept.join("\n")] : [];
+}
 
 /**
  * Renders validated sandbox findings as a COMMENT-only review. The event is
@@ -61,13 +84,7 @@ export function renderSandboxDecision(
 	const body = [
 		`### ${trusted.commentPrefix}`,
 		summary,
-		...(general.length > 0
-			? [
-					general
-						.map((f) => `- ${line(f)} (${sanitizeText(f.agent)})`)
-						.join("\n"),
-				]
-			: []),
+		...generalBlock(general),
 		[
 			`<!-- ai-review:sha=${trusted.headSha} -->`,
 			`<!-- ai-review:reviewer=${trusted.reviewer} -->`,
