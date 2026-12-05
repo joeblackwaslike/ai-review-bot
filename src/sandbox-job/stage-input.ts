@@ -10,6 +10,15 @@ export type AgentStageSource = Omit<
 	"auth" | "openTools" | "toolSessions"
 >;
 
+type LiveField =
+	| "auth"
+	| "openTools"
+	| "toolSessions"
+	| "octokit"
+	| "getKv"
+	| "recordDiscards"
+	| "repoNote";
+
 type WireRepoOverrides = Omit<
 	RepoOverrides,
 	"disabledSkills" | "repoDisabledSkills"
@@ -29,12 +38,24 @@ export type AgentStageInput = Omit<
 	pricing: PriceTable;
 };
 
-/** Converts a stage source to its wire form. */
+/** Converts a stage source to its wire form. Credentials, callbacks and live clients are dropped by name, so passing a full runtime context cannot leak them. */
 export function toAgentStageInput(
 	source: AgentStageSource,
 	pricing: PriceTable,
 ): AgentStageInput {
-	const { resolvedKeys, resolvedNowIds, repoOverrides, ...rest } = source;
+	const {
+		resolvedKeys,
+		resolvedNowIds,
+		repoOverrides,
+		auth: _auth,
+		openTools: _openTools,
+		toolSessions: _toolSessions,
+		octokit: _octokit,
+		getKv: _getKv,
+		recordDiscards: _recordDiscards,
+		repoNote: _repoNote,
+		...rest
+	}: AgentStageSource & Partial<Record<LiveField, unknown>> = source;
 	return {
 		...rest,
 		resolvedKeys: [...resolvedKeys],

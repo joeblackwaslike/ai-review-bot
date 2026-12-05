@@ -113,6 +113,40 @@ describe("AgentStageInput", () => {
 		expect(Object.keys(wire)).not.toContain("toolSessions");
 	});
 
+	it("drops every live field even when a full runtime context is passed", () => {
+		const live = {
+			...source,
+			auth: {
+				mode: "api-key",
+				provider: "anthropic",
+				apiKey: "sk-secret-1234567890",
+			},
+			openTools: async () => null,
+			toolSessions: [
+				{ env: { marker: "session-env" }, dispose: async () => {} },
+			],
+			octokit: { token: "gh-secret-token" },
+			getKv: () => ({ token: "kv-secret-token" }),
+			recordDiscards: async () => {},
+			repoNote: "note",
+		};
+
+		const json = JSON.stringify(toAgentStageInput(live, pricing));
+
+		for (const leaked of [
+			"sk-secret",
+			"gh-secret",
+			"kv-secret",
+			"session-env",
+			"auth",
+			"toolSessions",
+			"octokit",
+			"repoNote",
+		]) {
+			expect(json).not.toContain(leaked);
+		}
+	});
+
 	it("binds the tool opener the job supplies", async () => {
 		const openTools = async () => null;
 		const rebuilt = rebuildAgentStageContext(

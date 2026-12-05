@@ -2845,8 +2845,6 @@ export interface ReviewedStage {
 	pending: string[];
 	model: string;
 	cost: number | undefined;
-	/** Every billed request by model label, so a caller can price it with its own rates. */
-	usageByModel: Record<string, TokenUsage[]>;
 	finalEvent: "COMMENT" | "REQUEST_CHANGES" | "APPROVE";
 	summary: string;
 	generalFindings: ModelReview["general_findings"];
@@ -2885,14 +2883,20 @@ export type AgentStageResult = (
 	| { kind: "skip"; verdict: ReviewState["event"] | null }
 	| { kind: "decision"; decision: ReviewDecision }
 	| ReviewedStage
-) & { discards: Discard[] };
+) & {
+	discards: Discard[];
+	/** Every billed request by model label, on every kind, so a caller can price the whole run. */
+	usageByModel: Record<string, TokenUsage[]>;
+};
 
 /** Thrown when the agent stage fails, so the caller can still record the
- * findings the run discarded before it failed. `cause` is the original error. */
+ * findings the run discarded and price the requests it billed before it
+ * failed. `cause` is the original error. */
 export class AgentStageFailure extends Error {
 	constructor(
 		cause: unknown,
 		readonly discards: Discard[],
+		readonly usageByModel: Record<string, TokenUsage[]>,
 	) {
 		super(cause instanceof Error ? cause.message : String(cause), { cause });
 		this.name = "AgentStageFailure";
@@ -2905,10 +2909,15 @@ export async function runReviewAgents(
 	context: AgentStageContext,
 ): Promise<AgentStageResult> {
 	const discards: Discard[] = [];
+	const usage = new Map<string, TokenUsage[]>();
 	try {
-		return { ...(await runStage(context, discards)), discards };
+		return {
+			...(await runStage(context, discards, usage)),
+			discards,
+			usageByModel: Object.fromEntries(usage),
+		};
 	} catch (error) {
-		throw new AgentStageFailure(error, discards);
+		throw new AgentStageFailure(error, discards, Object.fromEntries(usage));
 	}
 }
 
@@ -2920,6 +2929,7 @@ type StageOutput =
 async function runStage(
 	context: AgentStageContext,
 	discards: Discard[],
+	usageByModel: Map<string, TokenUsage[]>,
 ): Promise<StageOutput> {
 	const {
 		files,
@@ -3352,7 +3362,6 @@ async function runStage(
 	const quotaExhausted: ModelSelection["provider"][] = [];
 	const skipped: string[] = [];
 	const errored: string[] = [];
-	const usageByModel = new Map<string, TokenUsage[]>();
 	const bill = (model: string, usage: TokenUsage) => {
 		const requests = usageByModel.get(model) ?? [];
 		requests.push({
@@ -4027,7 +4036,6 @@ async function runStage(
 		pending,
 		model: reviewModelLabel,
 		cost,
-		usageByModel: Object.fromEntries(usageByModel),
 		finalEvent,
 		summary,
 		generalFindings: modelReview.general_findings,
