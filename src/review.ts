@@ -2882,6 +2882,16 @@ export type AgentStageContext = Omit<
 	toolSessions: ToolSession[];
 };
 
+/** One inline comment that survived anchoring, before it is rendered to markdown. */
+export interface InlineFinding {
+	path: string;
+	line: number;
+	severity: Severity;
+	title: string;
+	body: string;
+	skills: string[];
+}
+
 export interface ReviewedStage {
 	kind: "reviewed";
 	pending: string[];
@@ -2891,6 +2901,8 @@ export interface ReviewedStage {
 	summary: string;
 	generalFindings: ModelReview["general_findings"];
 	reviewComments: ReviewComment[];
+	/** The posted inline comments as data: where, how severe, what it says and which skills raised it. */
+	inlineFindings: InlineFinding[];
 	droppedComments: ModelInlineComment[];
 	overflowCount: number;
 	validLines: Map<string, Set<number>>;
@@ -4071,6 +4083,26 @@ async function runStage(
 
 	const cost = sumCost(usageByModel);
 
+	const inlineByKey = new Map(
+		modelReview.inline_comments.map((c) => [commentKey(c), c]),
+	);
+	const inlineFindings = reviewComments.flatMap((rc): InlineFinding[] => {
+		const key = postedCommentKey(rc);
+		const source = inlineByKey.get(key);
+		return source
+			? [
+					{
+						path: rc.path,
+						line: rc.line,
+						severity: source.severity,
+						title: source.title,
+						body: source.body,
+						skills: [...(skillsByKey.get(key) ?? [])],
+					},
+				]
+			: [];
+	});
+
 	const hasP0 =
 		modelReview.general_findings.some((f) => f.severity === "P0") ||
 		modelReview.inline_comments.some((c) => c.severity === "P0") ||
@@ -4084,6 +4116,7 @@ async function runStage(
 		summary,
 		generalFindings: modelReview.general_findings,
 		reviewComments,
+		inlineFindings,
 		droppedComments: dropped,
 		overflowCount: overflowComments.filter((c) => !isBlocking(c)).length,
 		validLines,
