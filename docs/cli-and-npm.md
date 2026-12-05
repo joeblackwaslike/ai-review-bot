@@ -35,7 +35,7 @@ The `/code-review` slash command (in `.claude/commands/`) wraps this CLI with th
 
 ## What the audit does
 
-The audit mode fetches every code file in a repository at a given ref, batches them into 150 KB chunks, and runs all five review agents on each batch. Findings are merged, deduplicated, and posted as a GitHub issue in the target repo. It runs against the entire codebase, not just a diff.
+The audit mode fetches every code file in a repository at a given ref, batches them into 150 KB chunks, and runs all five review agents on each batch. Findings are merged, deduplicated, and posted as a GitHub issue in the target repo. It runs against the entire codebase, not just a diff. The audit exits non-zero when no file could be fetched or when every review agent failed. A partial failure does not discard the report: files that failed to fetch, or whose whole batch had every agent fail, are warned about and listed under a "Not audited" section.
 
 Supported file extensions: `.ts`, `.tsx`, `.js`, `.jsx`, `.mjs`, `.cjs`, `.py`, `.go`, `.rs`, `.rb`, `.java`, `.cs`, `.cpp`, `.c`, `.h`, `.swift`, `.kt`.
 
@@ -101,7 +101,7 @@ Running agents over 3 batch(es)...
 Audit issue created: https://github.com/joeblackwaslike/my-project/issues/47
 ```
 
-With `--dry-run`, the report is printed to stdout instead of posted as an issue.
+With `--dry-run`, the report is printed to stdout instead of posted as an issue. When some files could not be audited, the report ends with a `### Not audited` section (capped at 50 paths) and empty or over-1 MB files are listed there as skipped, so a run with no findings but unaudited files never prints a plain "No findings."
 
 ## GitHub Action
 

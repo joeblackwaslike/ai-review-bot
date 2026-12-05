@@ -126,8 +126,8 @@ export async function runAuditPass(opts: {
 	 * an `agentsSucceeded === 0` failure check on this being nonzero first,
 	 * or an empty-but-valid pass misreports as "every agent failed". */
 	agentsAttempted: number;
-	/** Batches where every agent failed. Their files got no review coverage even when other batches succeeded. */
-	failedBatches: number;
+	/** Paths in batches where every agent failed. They got no review coverage even when other batches succeeded. */
+	failedFiles: string[];
 	agentReviews: { skill: string; review: ModelReview }[];
 	/** Tokens per skill (same names as `agentReviews`); values sum to `usage`. */
 	usageBySkill: Record<string, PassUsage>;
@@ -159,7 +159,7 @@ export async function runAuditPass(opts: {
 	};
 	let agentsSucceeded = 0;
 	let agentsAttempted = 0;
-	let failedBatches = 0;
+	const failedFiles: string[] = [];
 
 	const batches = batchFiles(files);
 	const deadline = tools ? { atMs: Date.now() + AGENT_DEADLINE_MS } : undefined;
@@ -243,7 +243,7 @@ export async function runAuditPass(opts: {
 		}
 		agentsSucceeded += batchSucceeded;
 		if (batchSucceeded === 0) {
-			failedBatches += 1;
+			failedFiles.push(...batch.map((f) => f.path));
 			console.error(
 				`  Batch ${batchIdx + 1}/${batches.length}: every agent failed (0/${outcomes.length} succeeded) — its ${batch.length} file(s) got no real review coverage this batch.`,
 			);
@@ -263,11 +263,23 @@ export async function runAuditPass(opts: {
 		usage,
 		agentsSucceeded,
 		agentsAttempted,
-		failedBatches,
+		failedFiles,
 		agentReviews,
 		usageBySkill,
 		agentRuns,
 	};
+}
+
+const PATH_LIST_CAP = 50;
+
+function cleanPath(p: string): string {
+	return p.replace(/[`\p{Cc}]/gu, "");
+}
+
+function listPaths(paths: string[]): string {
+	const shown = paths.slice(0, PATH_LIST_CAP).map(cleanPath).join(", ");
+	const more = paths.length - PATH_LIST_CAP;
+	return more > 0 ? `${shown} and ${more} more` : shown;
 }
 
 export async function auditRepo({
@@ -320,6 +332,8 @@ export async function auditRepo({
 	const FETCH_BATCH_SIZE = 20;
 	const files: AuditFile[] = [];
 	const unfetched: string[] = [];
+	const skipped: string[] = [];
+	let firstFetchError: string | undefined;
 
 	for (let i = 0; i < blobPaths.length; i += FETCH_BATCH_SIZE) {
 		const slice = blobPaths.slice(i, i + FETCH_BATCH_SIZE);
@@ -343,20 +357,29 @@ export async function auditRepo({
 			}),
 		);
 		for (const [j, r] of results.entries()) {
-			if (r.status === "fulfilled" && r.value) files.push(r.value);
-			else unfetched.push(slice[j]);
+			if (r.status === "rejected") {
+				unfetched.push(slice[j]);
+				firstFetchError ??=
+					r.reason instanceof Error ? r.reason.message : String(r.reason);
+			} else if (r.value) files.push(r.value);
+			else skipped.push(slice[j]);
 		}
 	}
 
 	console.log(`Fetched ${files.length} files`);
-	if (unfetched.length > 0) {
+	if (skipped.length > 0) {
 		console.warn(
-			`Could not fetch ${unfetched.length} file(s), they were not audited: ${unfetched.join(", ")}`,
+			`${skipped.length} file(s) skipped (empty or too large): ${listPaths(skipped)}`,
 		);
 	}
-	if (files.length === 0 && blobPaths.length > 0) {
+	if (unfetched.length > 0) {
+		console.warn(
+			`Could not fetch ${unfetched.length} file(s), they were not audited (first error: ${firstFetchError}): ${listPaths(unfetched)}`,
+		);
+	}
+	if (files.length === 0 && unfetched.length > 0) {
 		throw new Error(
-			`Could not fetch any of the ${blobPaths.length} code file(s) in ${owner}/${repo}@${ref} — refusing to report this as a clean audit.`,
+			`Could not fetch any of the ${blobPaths.length} code file(s) in ${owner}/${repo}@${ref} (first error: ${firstFetchError}) — refusing to report this as a clean audit.`,
 		);
 	}
 
@@ -371,7 +394,7 @@ export async function auditRepo({
 		review: merged,
 		agentsSucceeded,
 		agentsAttempted,
-		failedBatches,
+		failedFiles,
 	} = await runAuditPass({
 		files,
 		selection,
@@ -383,18 +406,19 @@ export async function auditRepo({
 			`No review agent completed successfully (0/${agentsAttempted}) — refusing to report this as a clean audit. Check provider credentials/logs and retry.`,
 		);
 	}
-	if (failedBatches > 0) {
-		throw new Error(
-			`${failedBatches} batch(es) had every review agent fail, so some files got no review — refusing to report a partial audit as complete. Check provider credentials/logs and retry.`,
+	if (failedFiles.length > 0) {
+		console.warn(
+			`${failedFiles.length} file(s) got no review because every agent failed on their batch: ${listPaths(failedFiles)}`,
 		);
 	}
+	const notAudited = [...unfetched, ...failedFiles];
 	if (
 		merged.general_findings.length === 0 &&
 		merged.inline_comments.length === 0
 	) {
 		console.log(
-			unfetched.length > 0
-				? `No findings in ${files.length} audited file(s); ${unfetched.length} file(s) could not be fetched and were not audited: ${unfetched.join(", ")}`
+			notAudited.length > 0
+				? `No findings in the audited files; ${notAudited.length} file(s) were not audited: ${listPaths(notAudited)}`
 				: "No findings.",
 		);
 		return;
@@ -408,7 +432,8 @@ export async function auditRepo({
 		ref,
 		date,
 		fileCount: files.length,
-		unfetched,
+		notAudited,
+		skipped,
 	});
 
 	if (dryRun) {
@@ -433,7 +458,8 @@ function formatAuditIssue({
 	ref,
 	date,
 	fileCount,
-	unfetched = [],
+	notAudited = [],
+	skipped = [],
 }: {
 	merged: ModelReview;
 	owner: string;
@@ -441,7 +467,8 @@ function formatAuditIssue({
 	ref: string;
 	date: string;
 	fileCount: number;
-	unfetched?: string[];
+	notAudited?: string[];
+	skipped?: string[];
 }): string {
 	const lines: string[] = [
 		"## Code Audit Report",
@@ -477,15 +504,24 @@ function formatAuditIssue({
 		}
 	}
 
-	if (unfetched.length > 0) {
-		lines.push(
-			"",
-			"### Not audited",
-			"",
-			`These ${unfetched.length} file(s) could not be fetched:`,
-			"",
-			...unfetched.map((p) => `- \`${p}\``),
+	if (notAudited.length > 0 || skipped.length > 0) {
+		lines.push("", "### Not audited");
+		const section = (label: string, paths: string[]) => {
+			if (paths.length === 0) return;
+			const more = paths.length - PATH_LIST_CAP;
+			lines.push(
+				"",
+				`${label} (${paths.length}):`,
+				"",
+				...paths.slice(0, PATH_LIST_CAP).map((p) => `- \`${cleanPath(p)}\``),
+				...(more > 0 ? [`- and ${more} more`] : []),
+			);
+		};
+		section(
+			"Fetch failed or every review agent failed on their batch",
+			notAudited,
 		);
+		section("Skipped (empty or too large)", skipped);
 	}
 
 	lines.push(
@@ -573,23 +609,27 @@ export async function runLocalAudit(opts: {
 	const perProvider: Array<{ review: ModelReview; meta: AuditMeta }> = [];
 	let totalAgentsSucceeded = 0;
 	let totalAgentsAttempted = 0;
-	let totalFailedBatches = 0;
+	const failedFiles = new Set<string>();
 
 	for (const provider of PROVIDERS) {
 		const selection = routeModel(
 			{ additions: 0, deletions: 0, filePaths, labels: [] },
 			provider,
 		);
-		const { review, agentsSucceeded, agentsAttempted, failedBatches } =
-			await runAuditPass({
-				files,
-				selection,
-				extraInstructions,
-				meta,
-			});
+		const {
+			review,
+			agentsSucceeded,
+			agentsAttempted,
+			failedFiles: providerFailed,
+		} = await runAuditPass({
+			files,
+			selection,
+			extraInstructions,
+			meta,
+		});
 		totalAgentsSucceeded += agentsSucceeded;
 		totalAgentsAttempted += agentsAttempted;
-		totalFailedBatches += failedBatches;
+		for (const f of providerFailed) failedFiles.add(f);
 		providers.push({ provider, review });
 		perProvider.push({
 			review,
@@ -612,9 +652,9 @@ export async function runLocalAudit(opts: {
 		);
 	}
 
-	if (totalFailedBatches > 0) {
-		throw new Error(
-			`${totalFailedBatches} batch(es) had every review agent fail, so some files got no review — refusing to write a partial audit as complete. Check provider credentials/logs and retry.`,
+	if (failedFiles.size > 0) {
+		console.warn(
+			`${failedFiles.size} file(s) got no review because every agent failed on their batch: ${listPaths([...failedFiles])}`,
 		);
 	}
 
@@ -626,6 +666,7 @@ export async function runLocalAudit(opts: {
 		ref: meta.ref,
 		date: new Date().toISOString().slice(0, 10),
 		fileCount: files.length,
+		notAudited: [...failedFiles],
 	});
 	const artifacts = await writeArtifacts({
 		outDir: opts.outDir,
