@@ -6,20 +6,60 @@ import {
 	SET_IF_HELD,
 } from "../feedback/kv-scripts.js";
 import { newRunId } from "./run-id.js";
+import { storedSubmissionSchema } from "./submission.js";
 
-const recordSchema = z.object({
-	state: z.enum([
-		"created",
-		"running",
-		"collected",
-		"posting",
-		"posting_unknown",
-		"posted",
-		"cancelled",
-		"fallback",
-	]),
-	updatedAt: z.number(),
-});
+const NEEDS_SUBMISSION = new Set([
+	"posting",
+	"posting_unknown",
+	"failed",
+	"unresolved",
+]);
+
+const recordSchema = z
+	.object({
+		state: z.enum([
+			"created",
+			"running",
+			"collected",
+			"posting",
+			"posting_unknown",
+			"posted",
+			"cancelled",
+			"fallback",
+			"failed",
+			"unresolved",
+		]),
+		updatedAt: z.number(),
+		submission: storedSubmissionSchema.optional(),
+		attempts: z.number().int().min(0).optional(),
+		lookupDeadline: z.number().optional(),
+		postedReviewId: z.number().int().optional(),
+		rejectedStatus: z.number().int().optional(),
+		rescanScheduledFor: z.number().int().min(0).optional(),
+	})
+	.superRefine((record, ctx) => {
+		if (
+			record.state === "posting_unknown" &&
+			record.lookupDeadline === undefined
+		)
+			ctx.addIssue({
+				code: "custom",
+				path: ["lookupDeadline"],
+				message: "required",
+			});
+		if (NEEDS_SUBMISSION.has(record.state) && record.submission === undefined)
+			ctx.addIssue({
+				code: "custom",
+				path: ["submission"],
+				message: "required",
+			});
+		if (record.state === "posted" && record.postedReviewId === undefined)
+			ctx.addIssue({
+				code: "custom",
+				path: ["postedReviewId"],
+				message: "required",
+			});
+	});
 
 export type RunRecord = z.infer<typeof recordSchema>;
 export type RunState = RunRecord["state"];
