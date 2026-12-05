@@ -20,6 +20,10 @@ function assertTtl(ttlSeconds: number): void {
 		throw new Error("ERR invalid expire time: TTL must be a positive integer");
 }
 
+function assertScriptTtl(arg: string | undefined): void {
+	if (!/^[1-9]\d*$/.test(arg ?? "")) throw new Error("ERR invalid TTL");
+}
+
 function claimOwnedBy(raw: string | null, runId: string): boolean {
 	if (raw === null) return false;
 	try {
@@ -45,6 +49,7 @@ export function runFakeScript(
 	const [key = "", target = ""] = keys;
 	switch (script) {
 		case CLAIM_ACQUIRE: {
+			assertScriptTtl(args[2]);
 			const current = ops.get(key);
 			if (current === null) {
 				ops.set(key, args[1] ?? "", Number(args[2]));
@@ -56,6 +61,7 @@ export function runFakeScript(
 		case CLAIM_RELEASE:
 			return claimOwnedBy(ops.get(key), args[0] ?? "") ? ops.del(key) : 0;
 		case CLAIM_RENEW:
+			assertScriptTtl(args[1]);
 			return claimOwnedBy(ops.get(key), args[0] ?? "")
 				? ops.expire(key, Number(args[1]))
 				: 0;

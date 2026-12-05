@@ -57,9 +57,9 @@ export function createUpstashKv(): KvClient {
 				max as number | `(${number}` | "-inf" | "+inf",
 			),
 		set: (key, value, ttlSeconds) =>
-			ttlSeconds
-				? redis.set(key, value, { ex: ttlSeconds })
-				: redis.set(key, value),
+			ttlSeconds === undefined
+				? redis.set(key, value)
+				: redis.set(key, value, { ex: ttlSeconds }),
 		setNx: async (key, value, ttlSeconds) => {
 			// Upstash returns "OK" when the key was set and null when NX failed
 			// (already exists). Anything else is unexpected (API/version drift); we

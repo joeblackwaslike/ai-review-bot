@@ -139,6 +139,32 @@ describe.each(backends)("kv scripts ($name)", ({ enabled, make }) => {
 			expect(await kv.eval(CLAIM_RENEW, [legacy], ["a", "500"])).toBe(0);
 		});
 
+		it.each([
+			0, -1,
+		])("set with EX %i is rejected and writes nothing", async (ttl) => {
+			const kv = make();
+			const k = key();
+			await expect(kv.set(k, "v", ttl)).rejects.toThrow();
+			expect(await kv.get(k)).toBeNull();
+		});
+
+		it.each([
+			"0",
+			"-1",
+			"1.5",
+			"abc",
+		])("an invalid TTL %s on an already-owned claim is rejected and leaves it intact", async (ttl) => {
+			const kv = make();
+			const k = key();
+			await kv.eval(CLAIM_ACQUIRE, [k], ["a", claim("a"), "100"]);
+			await expect(
+				kv.eval(CLAIM_ACQUIRE, [k], ["a", claim("a"), ttl]),
+			).rejects.toThrow();
+			await expect(kv.eval(CLAIM_RENEW, [k], ["a", ttl])).rejects.toThrow();
+			expect(JSON.parse((await kv.get(k)) as string).runId).toBe("a");
+			expect(await kv.ttl(k)).toBeGreaterThan(0);
+		});
+
 		it("SET_IF_HELD writes only while the lease key holds the token", async () => {
 			const kv = make();
 			const lease = key();

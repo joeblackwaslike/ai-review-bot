@@ -90,6 +90,26 @@ describe("isTrustedForSandbox", () => {
 		expect(isTrustedForSandbox({ ...trusted, ...override })).toBe(false);
 	});
 
+	it.each([
+		["both undefined", undefined, undefined],
+		["head undefined", undefined, 42],
+		["base undefined", 42, undefined],
+		["string ids", "42", "42"],
+		["NaN ids", Number.NaN, Number.NaN],
+		["zero ids", 0, 0],
+		["negative ids", -5, -5],
+		["fractional ids", 1.5, 1.5],
+		["unsafe ids", 2 ** 53, 2 ** 53],
+		["infinite ids", Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY],
+	])("rejects non-numeric repo ids (%s)", (_name, headRepoId, baseRepoId) => {
+		const input = {
+			...trusted,
+			headRepoId,
+			baseRepoId,
+		} as unknown as Parameters<typeof isTrustedForSandbox>[0];
+		expect(isTrustedForSandbox(input)).toBe(false);
+	});
+
 	it("rejects a lower-case association", () => {
 		expect(
 			isTrustedForSandbox({ ...trusted, authorAssociation: "member" }),
@@ -107,6 +127,10 @@ describe("isTrustedForSandbox", () => {
 		],
 		["author login", { author: { login: undefined, type: "User" } }],
 		["author type", { author: { login: "joe", type: 7 } }],
+		["author (null)", { author: null }],
+		["author (undefined)", { author: undefined }],
+		["author (a string)", { author: "joe" }],
+		["sender (a string)", { sender: "joe" }],
 	])("returns false instead of throwing on a malformed %s", (_name, override) => {
 		const input = { ...trusted, ...override } as unknown as Parameters<
 			typeof isTrustedForSandbox

@@ -5,6 +5,13 @@ import {
 	CLAIM_RENEW,
 } from "./feedback/kv-scripts.js";
 
+function assertTtl(ttlSeconds: number): void {
+	if (!Number.isInteger(ttlSeconds) || ttlSeconds <= 0)
+		throw new RangeError(
+			`claim TTL must be a positive integer, got ${ttlSeconds}`,
+		);
+}
+
 /** Takes the per-commit claim for `runId`; false when anything already holds it,
  * including `runId` itself, so overlapping deliveries of one message cannot both
  * review. With `resume`, a claim already held by `runId` is refreshed and taken
@@ -17,6 +24,7 @@ export async function acquireReviewClaim(
 	ttlSeconds: number,
 	{ resume = false }: { resume?: boolean } = {},
 ): Promise<boolean> {
+	assertTtl(ttlSeconds);
 	const value = JSON.stringify({ runId, startedAt: new Date().toISOString() });
 	if (!resume) return kv.setNx(key, value, ttlSeconds);
 	const result = await kv.eval(
@@ -34,6 +42,7 @@ export async function renewReviewClaim(
 	runId: string,
 	ttlSeconds: number,
 ): Promise<boolean> {
+	assertTtl(ttlSeconds);
 	return (await kv.eval(CLAIM_RENEW, [key], [runId, String(ttlSeconds)])) === 1;
 }
 

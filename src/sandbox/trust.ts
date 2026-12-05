@@ -2,8 +2,12 @@ import type { ReviewRunMessage } from "../scheduler.js";
 
 const TRUSTED_ASSOCIATIONS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 
-function isBot(actor: { login: string; type: string }): boolean {
-	if (typeof actor.login !== "string" || typeof actor.type !== "string")
+function isRepoId(id: unknown): id is number {
+	return typeof id === "number" && Number.isSafeInteger(id) && id > 0;
+}
+
+function isBot(actor: { login: string; type: string } | null | undefined) {
+	if (typeof actor?.login !== "string" || typeof actor.type !== "string")
 		return true;
 	return actor.type === "Bot" || actor.login.toLowerCase().endsWith("[bot]");
 }
@@ -25,5 +29,7 @@ export function isTrustedForSandbox(input: {
 		return false;
 	if (!authorAssociation || !TRUSTED_ASSOCIATIONS.has(authorAssociation))
 		return false;
-	return headRepoId !== null && headRepoId === baseRepoId;
+	return (
+		isRepoId(headRepoId) && isRepoId(baseRepoId) && headRepoId === baseRepoId
+	);
 }

@@ -33,6 +33,38 @@ describe("review claim", () => {
 		expect(Number.isNaN(Date.parse(value.startedAt))).toBe(false);
 	});
 
+	it("stamps startedAt at acquisition time", async () => {
+		vi.setSystemTime(new Date("2026-12-04T10:00:00.000Z"));
+		const kv = createFakeKv();
+		const before = Date.now();
+		await acquireReviewClaim(kv, KEY, "run-a", 60);
+		const after = Date.now();
+		const startedAt = Date.parse(
+			JSON.parse((await kv.get(KEY)) as string).startedAt,
+		);
+		expect(startedAt).toBeGreaterThanOrEqual(before);
+		expect(startedAt).toBeLessThanOrEqual(after);
+	});
+
+	it.each([
+		0,
+		-1,
+		1.5,
+		Number.NaN,
+	])("refuses a TTL of %s before touching Redis, leaving an owned claim intact", async (ttl) => {
+		const kv = createFakeKv();
+		await acquireReviewClaim(kv, KEY, "run-a", 60);
+		for (const options of [{}, { resume: true }]) {
+			await expect(
+				acquireReviewClaim(kv, KEY, "run-a", ttl, options),
+			).rejects.toThrow(/TTL/);
+		}
+		await expect(renewReviewClaim(kv, KEY, "run-a", ttl)).rejects.toThrow(
+			/TTL/,
+		);
+		expect(JSON.parse((await kv.get(KEY)) as string).runId).toBe("run-a");
+	});
+
 	it("renews only for the owner and leaves a legacy value alone", async () => {
 		const kv = createFakeKv();
 		await acquireReviewClaim(kv, KEY, "run-a", 60);

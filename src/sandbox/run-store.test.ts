@@ -146,6 +146,26 @@ describe("RunStore", () => {
 		expect((error as Error).message).not.toContain(raw);
 	});
 
+	it.each([
+		["invalid JSON naming the input", "secret-token-abc"],
+		[
+			"a schema mismatch naming the input",
+			'{"state":"secret-token-abc","updatedAt":1}',
+		],
+		[
+			"a value of the wrong type",
+			'{"state":"posted","updatedAt":"secret-token-abc"}',
+		],
+	])("never echoes record content in the error for %s", async (_name, raw) => {
+		const kv = createFakeKv();
+		await kv.set("run:run-1", raw);
+		const error = await createKvRunStore(kv)
+			.get("run-1")
+			.catch((e: unknown) => e);
+		expect(error).toBeInstanceOf(CorruptRunRecordError);
+		expect((error as Error).message).not.toContain("secret");
+	});
+
 	it("returns null for a run that has no record", async () => {
 		expect(await createKvRunStore(createFakeKv()).get("run-1")).toBeNull();
 	});

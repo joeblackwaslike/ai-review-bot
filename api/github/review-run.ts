@@ -15,7 +15,6 @@ import {
 } from "../../src/reviewers.js";
 import type { ReviewRunMessage } from "../../src/scheduler.js";
 import {
-	dedupId,
 	reviewerOfMessage,
 	verifyQStashSignature,
 } from "../../src/scheduler.js";
@@ -25,7 +24,18 @@ const RUN_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 function resolveRunId(message: ReviewRunMessage): string {
 	const { runId } = message as { runId?: unknown };
 	if (typeof runId === "string" && RUN_ID_PATTERN.test(runId)) return runId;
-	const digest = createHash("sha256").update(dedupId(message)).digest("hex");
+	const identity = [
+		reviewerOfMessage(message),
+		message.owner,
+		message.repo,
+		message.pullNumber,
+		message.headSha,
+	].map((part) =>
+		typeof part === "string" || typeof part === "number" ? part : null,
+	);
+	const digest = createHash("sha256")
+		.update(JSON.stringify(identity))
+		.digest("hex");
 	return `legacy-${digest.slice(0, 20)}`;
 }
 
@@ -62,10 +72,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
 	const message =
 		typeof parsed === "object" && parsed !== null
-			? ({
-					...(parsed as ReviewRunMessage),
-					runId: resolveRunId(parsed as ReviewRunMessage),
-				} satisfies ReviewRunMessage)
+			? (parsed as ReviewRunMessage)
 			: undefined;
 	const reviewerId = message ? reviewerOfMessage(message) : null;
 	if (!message || reviewerId === null) {
@@ -126,7 +133,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 		// Awaited directly (not waitUntil): we WANT the function to stay alive for
 		// the full review (up to maxDuration) and respond only after it finishes.
 		const result = await runScheduledReview(
-			message,
+			{ ...message, runId: resolveRunId(message) },
 			app,
 			config,
 			requestStartedAtMs,

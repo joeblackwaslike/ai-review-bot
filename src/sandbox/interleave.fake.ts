@@ -10,11 +10,10 @@ export function interleaveBeforeWrite(
 	kv: KvClient,
 	hook: () => Promise<void> | void,
 ): KvClient {
-	let fired = false;
+	let pending: Promise<void> | undefined;
 	const gate = async () => {
-		if (fired) return;
-		fired = true;
-		await hook();
+		pending ??= Promise.resolve(hook());
+		await pending;
 	};
 	return {
 		...kv,

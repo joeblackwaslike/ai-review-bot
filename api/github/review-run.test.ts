@@ -155,6 +155,41 @@ describe("review-run request handling", () => {
 		);
 	});
 
+	it("gives distinct runIds to messages whose lossy dedup ids would collide", async () => {
+		const bodies = [
+			{ ...BASE, provider: "anthropic", owner: "foo.bar" },
+			{ ...BASE, provider: "anthropic", owner: "foo-bar" },
+			{ ...BASE, provider: "anthropic", repo: "x.y" },
+			{ ...BASE, provider: "anthropic", repo: "x-y" },
+			{ ...BASE, provider: "anthropic", pullNumber: 8 },
+			{ ...BASE, provider: "anthropic", headSha: "abd" },
+			{ ...BASE, provider: "anthropic" },
+		];
+		for (const body of bodies) await call(body);
+		const ids = runScheduledReview.mock.calls.map((c) => c[0].runId);
+		expect(new Set(ids).size).toBe(bodies.length);
+	});
+
+	it("does not let a hostile body crash the handler or skip signature verification", async () => {
+		const hostile = {
+			...BASE,
+			provider: "anthropic",
+			owner: { toString: 1 },
+			repo: [1, { toString: 1 }],
+		};
+		verifyQStashSignature.mockResolvedValue(false);
+		const rejected = await call(hostile);
+		expect(rejected.statusCode).toBe(401);
+		expect(runScheduledReview).not.toHaveBeenCalled();
+
+		verifyQStashSignature.mockResolvedValue(true);
+		const accepted = await call(hostile);
+		expect(accepted.statusCode).toBe(200);
+		expect(runScheduledReview.mock.calls[0]?.[0].runId).toMatch(
+			/^legacy-[0-9a-f]{20}$/,
+		);
+	});
+
 	it("carries sender, authorAssociation and mode through to runScheduledReview", async () => {
 		const extra = {
 			sender: { login: "joe", type: "User", permission: "write" },

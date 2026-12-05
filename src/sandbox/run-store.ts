@@ -73,19 +73,18 @@ export function createKvRunStore(kv: KvClient): RunStore {
 			let json: unknown;
 			try {
 				json = JSON.parse(raw);
-			} catch (error) {
-				throw new CorruptRunRecordError(
-					runId,
-					error instanceof Error ? error.message : "invalid JSON",
-				);
+			} catch {
+				throw new CorruptRunRecordError(runId, "invalid JSON");
 			}
 			const parsed = recordSchema.safeParse(json);
 			if (!parsed.success)
 				throw new CorruptRunRecordError(
 					runId,
-					parsed.error.issues
-						.map((issue) => `${issue.path.join(".")}: ${issue.message}`)
-						.join("; "),
+					`schema mismatch at ${parsed.error.issues
+						.map(
+							(issue) => `${issue.path.join(".") || "(root)"} (${issue.code})`,
+						)
+						.join(", ")}`,
 				);
 			return parsed.data;
 		},
