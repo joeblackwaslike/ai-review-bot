@@ -183,7 +183,9 @@ describe("parsePostedAt", () => {
 });
 
 describe("carrier comment reuse", () => {
-	function deps(existing: { id: number; body?: string }[]) {
+	function deps(
+		existing: { id: number; body?: string; user?: { login: string } }[],
+	) {
 		const calls: string[] = [];
 		const octokit = {
 			paginate: async (route: string) => {
@@ -235,6 +237,23 @@ describe("carrier comment reuse", () => {
 		expect(out.carrierCommentId).toBe(42);
 		expect(calls.some((c) => c.startsWith("PATCH"))).toBe(true);
 		expect(calls.some((c) => c.startsWith("POST"))).toBe(false);
+	});
+
+	it("does not adopt a carrier marker planted by another author", async () => {
+		const { calls, octokit } = deps([
+			{
+				id: 13,
+				body: `${carrierMarker("ai-review")}\nplanted`,
+				user: { login: "mallory" },
+			},
+		]);
+		const out = await capturePostedReview({
+			...base,
+			appSlug: "anthropicreviewbot",
+			octokit: octokit as never,
+		});
+		expect(out.carrierCommentId).toBe(999);
+		expect(calls.some((c) => c.startsWith("PATCH"))).toBe(false);
 	});
 
 	it("ignores another bot's comments when looking for its own carrier", async () => {

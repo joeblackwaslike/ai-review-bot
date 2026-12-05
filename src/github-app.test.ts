@@ -1047,6 +1047,44 @@ describe("maybeSubmitReview", () => {
 		expect(posts).toHaveLength(0);
 	});
 
+	it("still posts the quota-exhausted comment when only a non-bot user copied its marker", async () => {
+		mockBuildReview.mockReset().mockResolvedValue({
+			event: "QUOTA_EXHAUSTED" as const,
+			body: "",
+			comments: [],
+			validLinesByPath: new Map(),
+			metadata: DEFAULT_METADATA,
+			quotaProvider: "anthropic" as const,
+		});
+		const requests: string[] = [];
+		const octokit = {
+			request: vi.fn(async (route: string) => {
+				requests.push(route);
+				if (
+					route === "GET /repos/{owner}/{repo}/issues/{issue_number}/comments"
+				) {
+					return {
+						data: [
+							{
+								body: quotaCommentMarker("anthropic"),
+								user: { login: "mallory" },
+							},
+						],
+					};
+				}
+				return { data: {} };
+			}),
+		};
+		await maybeSubmitReview({
+			app: { getInstallationOctokit: vi.fn(async () => octokit) } as never,
+			...baseArgs,
+			config: { ...baseArgs.config, appSlug: "anthropicreviewbot" },
+		});
+		expect(requests).toContain(
+			"POST /repos/{owner}/{repo}/issues/{issue_number}/comments",
+		);
+	});
+
 	// codexreviewbot (PRRT_kwDOSM5cU86Z_xF1 / _xGF) reviewing PR #67's own
 	// 2f66390 commit: the exact-body-match fix is correct for RATE_LIMITED
 	// (its variable text — reset time — IS the signal a new warning exists),

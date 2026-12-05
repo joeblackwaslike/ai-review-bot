@@ -38,6 +38,19 @@ export function readMetadataBlock(body: string): Map<string, string> | null {
 }
 
 /**
+ * Whether `login` is the GitHub App account behind `appSlug` (REST reports App
+ * accounts as `<slug>[bot]`). With no slug configured there is nothing to
+ * check against, so every author passes, as it did before slugs were checked.
+ */
+export function isOwnBotLogin(
+	login: string | null | undefined,
+	appSlug: string | undefined,
+): boolean {
+	if (!appSlug) return true;
+	return login?.toLowerCase() === `${appSlug.toLowerCase()}[bot]`;
+}
+
+/**
  * Whether a review body is this bot's own review. Several bots can post under
  * the same `### <prefix>` heading, so the heading must sit on its own unquoted
  * line. A `reviewer` marker then decides by equality, else a legacy `provider`
@@ -46,9 +59,15 @@ export function readMetadataBlock(body: string): Map<string, string> | null {
  */
 export function isOwnReview(
 	body: string | null | undefined,
-	o: { commentPrefix: string; reviewer: string },
+	o: {
+		commentPrefix: string;
+		reviewer: string;
+		appSlug?: string;
+		login?: string | null;
+	},
 ): boolean {
 	if (!body) return false;
+	if (!isOwnBotLogin(o.login, o.appSlug)) return false;
 	const heading = `### ${o.commentPrefix}`;
 	if (!body.split("\n").some((line) => line.trimEnd() === heading))
 		return false;

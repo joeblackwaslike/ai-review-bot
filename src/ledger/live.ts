@@ -25,6 +25,7 @@ export async function loadLedger(
 		pull: number;
 		commentPrefix: string;
 		reviewer: ReviewerId;
+		appSlug?: string;
 	},
 ): Promise<LoadedLedger> {
 	let timer: ReturnType<typeof setTimeout> | undefined;

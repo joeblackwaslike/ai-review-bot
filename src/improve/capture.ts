@@ -1,6 +1,7 @@
 import { findProvenance } from "../comment-key.js";
 import { type Discard, discardKey } from "../discards.js";
 import { claimTitle } from "../replay/claims.js";
+import { isOwnBotLogin } from "../review-metadata.js";
 import type { ReviewerId } from "../reviewer-id.js";
 import type { Db } from "./db/client.js";
 import { identityColumns, insertDiscards, upsertFinding } from "./db/repo.js";
@@ -128,6 +129,7 @@ export async function capturePostedReview(deps: {
 	provenance: Provenance;
 	summary: string;
 	commentPrefix: string;
+	appSlug?: string;
 	postCarrier: boolean;
 }): Promise<{ findings: number; carrierCommentId: number | null }> {
 	const { db, octokit, owner, repo, pr } = deps;
@@ -148,9 +150,12 @@ export async function capturePostedReview(deps: {
 		const existing = (await octokit.paginate(
 			"GET /repos/{owner}/{repo}/issues/{issue_number}/comments",
 			{ owner, repo, issue_number: pr, per_page: 100 },
-		)) as { id: number; body?: string }[];
+		)) as { id: number; body?: string; user?: { login?: string } | null }[];
 		const marker = carrierMarker(deps.commentPrefix);
-		const mine = existing.find((c) => c.body?.includes(marker));
+		const mine = existing.find(
+			(c) =>
+				c.body?.includes(marker) && isOwnBotLogin(c.user?.login, deps.appSlug),
+		);
 		const body = carrierBody(
 			deps.commentPrefix,
 			deps.summary,
