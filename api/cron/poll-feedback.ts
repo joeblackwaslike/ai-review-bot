@@ -9,6 +9,9 @@ import { drainKvEvents } from "../../src/improve/drain.js";
 import type { ReviewerId } from "../../src/reviewer-id.js";
 import { logReviewerReadiness } from "../../src/reviewers.js";
 
+/** Leaves the rest of the 60 s function limit for pruning and the corpus drain. */
+const POLL_BUDGET_MS = 35_000;
+
 export default async function handler(req: VercelRequest, res: VercelResponse) {
 	logReviewerReadiness();
 	const { status, body } = await pollFeedbackRequest({

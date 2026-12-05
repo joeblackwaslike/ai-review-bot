@@ -61,7 +61,7 @@ describe("pollFeedbackRequest", () => {
 			buildDeps,
 		});
 		expect(out.status).toBe(200);
-		expect(out.body).toEqual({ polled: 0, events: 0, pruned: 0 });
+		expect(out.body).toEqual({ polled: 0, deferred: 0, events: 0, pruned: 0 });
 	});
 
 	it("returns 500 (not a raw throw) when building deps or polling fails", async () => {
