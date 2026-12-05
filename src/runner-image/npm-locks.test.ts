@@ -5,7 +5,16 @@ import { TOOL_VERSIONS } from "../materialize/tool-versions.js";
 
 interface Lockfile {
 	lockfileVersion: number;
-	packages: Record<string, { version?: string; integrity?: string }>;
+	packages: Record<
+		string,
+		{
+			version?: string;
+			integrity?: string;
+			libc?: string[];
+			os?: string[];
+			cpu?: string[];
+		}
+	>;
 }
 
 const root = path.resolve(import.meta.dirname, "../../docker/runner");
@@ -15,6 +24,15 @@ function readJson<T>(relative: string): T {
 }
 
 const dockerfile = readFileSync(path.join(root, "Dockerfile"), "utf8");
+
+it("locks the linux x64 glibc pnpm binary the shim needs", () => {
+	const lock = readJson<Lockfile>("npm/pnpm/package-lock.json");
+	expect(lock.packages["node_modules/@pnpm/exe.linux-x64"]).toMatchObject({
+		libc: ["glibc"],
+		os: ["linux"],
+		cpu: ["x64"],
+	});
+});
 
 describe.each([
 	["pnpm", TOOL_VERSIONS.pnpm],
@@ -38,6 +56,14 @@ describe.each([
 		for (const [key, entry] of installed) {
 			expect(entry.integrity, key).toMatch(/^sha512-/);
 		}
+	});
+
+	it("pins the registry for the install", () => {
+		expect(dockerfile).toMatch(
+			new RegExp(
+				`npm ci --prefix /opt/ai-review-bot/${name} [^\\n]*--registry=https://registry.npmjs.org/ `,
+			),
+		);
 	});
 
 	it("is installed by npm ci from the copied lock", () => {
