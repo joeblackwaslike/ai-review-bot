@@ -1,73 +1,10 @@
 import { describe, expect, it } from "vitest";
-import type { AgentStageContext, PullFile } from "../review.js";
-import { buildPullFile, SIMPLE_PATCH } from "../testing.js";
-import {
-	type AgentStageSource,
-	rebuildAgentStageContext,
-	toAgentStageInput,
-} from "./stage-input.js";
+import type { AgentStageContext } from "../review.js";
+import { stagePricing, stageSource } from "./stage-fixture.js";
+import { rebuildAgentStageContext, toAgentStageInput } from "./stage-input.js";
 
-const files: PullFile[] = [buildPullFile("src/a.ts", SIMPLE_PATCH)];
-
-const source: AgentStageSource = {
-	owner: "o",
-	repo: "r",
-	pullNumber: 7,
-	headSha: "abc123",
-	title: "t",
-	body: null,
-	additions: 1,
-	deletions: 0,
-	changedFiles: 1,
-	labels: ["x"],
-	commentPrefix: "ai-review",
-	extraInstructions: "",
-	force: false,
-	reviewer: "claude",
-	feedbackEnabled: true,
-	agentConcurrency: 2,
-	agentBudgetMs: 1000,
-	tier2Enabled: false,
-	requestStartedAtMs: 1_700_000_000_000,
-	diffBudgetChars: undefined,
-	repoOverrides: {
-		reviewerDisabled: false,
-		disabledSkills: new Set(["a.md"]),
-		repoDisabledSkills: new Set(["b.md"]),
-		extraSensitivePatterns: [],
-		minSeverity: "P2",
-		ignoredKeys: [],
-		repoMinSeverity: undefined,
-		command: undefined,
-	},
-	files,
-	scopedFiles: files,
-	fileListComplete: true,
-	priorBotReviews: ["prior"],
-	priorOwnReview: null,
-	hasOwnReview: false,
-	needsFreshApprove: false,
-	standingVerdict: undefined,
-	customPrompt: "focus",
-	selection: { provider: "anthropic", model: "m", effort: "high" },
-	routedTier: "normal",
-	summarySelection: { provider: "anthropic", model: "s" },
-	state: null,
-	priorPending: [],
-	scheduledPending: [],
-	pendingOnly: false,
-	skipVerdict: "COMMENT",
-	incrementalPass: false,
-	scope: "scope: full (first review)",
-	priorSha: "",
-	reviewCountBase: 0,
-	survivingPrior: [],
-	retiredPrior: [],
-	resolvedKeys: new Set(["k1"]),
-	resolvedNowIds: new Set(["i1"]),
-	resolvedThisRound: [],
-	ledgerSnapshot: { ledger: [], warm: true, reviewIds: [4] },
-};
+const source = stageSource;
+const pricing = stagePricing;
 
 const withoutUndefined = (value: unknown): unknown => {
 	if (Array.isArray(value)) return value.map(withoutUndefined);
@@ -79,10 +16,6 @@ const withoutUndefined = (value: unknown): unknown => {
 			.filter(([, v]) => v !== undefined)
 			.map(([k, v]) => [k, withoutUndefined(v)]),
 	);
-};
-
-const pricing = {
-	"anthropic/m": { input: 3, cachedInput: 0.3, output: 15 },
 };
 
 describe("AgentStageInput", () => {

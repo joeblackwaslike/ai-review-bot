@@ -1264,7 +1264,7 @@ export function renderReadinessBar(score: number): string {
 	return `${"🟩".repeat(score)}${"⬜".repeat(5 - score)} **${score}/5**`;
 }
 
-const COST_UNAVAILABLE = "unavailable";
+export const COST_UNAVAILABLE = "unavailable";
 
 export interface ReviewMetaParsed {
 	sha: string;
@@ -2859,7 +2859,7 @@ export type AgentStageContext = Omit<
 	priorOwnReview: string | null;
 	hasOwnReview: boolean;
 	needsFreshApprove: boolean;
-	standingVerdict: string | undefined;
+	standingVerdict?: string | undefined;
 	customPrompt: string;
 	selection: ModelSelection;
 	routedTier: ReviewTier;
