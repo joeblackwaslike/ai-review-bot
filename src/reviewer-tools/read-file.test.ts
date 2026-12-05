@@ -770,4 +770,43 @@ describe("readFile sensitive paths", () => {
 		const fine = await readFile(env, { path: "env.ts", ref: "head" });
 		expect("error" in fine).toBe(false);
 	});
+
+	it("refuses ref base for a sensitive path", async () => {
+		const { env } = await setup({ id_rsa: "KEY\n" });
+		const result = await readFile(env, { path: "id_rsa", ref: "base" });
+		expect("error" in result && result.error).toBe("excluded");
+	});
+
+	it("refuses a sensitive rename source without reading it", async () => {
+		const reads: string[] = [];
+		const blobs: BlobReader = {
+			read: async (_ref, path) => {
+				reads.push(path);
+				return path === ".env"
+					? { kind: "text", text: "TOKEN=abc\n", bytes: 10 }
+					: { kind: "missing" };
+			},
+		};
+		const result = await readFile(
+			{
+				blobs,
+				ws: workspace({
+					renamedFrom: (p) => (p === "config.txt" ? ".env" : undefined),
+				}),
+			},
+			{ path: "config.txt", ref: "base" },
+		);
+		expect("error" in result && result.error).toBe("excluded");
+		expect(reads).toEqual(["config.txt"]);
+	});
+
+	it("returns a symlink to a sensitive file as its target text only", async () => {
+		const { env } = await setup(
+			{ ".env": "TOKEN=abc\n" },
+			{ symlinks: { "link.txt": ".env" } },
+		);
+		const link = await readFile(env, { path: "link.txt", ref: "head" });
+		if ("error" in link) throw new Error(link.message);
+		expect(link.items.map((i) => i.text)).toEqual([".env"]);
+	});
 });

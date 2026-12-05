@@ -31,6 +31,24 @@ describe("isSensitivePath", () => {
 			"config/credentials.json",
 			"infra/prod.tfvars",
 			"infra/terraform.tfstate",
+			".envrc",
+			"home/.ssh/id_ecdsa",
+			"home/.ssh/id_dsa",
+			".pgpass",
+			"web/.htpasswd",
+			".dockercfg",
+			".yarnrc.yml",
+			".s3cfg",
+			"keys/a.pfx",
+			"keys/a.jks",
+			"keys/a.keystore",
+			"keys/AuthKey.p8",
+			"keys/a.ppk",
+			"infra/terraform.tfstate.backup",
+			"infra/prod.tfvars.json",
+			"home/.kube/config",
+			"k8s/secrets.yaml",
+			"k8s/secrets.yml",
 		]) {
 			expect(isSensitivePath(p), p).toBe(true);
 		}
@@ -47,6 +65,10 @@ describe("isSensitivePath", () => {
 			"src/keyboard.ts",
 			"aws/credentials.ts",
 			"docker/config.json5",
+			"kube/config",
+			"src/.kube/config.ts",
+			"secrets.md",
+			"envrc.md",
 			"README.md",
 		]) {
 			expect(isSensitivePath(p), p).toBe(false);

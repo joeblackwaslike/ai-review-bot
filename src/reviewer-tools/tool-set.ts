@@ -9,6 +9,7 @@ import {
 import { normalizeRepoPath } from "./paths.js";
 import { readFile } from "./read-file.js";
 import { search } from "./search.js";
+import { isSensitivePath } from "./sensitive-paths.js";
 import { findReferences, findSymbol, symbolsOverview } from "./symbols.js";
 import type {
 	BlobReader,
@@ -119,6 +120,7 @@ interface CallContext {
 function tracingReader(blobs: BlobReader, ctx: CallContext): BlobReader {
 	return {
 		async read(ref, path, signal) {
+			if (isSensitivePath(path)) return { kind: "missing" };
 			const blob = await blobs.read(ref, path, signal);
 			if (blob.kind === "text") ctx.readPath = path;
 			return blob;

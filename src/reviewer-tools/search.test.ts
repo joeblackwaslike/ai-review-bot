@@ -93,6 +93,33 @@ describe("search", () => {
 		expect(page.per_file).toEqual({ "src/env.ts": 1 });
 	});
 
+	it("omits a sensitive file even when the glob targets it", async () => {
+		const { env } = await setup({
+			".env": "needle=secret\n",
+			"src/env.ts": "const needle = 1;\n",
+		});
+		const page = await ok(
+			search(env, { pattern: "needle", ref: "head", glob: ".env" }),
+		);
+		expect(page.items).toEqual([]);
+		const all = await ok(
+			search(env, { pattern: "needle", ref: "head", glob: "**/.env*" }),
+		);
+		expect(all.items).toEqual([]);
+	});
+
+	it("does not return a sensitive file through a symlink", async () => {
+		const linked = await makeFixtureRepo(
+			{ ".env": "needle=secret\n", "keep.txt": "needle\n" },
+			{ symlinks: { "alias.txt": ".env" } },
+		);
+		dirs.push(linked.dir);
+		const { env } = await setup({}, {});
+		const ws: Workspace = { ...env.ws, headRoot: linked.dir };
+		const page = await ok(search({ ws }, { pattern: "needle", ref: "head" }));
+		expect(page.items.map((i) => i.path)).toEqual(["keep.txt"]);
+	});
+
 	it("finds a tracked file that a .gitignore lists", async () => {
 		const { env } = await setup({
 			".gitignore": "hidden.txt\n",

@@ -605,6 +605,27 @@ describe("base-side inner timeout", () => {
 	});
 });
 
+describe("sensitive paths", () => {
+	it("never hands a sensitive path to the blob reader from any tool", async () => {
+		const reads: string[] = [];
+		const set = await setup(
+			{},
+			{
+				blobs: {
+					read: async (_ref: unknown, path: string) => {
+						reads.push(path);
+						return { kind: "text", text: "TOKEN=abc\n", bytes: 10 };
+					},
+				},
+			},
+		);
+		await call(set, "read_file", { path: ".env", ref: "head" });
+		await call(set, "symbols_overview", { path: ".env", ref: "head" });
+		await call(set, "symbols_overview", { path: "a/id_rsa", ref: "base" });
+		expect(reads).toEqual([]);
+	});
+});
+
 describe("reader signal", () => {
 	it("aborts the signal handed to the blob reader when the call times out", async () => {
 		let seen: AbortSignal | undefined;
