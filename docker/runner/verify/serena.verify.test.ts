@@ -294,3 +294,203 @@ describe("serena copied home", () => {
 		expect(pointingBackRun.result).not.toContain("greetTypescript");
 	});
 });
+
+describe("serena pyright narrow strip", () => {
+	const STRIP_INTERPRETER_KEYS = `sed -i -E '/^(venvPath|venv|pythonPath) *=/d' /tmp/project/pyproject.toml; echo 'typeCheckingMode = "basic"' >> /tmp/project/pyproject.toml`;
+	let run: SerenaRun;
+	beforeAll(async () => {
+		run = await runSerena(image, {
+			fixture: "hostile",
+			tool: "get_diagnostics_for_file",
+			args: { relative_path: "src/uses_deps.py" },
+			setup: `${BOT_VENV}\n${STRIP_INTERPRETER_KEYS}`,
+			env: { PATH: BOT_PATH },
+		});
+	}, SETUP_TIMEOUT);
+
+	it("pins Pyright to the bot's interpreter when only venvPath, venv and pythonPath are removed from [tool.pyright]", () => {
+		expect(run.exitCode, run.stderr).toBe(0);
+		expect(resolvesImport(run, "bot_dep")).toBe(true);
+		expect(resolvesImport(run, "evil_dep")).toBe(false);
+	});
+});
+
+describe("serena pyright extra paths", () => {
+	const PLANT_SERVICE = `
+		mkdir -p /tmp/project/svc/src/svcpkg /tmp/project/app
+		echo 'X = 1' > /tmp/project/svc/src/svcpkg/__init__.py
+		echo 'Y = 1' > /tmp/project/svc/svc_top.py
+		printf 'import svcpkg\\nimport svc_top\\n' > /tmp/project/app/use.py
+	`;
+	const PROJECT_YML_SETTINGS = (key: string) =>
+		`printf '%s\\n' 'ls_specific_settings:' '  python:' '    ${key}: [svc, svc/src]' >> /tmp/project/.serena/project.yml`;
+	const PYPROJECT_EXTRA_PATHS = `printf '%s\\n' '[tool.pyright]' 'extraPaths = ["svc", "svc/src"]' >> /tmp/project/pyproject.toml`;
+	const diagnose = (setup: string) =>
+		runSerena(image, {
+			fixture: "sample",
+			tool: "get_diagnostics_for_file",
+			args: { relative_path: "app/use.py" },
+			setup: `${PLANT_SERVICE}\n${setup}`,
+		});
+	let control: SerenaRun;
+	let viaPyproject: SerenaRun;
+	let viaProjectYml: SerenaRun[];
+	beforeAll(async () => {
+		[control, viaPyproject, ...viaProjectYml] = await Promise.all([
+			diagnose("true"),
+			diagnose(PYPROJECT_EXTRA_PATHS),
+			...["extra_paths", "extraPaths", "python.analysis.extraPaths"].map(
+				(key) => diagnose(PROJECT_YML_SETTINGS(key)),
+			),
+		]);
+	}, SETUP_TIMEOUT);
+
+	it("control: neither service directory resolves without extra paths", () => {
+		expect(control.exitCode, control.stderr).toBe(0);
+		expect(resolvesImport(control, "svcpkg")).toBe(false);
+		expect(resolvesImport(control, "svc_top")).toBe(false);
+	});
+
+	it("resolves imports from svc and svc/src when [tool.pyright] extraPaths names them", () => {
+		expect(resolvesImport(viaPyproject, "svcpkg")).toBe(true);
+		expect(resolvesImport(viaPyproject, "svc_top")).toBe(true);
+	});
+
+	it("does not resolve them through ls_specific_settings in project.yml: Serena 2.1.0 has no extra-paths setting", () => {
+		for (const run of viaProjectYml) {
+			expect(resolvesImport(run, "svcpkg")).toBe(false);
+			expect(resolvesImport(run, "svc_top")).toBe(false);
+		}
+	});
+});
+
+describe("serena project.yml keys", () => {
+	const RW =
+		"sed -i 's/^read_only: true$/read_only: false/' /tmp/project/.serena/project.yml";
+	const appendYml = (line: string) =>
+		`printf '%s\\n' '${line}' >> /tmp/project/.serena/project.yml`;
+	const PLANT_IGNORABLE = [
+		"vendored",
+		"node_modules/pkg",
+		"dist",
+		"build",
+		"other",
+	]
+		.map(
+			(dir) =>
+				`mkdir -p /tmp/project/${dir} && printf 'def ${dir.replace(/\W/g, "_")}_mod_marker():\\n    return 1\\n' > /tmp/project/${dir}/m.py`,
+		)
+		.join("\n");
+	const findMarkers = {
+		name_path_pattern: "_mod_marker",
+		substring_matching: true,
+	};
+	const find = (setup: string, context?: string) =>
+		runSerena(image, {
+			fixture: "sample",
+			tool: "find_symbol",
+			args: context
+				? { name_path_pattern: "greet", substring_matching: true }
+				: findMarkers,
+			setup,
+			context,
+			expectToolError: true,
+		});
+	const callTool = (
+		tool: string,
+		args: Record<string, unknown>,
+		setup: string,
+	) =>
+		runSerena(image, {
+			fixture: "sample",
+			tool,
+			args,
+			setup: `${RW}\n${setup}`,
+			expectToolError: true,
+		});
+
+	it(
+		"ignored_paths hides the listed directories and leaves the rest searchable",
+		async () => {
+			const ignored = await find(
+				`${PLANT_IGNORABLE}\n${appendYml("ignored_paths: [vendored, node_modules, .venv, dist, build]")}`,
+			);
+			const control = await find(PLANT_IGNORABLE);
+			expect(ignored.result).toContain("other_mod_marker");
+			for (const hidden of ["vendored", "node_modules_pkg", "dist", "build"]) {
+				expect(ignored.result).not.toContain(`${hidden}_mod_marker`);
+				expect(control.result).toContain(`${hidden}_mod_marker`);
+			}
+		},
+		SETUP_TIMEOUT * 2,
+	);
+
+	it(
+		"excluded_tools removes the tool from the tool list in a single-project context",
+		async () => {
+			const control = await find("true", "ide");
+			const excluded = await find(
+				appendYml("excluded_tools: [find_referencing_symbols]"),
+				"ide",
+			);
+			expect(control.tools).toContain("find_referencing_symbols");
+			expect(excluded.tools).not.toContain("find_referencing_symbols");
+		},
+		SETUP_TIMEOUT * 2,
+	);
+
+	it(
+		"excluded_tools does not remove the tool from the list in the default desktop-app context",
+		async () => {
+			const excluded = await find(
+				appendYml("excluded_tools: [find_referencing_symbols]"),
+			);
+			expect(excluded.tools).toContain("find_referencing_symbols");
+		},
+		SETUP_TIMEOUT,
+	);
+
+	it(
+		"the shell tool is switched off by read_only: true and runs when it is not",
+		async () => {
+			const shell = { command: "touch /tmp/markers/shell-ran" };
+			const readOnly = await runSerena(image, {
+				fixture: "sample",
+				tool: "execute_shell_command",
+				args: shell,
+				expectToolError: true,
+			});
+			const writable = await callTool("execute_shell_command", shell, "true");
+			expect(readOnly.result).toMatch(
+				/Tool 'execute_shell_command' is not active/,
+			);
+			expect(readOnly.markers).not.toContain("shell-ran");
+			expect(writable.markers).toContain("shell-ran");
+		},
+		SETUP_TIMEOUT * 2,
+	);
+
+	it(
+		"default_modes no-memories and no-onboarding switch the memory and onboarding tools off",
+		async () => {
+			const memory = { memory_name: "probe", content: "hi" };
+			const control = await callTool("write_memory", memory, "true");
+			const onboardingControl = await callTool("onboarding", {}, "true");
+			const off = await callTool(
+				"write_memory",
+				memory,
+				appendYml("default_modes: [no-memories, no-onboarding]"),
+			);
+			const onboardingOff = await callTool(
+				"onboarding",
+				{},
+				appendYml("default_modes: [no-memories, no-onboarding]"),
+			);
+			expect(control.isError).toBe(false);
+			expect(off.result).toMatch(/Tool 'write_memory' is not active/);
+			expect(onboardingOff.result).toMatch(/Tool 'onboarding' is not active/);
+			expect(onboardingControl.result).not.toMatch(/is not active/);
+		},
+		SETUP_TIMEOUT * 4,
+	);
+});
