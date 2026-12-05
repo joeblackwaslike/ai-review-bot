@@ -71,7 +71,7 @@ mid-run and produced no review at all rather than a degraded one.
 ## Data / Metrics
 
 From PR #46's corpus replay (the source of the "403/1180 = 34%" restatement stat
-quoted in this repo's `CLAUDE.md`):
+quoted in this repo's `docs/architecture/review-pipeline.md`):
 
 **Defect-rate table** (real defects vs. total findings, by round):
 

@@ -1,6 +1,6 @@
 # ai-review-bot
 
-A GitHub App deployment on Vercel (TypeScript) that runs one review bot per reviewer entry in `.ai-review.yaml`: Claude (Anthropic), Codex (OpenAI) and Gemini (Google). Each bot runs five Tier 1 review agents, plus conditional Tier 2 agents, in parallel and posts one merged review. A local `ai-review` CLI runs the same pipeline offline. To add a reviewer, see `docs/adding-a-reviewer.md`.
+A GitHub App deployment on Vercel (TypeScript) that runs one review bot per reviewer entry in `.ai-review.yaml`. Claude (Anthropic), Codex (OpenAI) and Gemini (Google) are enabled. Each bot runs five Tier 1 review agents, plus conditional Tier 2 agents, in parallel and posts one merged review. A local `ai-review` CLI runs the same pipeline offline. To add a reviewer, see `docs/adding-a-reviewer.md`.
 
 ## Commands
 
@@ -24,15 +24,15 @@ Detail for each stage is in `docs/architecture/review-pipeline.md`. Module map: 
 
 ## Rules that are easy to break
 
-- **Review state lives only on GitHub.** `deriveBaseline()` (`src/baseline.ts`) rebuilds the baseline from the bot's own latest review markers and the ledger on every run. KV holds only the per-commit duplicate-run claim and feedback writes. Do not add a second store of review state.
+- **Review state lives only on GitHub.** `deriveBaseline()` (`src/baseline.ts`) rebuilds the baseline from the bot's own latest review markers and the ledger on every run. KV holds the per-commit duplicate-run claim, feedback and carrier writes, and caches (repo overrides, prices). It holds no review state, so do not add a second store of it.
 - **Coalescing is the head-SHA check, not `deduplicationId`.** `deduplicationId` only dedups GitHub webhook redeliveries and cannot cancel a scheduled QStash message. It must not contain colons.
 - **`PUBLIC_URL` must be the stable prod origin.** QStash signs the destination URL into the JWT, so the publish URL and the verify URL must match byte for byte (`src/scheduler.ts`).
 - **`src/auth.ts` is CLI-only.** Never import it from a webhook path.
-- **Repo checkouts follow [docs/architecture/repo-materialization-caching-and-dependencies.md](docs/architecture/repo-materialization-caching-and-dependencies.md).** Anything that needs a repository on disk (fetch, merge-base, worktrees, installs, ripgrep, Serena) uses its cache-once, update-per-PR design, on Vercel Sandbox or local `watch`. Do not clone or fetch another way. The one exception is `src/replay/checkout.ts`, which clones into `~/.ai-review/checkouts` for the local `replay --live --allow-checkout` tier. Do not read repo files through the GitHub contents or tarball APIs.
-- **Structured output goes through `generateObject`.** `ModelReviewSchema` (zod, `src/review.ts`) is the single source of truth for `ModelReview`. Never force a tool call instead: Opus and Sonnet 5.5 return a 400 on forced `tool_choice`, and `@ai-sdk/anthropic` before 3.0.135 fell back to exactly that for 5.5 model IDs it did not recognize.
-- **Prompt caching depends on call order.** In `runAgent()` the first block of each agent's user message is the shared PR metadata and diff, marked `cacheControl: { type: "ephemeral" }`, and the per-skill text follows. The first agent runs alone (`serialFirst`) so its cache write is readable by the rest, which then run `AGENT_CONCURRENCY` at a time.
+- **Repo checkouts follow [docs/architecture/repo-materialization-caching-and-dependencies.md](docs/architecture/repo-materialization-caching-and-dependencies.md).** Anything that needs a repository on disk (fetch, merge-base, worktrees, installs, ripgrep, Serena) uses its cache-once, update-per-PR design, on Vercel Sandbox or local `watch`. Do not clone or fetch another way. The one exception is `src/replay/checkout.ts`, which clones into `~/.ai-review/checkouts` for the local `replay --live --allow-checkout` tier, which is dev tooling and runs neither in the Vercel Sandbox nor under `watch`. Do not read repo files through the GitHub contents or tarball APIs.
+- **Structured output goes through `generateObject`.** `ModelReviewSchema` (zod, `src/review.ts`) is the single source of truth for `ModelReview`, and the AI SDK sends it as native structured output (`output_config.format`) on Claude 5.5. Never force a tool call instead: Opus and Sonnet 5.5 return a 400 on forced `tool_choice`, and `@ai-sdk/anthropic` before 3.0.135 fell back to exactly that for 5.5 model IDs it did not recognize.
+- **Prompt caching depends on call order.** In `runAgent()` the first block of each agent's user message is the shared PR metadata and diff, marked `cacheControl: { type: "ephemeral" }` (Anthropic), and the per-skill text follows. The first agent runs alone (`serialFirst`) so its cache write is readable by the rest, which then run up to `AGENT_CONCURRENCY` at a time.
 - **Advisory skills never block.** Findings from `code-review-and-quality.md` and `architect-review.md` are capped to P2 and render under "Quality and architecture notes" (`src/advisory.ts`).
-- **Reviewer tuning switches are off by default.** `REVIEWER_TUNING` in `src/reviewer-tuning.ts` gates `diffModel`, `adaptiveLimits`, `dropRetractions` and `toolLoop`. Check the switch before assuming a feature runs in production.
+- **These four reviewer tuning switches are off by default.** `REVIEWER_TUNING` in `src/reviewer-tuning.ts` gates `diffModel`, `adaptiveLimits`, `dropRetractions` and `toolLoop`. Check the switch before assuming a feature runs in production.
 - **Migrations before switches.** `ADAPTIVE_LIMIT` discards need migration `0004_tired_sage.sql` applied before both `IMPROVE_ENABLED` and `REVIEWER_TUNING.adaptiveLimits` are on.
 
 ## Conventions
@@ -59,8 +59,8 @@ Behavior settings live in `.ai-review.yaml`; the schema is `src/config/schema.ts
 
 ## Production
 
-- Vercel project `ai-review-bot` (team `joe-blacks-projects`). The production origin is `https://claude-review-bot.vercel.app`; `PUBLIC_URL` and both GitHub App webhooks point there.
-- The mismatch with the project name is on purpose. `ai-review-bot.vercel.app` belongs to another team and cannot be claimed, and the team-scoped aliases return 401 under Deployment Protection. Do not point anything at either one. Changing the domain means repointing `PUBLIC_URL` and every GitHub App webhook URL together.
+- Vercel project `ai-review-bot` (team `joe-blacks-projects`). The production origin is `https://claude-review-bot.vercel.app`, the only public, auth-free origin; `PUBLIC_URL` and both GitHub App webhooks (Claude and Codex) point there.
+- The mismatch with the project name is on purpose. The project was renamed to `ai-review-bot` long ago, but `ai-review-bot.vercel.app` belongs to another team and `.vercel.app` subdomains are globally unique, so it cannot be claimed (it returns `DEPLOYMENT_NOT_FOUND`). The team-scoped aliases such as `ai-review-bot-joe-blacks-projects.vercel.app` return 401 under Deployment Protection and cannot serve webhooks. Do not point anything at either one. Changing the domain means repointing `PUBLIC_URL` and every GitHub App webhook URL together.
 - The internal bots post as `anthropicreviewbot[bot]` and `codexreviewbot[bot]`. Match them with `startswith`; a bare-name filter never matches.
 
 ## Further reading

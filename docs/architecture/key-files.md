@@ -1,6 +1,6 @@
 # Key files
 
-Responsibility of each module under `src/`. `AGENTS.md` lists only the entry points.
+Responsibility of each module under `src/`. `AGENTS.md` mentions only the files its rules depend on.
 
 
 | File | Responsibility |

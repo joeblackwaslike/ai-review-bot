@@ -53,4 +53,4 @@ The docs site deploys automatically to GitHub Pages on every push to `main` that
 - Use [conventional commits](https://www.conventionalcommits.org/) for commit messages
 - One logical change per PR
 - Update `AGENTS.md` (and the `docs/architecture/` file it points to) and `README.md` if you change behavior, add config options, or add/remove agent skills
-- If you add a skill, also update the `AGENT_SKILLS` array in `src/review.ts` and the skills table in both docs
+- If you add a skill, also update the `TIER1_SKILLS` array in `src/review.ts` and the skills table in both docs
