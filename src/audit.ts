@@ -33,6 +33,7 @@ import {
 	type ModelReview,
 	mergeReviews,
 	runAgent,
+	severityBadge,
 	TIER1_SKILLS,
 } from "./review.js";
 import { type LegacyProvider, reviewerFromLegacy } from "./reviewer-id.js";
@@ -125,6 +126,8 @@ export async function runAuditPass(opts: {
 	 * an `agentsSucceeded === 0` failure check on this being nonzero first,
 	 * or an empty-but-valid pass misreports as "every agent failed". */
 	agentsAttempted: number;
+	/** Batches where every agent failed. Their files got no review coverage even when other batches succeeded. */
+	failedBatches: number;
 	agentReviews: { skill: string; review: ModelReview }[];
 	/** Tokens per skill (same names as `agentReviews`); values sum to `usage`. */
 	usageBySkill: Record<string, PassUsage>;
@@ -156,6 +159,7 @@ export async function runAuditPass(opts: {
 	};
 	let agentsSucceeded = 0;
 	let agentsAttempted = 0;
+	let failedBatches = 0;
 
 	const batches = batchFiles(files);
 	const deadline = tools ? { atMs: Date.now() + AGENT_DEADLINE_MS } : undefined;
@@ -239,6 +243,7 @@ export async function runAuditPass(opts: {
 		}
 		agentsSucceeded += batchSucceeded;
 		if (batchSucceeded === 0) {
+			failedBatches += 1;
 			console.error(
 				`  Batch ${batchIdx + 1}/${batches.length}: every agent failed (0/${outcomes.length} succeeded) — its ${batch.length} file(s) got no real review coverage this batch.`,
 			);
@@ -258,6 +263,7 @@ export async function runAuditPass(opts: {
 		usage,
 		agentsSucceeded,
 		agentsAttempted,
+		failedBatches,
 		agentReviews,
 		usageBySkill,
 		agentRuns,
@@ -313,6 +319,7 @@ export async function auditRepo({
 	// Fetch file contents in parallel batches of 20
 	const FETCH_BATCH_SIZE = 20;
 	const files: AuditFile[] = [];
+	const unfetched: string[] = [];
 
 	for (let i = 0; i < blobPaths.length; i += FETCH_BATCH_SIZE) {
 		const slice = blobPaths.slice(i, i + FETCH_BATCH_SIZE);
@@ -335,12 +342,23 @@ export async function auditRepo({
 				return null;
 			}),
 		);
-		for (const r of results) {
+		for (const [j, r] of results.entries()) {
 			if (r.status === "fulfilled" && r.value) files.push(r.value);
+			else unfetched.push(slice[j]);
 		}
 	}
 
 	console.log(`Fetched ${files.length} files`);
+	if (unfetched.length > 0) {
+		console.warn(
+			`Could not fetch ${unfetched.length} file(s), they were not audited: ${unfetched.join(", ")}`,
+		);
+	}
+	if (files.length === 0 && blobPaths.length > 0) {
+		throw new Error(
+			`Could not fetch any of the ${blobPaths.length} code file(s) in ${owner}/${repo}@${ref} — refusing to report this as a clean audit.`,
+		);
+	}
 
 	const selection = routeModel(
 		{ additions: 0, deletions: 0, filePaths: blobPaths, labels: [] },
@@ -353,6 +371,7 @@ export async function auditRepo({
 		review: merged,
 		agentsSucceeded,
 		agentsAttempted,
+		failedBatches,
 	} = await runAuditPass({
 		files,
 		selection,
@@ -364,11 +383,20 @@ export async function auditRepo({
 			`No review agent completed successfully (0/${agentsAttempted}) — refusing to report this as a clean audit. Check provider credentials/logs and retry.`,
 		);
 	}
+	if (failedBatches > 0) {
+		throw new Error(
+			`${failedBatches} batch(es) had every review agent fail, so some files got no review — refusing to report a partial audit as complete. Check provider credentials/logs and retry.`,
+		);
+	}
 	if (
 		merged.general_findings.length === 0 &&
 		merged.inline_comments.length === 0
 	) {
-		console.log("No findings.");
+		console.log(
+			unfetched.length > 0
+				? `No findings in ${files.length} audited file(s); ${unfetched.length} file(s) could not be fetched and were not audited: ${unfetched.join(", ")}`
+				: "No findings.",
+		);
 		return;
 	}
 
@@ -380,6 +408,7 @@ export async function auditRepo({
 		ref,
 		date,
 		fileCount: files.length,
+		unfetched,
 	});
 
 	if (dryRun) {
@@ -404,6 +433,7 @@ function formatAuditIssue({
 	ref,
 	date,
 	fileCount,
+	unfetched = [],
 }: {
 	merged: ModelReview;
 	owner: string;
@@ -411,6 +441,7 @@ function formatAuditIssue({
 	ref: string;
 	date: string;
 	fileCount: number;
+	unfetched?: string[];
 }): string {
 	const lines: string[] = [
 		"## Code Audit Report",
@@ -420,15 +451,10 @@ function formatAuditIssue({
 
 	if (merged.general_findings.length > 0) {
 		lines.push("", "### Findings");
-		const emoji: Record<string, string> = {
-			high: "🔴",
-			medium: "🟡",
-			low: "🟢",
-		};
 		for (const [i, f] of merged.general_findings.entries()) {
 			lines.push(
 				"",
-				`${i + 1}. **${emoji[f.severity] ?? ""} [${f.severity.toUpperCase()}] ${f.title}**`,
+				`${i + 1}. ${severityBadge(f.severity)} **${f.title}**`,
 				"",
 				`   ${f.body}`,
 			);
@@ -449,6 +475,17 @@ function formatAuditIssue({
 				`| \`${c.path}\` | ${c.line} | **${c.title}**: ${truncated} |`,
 			);
 		}
+	}
+
+	if (unfetched.length > 0) {
+		lines.push(
+			"",
+			"### Not audited",
+			"",
+			`These ${unfetched.length} file(s) could not be fetched:`,
+			"",
+			...unfetched.map((p) => `- \`${p}\``),
+		);
 	}
 
 	lines.push(
@@ -536,20 +573,23 @@ export async function runLocalAudit(opts: {
 	const perProvider: Array<{ review: ModelReview; meta: AuditMeta }> = [];
 	let totalAgentsSucceeded = 0;
 	let totalAgentsAttempted = 0;
+	let totalFailedBatches = 0;
 
 	for (const provider of PROVIDERS) {
 		const selection = routeModel(
 			{ additions: 0, deletions: 0, filePaths, labels: [] },
 			provider,
 		);
-		const { review, agentsSucceeded, agentsAttempted } = await runAuditPass({
-			files,
-			selection,
-			extraInstructions,
-			meta,
-		});
+		const { review, agentsSucceeded, agentsAttempted, failedBatches } =
+			await runAuditPass({
+				files,
+				selection,
+				extraInstructions,
+				meta,
+			});
 		totalAgentsSucceeded += agentsSucceeded;
 		totalAgentsAttempted += agentsAttempted;
+		totalFailedBatches += failedBatches;
 		providers.push({ provider, review });
 		perProvider.push({
 			review,
@@ -569,6 +609,12 @@ export async function runLocalAudit(opts: {
 	if (totalAgentsAttempted > 0 && totalAgentsSucceeded === 0) {
 		throw new Error(
 			`No review agent completed successfully across ${PROVIDERS.length} provider(s) (0/${totalAgentsAttempted}) — refusing to write a clean-looking audit. Check provider credentials/logs and retry.`,
+		);
+	}
+
+	if (totalFailedBatches > 0) {
+		throw new Error(
+			`${totalFailedBatches} batch(es) had every review agent fail, so some files got no review — refusing to write a partial audit as complete. Check provider credentials/logs and retry.`,
 		);
 	}
 
@@ -640,8 +686,10 @@ export async function runLocalAudit(opts: {
 					repo: ctx.repo,
 					body: markdown,
 				});
-			} catch {
-				// best-effort: artifacts are already written regardless
+			} catch (issueErr) {
+				console.warn(
+					`Issue fallback failed for ${ctx.owner}/${ctx.repo} (artifacts in ${opts.outDir}): ${issueErr instanceof Error ? issueErr.message : String(issueErr)}`,
+				);
 			}
 			return { providers, artifacts };
 		}
