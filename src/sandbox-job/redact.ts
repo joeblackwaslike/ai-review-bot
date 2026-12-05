@@ -3,14 +3,18 @@ const MAX_OUTPUT = 20_000;
 
 const PATTERNS: [RegExp, string][] = [
 	[/\b([a-z][a-z0-9+.-]{0,31}:\/\/)[^\s/]+@/gi, "$1[redacted]@"],
-	[/\beyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]*/g, "[redacted]"],
+	[/\beyJ[\w-]{10,200}\.[\w-]{10,}\.[\w-]*/g, "[redacted]"],
 	[/\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{20,}/g, "[redacted]"],
 	[/\bsk-[A-Za-z0-9_-]{16,}/g, "[redacted]"],
 	[/\bAIza[\w-]{30,}/g, "[redacted]"],
 	[/\bxox[abprs]-[A-Za-z0-9-]{10,}/g, "[redacted]"],
-	[/\b(Bearer|Basic)\s+[\w.~+/=-]{8,}/gi, "$1 [redacted]"],
 	[
-		/(token|secret|password|passwd|authorization|api[_-]?key)([\w-]{0,64}["']?\s{0,8}[:=]\s{0,8})(?:"[^"]{0,2000}"|'[^']{0,2000}'|[^\s"',;&]+)/gi,
+		/(authorization["']?\s{0,8}[:=]\s{0,8}["']?)(?:[A-Za-z][\w-]{0,31}\s+)?[^\s"',;&]+/gi,
+		"$1[redacted]",
+	],
+	[/\b(Bearer|Basic)\s+[\w.~+/=-]+/gi, "$1 [redacted]"],
+	[
+		/(token|secret|password|passwd|authorization|api[_-]?key)([\w-]{0,64}["']?\s{0,8}[:=]\s{0,8})(?:"[^"]*"?|'[^']*'?|[^\s"',;&]+)/gi,
 		"$1$2[redacted]",
 	],
 ];

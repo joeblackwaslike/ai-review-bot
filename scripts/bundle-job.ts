@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { filesUnder } from "./files-under.js";
 import {
 	FORBIDDEN_EXTERNALS,
 	FORBIDDEN_PACKAGES,
@@ -19,16 +20,6 @@ const { values } = parseArgs({
 		entry: { type: "string", default: DEFAULT_ENTRY },
 	},
 });
-
-async function filesUnder(dir: string): Promise<string[]> {
-	const entries = await readdir(dir, { withFileTypes: true });
-	const nested = await Promise.all(
-		entries.map((e) =>
-			e.isDirectory() ? filesUnder(join(dir, e.name)) : [join(dir, e.name)],
-		),
-	);
-	return nested.flat();
-}
 
 async function embeddedFiles(): Promise<Record<string, string>> {
 	const paths = [

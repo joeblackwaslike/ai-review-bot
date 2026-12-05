@@ -209,8 +209,8 @@ export async function main(
 		updatedAt: new Date().toISOString(),
 		...(error !== undefined && { error }),
 	});
+	await assertOutsideCheckouts(jobDir, trustedRoot);
 	try {
-		await assertOutsideCheckouts(jobDir, trustedRoot);
 		const input = await readInput(jobDir);
 		if (resolve(input.toolEnv.root) !== resolve(trustedRoot)) {
 			throw new JobDirRefused(

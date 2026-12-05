@@ -1,10 +1,18 @@
 import { execFile } from "node:child_process";
-import { copyFile, mkdtemp, readFile, rm } from "node:fs/promises";
+import {
+	copyFile,
+	mkdtemp,
+	readdir,
+	readFile,
+	rm,
+	writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { filesUnder } from "../../scripts/files-under.js";
 import { forbiddenImports } from "../../scripts/forbidden-imports.js";
 
 const run = promisify(execFile);
@@ -91,6 +99,88 @@ describe("a bundle uploaded alone", () => {
 			await rm(alone, { recursive: true, force: true });
 		}
 	}, 120_000);
+});
+
+describe("the rejection path", () => {
+	it.each([
+		[
+			"a bare package",
+			'import { Octokit } from "octokit";\nconsole.log(Octokit);',
+		],
+		[
+			"a scoped Octokit package",
+			'import { Octokit } from "@octokit/rest";\nconsole.log(Octokit);',
+		],
+		[
+			"an Octokit subpath",
+			'import { x } from "octokit/webhooks";\nconsole.log(x);',
+		],
+		[
+			"a sandbox subpath",
+			'import { x } from "@vercel/sandbox/dist/index.js";\nconsole.log(x);',
+		],
+		[
+			"a dynamic import",
+			'const m = await import("@vercel/sandbox");\nconsole.log(m);',
+		],
+	])(
+		"fails the build and publishes nothing for %s",
+		async (_name, code) => {
+			const work = await mkdtemp(join(tmpdir(), "bundle-reject-"));
+			try {
+				const entry = join(work, "entry.mjs");
+				const out = join(work, "out");
+				await writeFile(entry, code);
+
+				const failure = await run(
+					"bun",
+					[SCRIPT, "--entry", entry, "--outdir", out],
+					{
+						timeout: 60_000,
+					},
+				).then(
+					() => null,
+					(error: { code?: number; stderr?: string }) => error,
+				);
+
+				expect(failure?.code).toBeGreaterThan(0);
+				expect(failure?.stderr).toContain("must not hold");
+				const published = await readdir(out).catch(() => []);
+				expect(published.filter((n) => n.endsWith(".mjs"))).toEqual([]);
+			} finally {
+				await rm(work, { recursive: true, force: true });
+			}
+		},
+		90_000,
+	);
+});
+
+describe("filesUnder", () => {
+	it("lists in one order whatever order the filesystem enumerates", async () => {
+		const names = ["b.md", "a.md", "z/", "m.md"];
+		const reversed = [...names].reverse();
+		const tree = (order: string[]) => ({
+			root: order,
+			"root/z": ["y.md", "x.md"],
+		});
+		const read = (order: string[]) => async (dir: string) =>
+			(tree(order)[dir as "root"] ?? []).map((name) => ({
+				name: name.replace("/", ""),
+				isDirectory: () => name.endsWith("/"),
+			}));
+
+		const first = await filesUnder("root", read(names));
+		const second = await filesUnder("root", read(reversed));
+
+		expect(first).toEqual(second);
+		expect(first).toEqual([
+			"root/a.md",
+			"root/b.md",
+			"root/m.md",
+			"root/z/x.md",
+			"root/z/y.md",
+		]);
+	});
 });
 
 describe("forbiddenImports", () => {

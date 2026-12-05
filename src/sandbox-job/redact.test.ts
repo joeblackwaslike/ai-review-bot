@@ -73,6 +73,68 @@ describe("redact", () => {
 		expect(out).toContain("end");
 	});
 
+	it("redacts a quoted value longer than any scan window", () => {
+		const value = Array.from({ length: 600 }, (_, i) => `word${i}`).join(" ");
+
+		const out = redact(`failed: password="${value}" end`);
+
+		expect(out).not.toContain("word0");
+		expect(out).not.toContain("word300");
+		expect(out).not.toContain("word599");
+		expect(out).toContain("end");
+	});
+
+	it.each([
+		['password="unterminated secret words', "secret"],
+		["api_key='unterminated secret words", "secret"],
+	])("redacts through the end when the quote never closes: %s", (text, word) => {
+		expect(redact(text)).not.toContain(word);
+	});
+
+	it.each([
+		"Authorization: Basic dTpw",
+		"Authorization: Bearer abc",
+		"Authorization: token 0123456789abcdef0123456789abcdef01234567",
+		"authorization=Negotiate YIIabc",
+		"Authorization: Custom-Scheme x1",
+		'"Authorization": "Bearer abc"',
+	])("redacts the whole credential in %s", (text) => {
+		const out = redact(`sent ${text} done`);
+
+		for (const leaked of [
+			"dTpw",
+			"abc",
+			"0123456789",
+			"YIIabc",
+			"x1",
+			"rawcredential",
+		]) {
+			expect(out).not.toContain(leaked);
+		}
+		expect(out).toContain("[redacted]");
+		expect(out).toContain("done");
+	});
+
+	it("redacts a scheme-less authorization credential", () => {
+		expect(redact("Authorization: rawcredential")).not.toContain(
+			"rawcredential",
+		);
+	});
+
+	it("redacts a short bearer token on its own", () => {
+		expect(redact("got Bearer abc.def here")).not.toContain("abc");
+	});
+
+	it("redacts an oversized jwt through its last segment", () => {
+		const jwt = `eyJhbGciOiJIUzI1NiJ9.${"a".repeat(5000)}.${"b".repeat(3000)}`;
+
+		const out = redact(`token ${jwt} end`);
+
+		expect(out).not.toContain("aaaaaaaaaa");
+		expect(out).not.toContain("bbbbbbbbbb");
+		expect(out).toContain("end");
+	});
+
 	it("redacts credentials before cutting the text", () => {
 		const nearEdge = `${" ".repeat(19_983)}https://u:hunter2@host/x`;
 		const padded = "https://u:hunter2@host/x".padStart(20_000, " ");
@@ -100,6 +162,9 @@ describe("redact", () => {
 			`${"x".repeat(100_000)}=${"y".repeat(100_000)}`,
 		],
 		["an unclosed quote after every key", 'password="'.repeat(20_000)],
+		["a jwt prefix repeated", "eyJ-".repeat(50_000)],
+		["a jwt header and dot repeated", "eyJabcdefghijkl.".repeat(12_000)],
+		["authorization repeated", "authorization: ".repeat(13_000)],
 	])("stays fast on hostile input: %s", (_name, text) => {
 		const started = performance.now();
 		redact(text);

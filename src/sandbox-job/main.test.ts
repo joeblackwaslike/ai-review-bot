@@ -572,4 +572,24 @@ describe("main", () => {
 		expect(output).toContain("cleanup");
 		expect(output).not.toContain(secret);
 	});
+
+	it.each([
+		["a trusted root that does not exist", () => join(root, "no-such-root")],
+		["a trusted root that is a file", () => join(jobDir, "input.json")],
+	])("writes and removes nothing when %s", async (_name, trustedRoot) => {
+		await writeInput(input());
+		await writeFile(join(jobDir, "findings.json"), '{"prior":true}');
+		const runStage = vi.fn(async () => reviewed);
+
+		await expect(main(jobDir, trustedRoot(), { runStage })).rejects.toThrow();
+
+		expect(runStage).not.toHaveBeenCalled();
+		expect((await readdir(jobDir)).sort()).toEqual([
+			"findings.json",
+			"input.json",
+		]);
+		expect(await readFile(join(jobDir, "findings.json"), "utf8")).toBe(
+			'{"prior":true}',
+		);
+	});
 });
