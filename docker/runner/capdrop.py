@@ -1,13 +1,19 @@
-#!/opt/ai-review-bot/serena/bin/python
+#!/opt/ai-review-bot/serena/bin/python -I
 """Runs a command with every Linux capability dropped, failing closed.
 
 A Vercel Sandbox starts commands as the image's USER but with a full capability
 set, which bypasses file permissions. This clears the ambient, bounding,
 effective, permitted and inheritable sets, sets no-new-privs, checks the result
-in /proc/self/status, and only then execs the command.
+in /proc/self/status, and only then execs the command. Exit 70 means it refused
+to run the command, 127 and 126 mean the command was not found or not executable.
+
+Without CAP_SETPCAP the bounding set cannot be dropped and is left as it is. The
+guarantee then rests on the empty permitted set plus no-new-privs, which stop
+every exec from gaining capabilities.
 """
 
 import ctypes
+import errno
 import os
 import platform
 import sys
@@ -19,9 +25,9 @@ PR_SET_NO_NEW_PRIVS = 38
 CAP_SETPCAP = 8
 CAPSET_SYSCALL = {"x86_64": 126, "aarch64": 91}
 LINUX_CAPABILITY_VERSION_3 = 0x20080522
-EPERM = 1
 USAGE_EXIT = 64
-UNSAFE_EXIT = 126
+UNSAFE_EXIT = 70
+EXEC_FAILED_EXIT = 126
 NOT_FOUND_EXIT = 127
 
 
@@ -55,7 +61,7 @@ def drop_capabilities(libc: ctypes.CDLL) -> None:
     libc.prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0)
     for cap in range(last_cap() + 1):
         if libc.prctl(PR_CAPBSET_DROP, cap, 0, 0, 0) != 0:
-            if can_drop_bounding or ctypes.get_errno() != EPERM:
+            if can_drop_bounding or ctypes.get_errno() != errno.EPERM:
                 raise OSError(ctypes.get_errno(), f"PR_CAPBSET_DROP {cap} failed")
     header = Header(LINUX_CAPABILITY_VERSION_3, 0)
     data = (Data * 2)()
@@ -77,14 +83,14 @@ def main(argv: list[str]) -> int:
         return USAGE_EXIT
     try:
         drop_capabilities(ctypes.CDLL(None, use_errno=True))
-    except (OSError, RuntimeError, KeyError) as error:
+    except (OSError, RuntimeError, KeyError, ValueError) as error:
         print(f"capdrop: refusing to run, capabilities not dropped: {error!r}", file=sys.stderr)
         return UNSAFE_EXIT
     try:
         os.execvp(argv[1], argv[1:])
     except OSError as error:
         print(f"capdrop: cannot run {argv[1]}: {error.strerror}", file=sys.stderr)
-        return NOT_FOUND_EXIT if isinstance(error, FileNotFoundError) else UNSAFE_EXIT
+        return NOT_FOUND_EXIT if isinstance(error, FileNotFoundError) else EXEC_FAILED_EXIT
 
 
 if __name__ == "__main__":

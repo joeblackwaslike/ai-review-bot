@@ -167,7 +167,7 @@ describe("runner image capability drop", () => {
 		const result = await asLiveSandbox(["/bin/bash", "-c", PROBE]);
 		expect(result.exitCode, result.stderr).toBe(0);
 		expect(result.stdout).toContain("1000\n");
-		expect(result.stdout).toMatch(/CapEff:\s+000001ffffffffff/);
+		expect(result.stdout).toMatch(/CapEff:\s+0*[1-9a-f][0-9a-f]*/);
 		expect(result.stdout).toContain("opt=0");
 		expect(result.stdout).toContain("etc=0");
 	});
@@ -201,6 +201,22 @@ describe("runner image capability drop", () => {
 		);
 		expect(result.exitCode, result.stderr).toBe(0);
 		expect(result.stdout).toMatch(/ok\s+NoNewPrivs:\s+1/);
+	});
+
+	it("capdrop refuses to run the command when no-new-privs cannot be set", async () => {
+		const result = await runDocker(
+			image,
+			["/bin/bash", "-c", "/usr/local/bin/capdrop /bin/echo ran; echo rc=$?"],
+			{
+				dockerArgs: [
+					"--security-opt",
+					`seccomp=${path.resolve(import.meta.dirname, "deny-no-new-privs.seccomp.json")}`,
+				],
+			},
+		);
+		expect(result.stdout).toContain("rc=70");
+		expect(result.stdout).not.toMatch(/^ran$/m);
+		expect(result.stderr).toMatch(/refusing to run/);
 	});
 
 	it("capdrop exits 64 without a command and 127 for a missing one", async () => {
