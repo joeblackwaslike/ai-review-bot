@@ -192,6 +192,59 @@ describe("redact", () => {
 		expect(out).toContain("end");
 	});
 
+	it.each([
+		['password="a\\"b secret-tail" end', "secret-tail"],
+		["password='a\\'b secret-tail' end", "secret-tail"],
+		[
+			'{"error":"bad {\\"password\\": \\"p\\\\\\"q secret-tail\\"}"}',
+			"secret-tail",
+		],
+		['Authorization: "Bearer a\\"b secret-tail" end', "secret-tail"],
+		['api_key="ends with backslash\\\\" end', "backslash"],
+	])("redacts through an escaped quote in %s", (text, leaked) => {
+		const out = redact(text);
+
+		expect(out).not.toContain(leaked);
+		expect(out).not.toContain("b secret");
+	});
+
+	it.each([
+		["Cookie: session=abcd1234", "abcd1234"],
+		["Set-Cookie: sid=abcd1234; Path=/", "abcd1234"],
+		["pwd=hunter2value", "hunter2value"],
+		["passphrase=hunter2value", "hunter2value"],
+		["PASSPHRASE: hunter2value", "hunter2value"],
+		["password\uff1dhunter2value", "hunter2value"],
+		["password\uff1ahunter2value", "hunter2value"],
+		["api_key\uff1d hunter2value", "hunter2value"],
+		["AWS id AKIAIOSFODNN7EXAMPLE here", "AKIAIOSFODNN7EXAMPLE"],
+		["npm_abcdefghijklmnopqrstuvwxyz0123456789", "abcdefghijklmnop"],
+		["glpat-abcdefghijklmnopqrstuvwx", "abcdefghijklmnop"],
+		["sk_live_abcdefghijklmnop1234", "abcdefghijklmnop"],
+		["sk_test_abcdefghijklmnop1234", "abcdefghijklmnop"],
+		[
+			"-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\nmoreBase64Lines\n-----END RSA PRIVATE KEY-----\nafter",
+			"MIIEowIBAAKCAQEA",
+		],
+		[
+			"-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBg unterminated",
+			"MIIEvQIBADANBg",
+		],
+	])("redacts the credential shape in %s", (text, leaked) => {
+		const out = redact(text);
+
+		expect(out).not.toContain(leaked);
+		expect(out).toContain("[redacted]");
+	});
+
+	it("keeps text after a complete private key block", () => {
+		const out = redact(
+			"-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----\nafter",
+		);
+
+		expect(out).toContain("after");
+	});
+
 	it("redacts credentials before cutting the text", () => {
 		const nearEdge = `${" ".repeat(19_983)}https://u:hunter2@host/x`;
 		const padded = "https://u:hunter2@host/x".padStart(20_000, " ");
@@ -220,6 +273,22 @@ describe("redact", () => {
 		],
 		["an unclosed quote after every key", 'password="'.repeat(20_000)],
 		["a jwt prefix repeated", "eyJ-".repeat(50_000)],
+		[
+			"an unterminated key block header repeated",
+			"-----BEGIN PRIVATE KEY-----".repeat(50_000),
+		],
+		[
+			"a key block header with no key word repeated",
+			"-----BEGIN ".repeat(90_000),
+		],
+		["an aws key prefix repeated", "AKIA".repeat(200_000)],
+		["an npm prefix repeated", "npm_".repeat(250_000)],
+		["a quote and backslash run", 'password="'.concat("\\".repeat(500_000))],
+		[
+			"escaped quotes inside a value",
+			'password="'.concat('\\"'.repeat(300_000)),
+		],
+		["cookie names repeated", "cookie=".repeat(140_000)],
 		["the word key repeated", "key".repeat(60_000)],
 		[
 			"credential names with separators repeated",
