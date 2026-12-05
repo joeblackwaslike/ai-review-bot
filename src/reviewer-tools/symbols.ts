@@ -184,7 +184,14 @@ async function insideHead<T extends { path: string }>(
 			dropped.invalid++;
 			continue;
 		}
-		if (env.ws.excluded(norm.path) || isSensitivePath(norm.path)) {
+		const holdsToken = Object.values(item).some(
+			(v) => typeof v === "string" && containsSecret(v),
+		);
+		if (
+			env.ws.excluded(norm.path) ||
+			isSensitivePath(norm.path) ||
+			holdsToken
+		) {
 			dropped.excluded++;
 			continue;
 		}

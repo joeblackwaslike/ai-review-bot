@@ -690,6 +690,69 @@ describe("find_symbol source backstop", () => {
 	});
 });
 
+describe("semantic backend text backstop", () => {
+	const token = `ghp_${"a".repeat(30)}`;
+	const setupWith = async (symbols: SymbolBackend) => {
+		const repo = await makeFixtureRepo({ "a.ts": "export const x = 1;\n" });
+		dirs.push(repo.dir);
+		return createReviewerTools({
+			blobs: gitShowReader(repo.dir, repo),
+			ws: {
+				headRoot: repo.dir,
+				baseRoot: async () => repo.dir,
+				renamedFrom: () => undefined,
+				excluded: () => false,
+				skippedPaths: [],
+				trusted: true,
+			},
+			symbols,
+		});
+	};
+
+	it("drops declarations whose name holds a token", async () => {
+		const decl = (name: string) => ({
+			name,
+			path: "a.ts",
+			line: 1,
+			end: 1,
+			kind: "const",
+		});
+		const set = await setupWith({
+			...backend,
+			symbols: async () => [decl(token), decl("fine")],
+			find: async () => [decl(token), decl("x")],
+		});
+		const overview = await call(set, "symbols_overview", {
+			path: "a.ts",
+			ref: "head",
+		});
+		expect(JSON.stringify(overview)).not.toContain("ghp_");
+		expect((overview.items as unknown[]).length).toBe(1);
+		const found = await call(set, "find_symbol", { name: "x", ref: "head" });
+		expect(JSON.stringify(found)).not.toContain("ghp_");
+	});
+
+	it("drops references whose context holds a token", async () => {
+		const set = await setupWith({
+			...backend,
+			find: async () => [
+				{ name: "x", path: "a.ts", line: 1, end: 1, kind: "const" },
+			],
+			references: async () => [
+				{ path: "a.ts", line: 1, context: `use(${token})` },
+				{ path: "a.ts", line: 1, context: "use(x)" },
+			],
+		});
+		const out = await call(set, "find_references", {
+			name: "x",
+			ref: "head",
+			path: "a.ts",
+		});
+		expect(JSON.stringify(out)).not.toContain("ghp_");
+		expect((out.items as unknown[]).length).toBe(1);
+	});
+});
+
 describe("reader signal", () => {
 	it("aborts the signal handed to the blob reader when the call times out", async () => {
 		let seen: AbortSignal | undefined;

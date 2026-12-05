@@ -11,6 +11,7 @@ export const SENSITIVE_NAMES = new Set([
 	".pgpass",
 	".htpasswd",
 	".dockercfg",
+	".yarnrc",
 	".yarnrc.yml",
 	".s3cfg",
 	".terraformrc",
@@ -63,6 +64,8 @@ const SENSITIVE_DIR_PAIRS: ReadonlyArray<readonly [string, string]> = [
 ];
 const BACKUP_SUFFIX = /(~|\.(bak|orig|old|save|swp|tmp))+$/;
 const ENV_FILE = /^\.env(rc)?([._-]|$)|\.env$/;
+const ENV_STAGE =
+	/\.env\.(local|development|dev|production|prod|staging|test)$/;
 const ENV_TEMPLATE = /^\.env(rc)?(\.[^.]+)?\.(example|sample|template|dist)$/;
 const KEY_NAME = /^id_(rsa|ed25519|ecdsa|dsa)($|[._])/;
 const GPG_NAME = /(secring|private|secret)[^/]*\.(gpg|asc)$/;
@@ -75,7 +78,7 @@ const SECRET_CONTENT = new RegExp(
 		`${LEFT}AKIA(?!IOSFODNN7EXAMPLE)[0-9A-Z]{16}`,
 		`${LEFT}gh[pousr]_[A-Za-z0-9]{20,}`,
 		`${LEFT}github_pat_[A-Za-z0-9_]{22,}`,
-		`${LEFT}xox[abprse]-[A-Za-z0-9-]{10,}`,
+		`${LEFT}xox[abprsec]-[A-Za-z0-9-]{10,}`,
 		`${LEFT}sk-[A-Za-z0-9_-]{32,}`,
 		`${LEFT}sk_live_[A-Za-z0-9]{16,}`,
 		`${LEFT}rk_live_[A-Za-z0-9]{16,}`,
@@ -86,9 +89,12 @@ const SECRET_CONTENT = new RegExp(
 	].join("|"),
 );
 
+const isEnvName = (name: string): boolean =>
+	!ENV_TEMPLATE.test(name) && (ENV_FILE.test(name) || ENV_STAGE.test(name));
+
 function nameIsSensitive(name: string, parent: string | undefined): boolean {
 	if (ENV_TEMPLATE.test(name)) return false;
-	if (ENV_FILE.test(name) || SENSITIVE_NAMES.has(name)) return true;
+	if (isEnvName(name) || SENSITIVE_NAMES.has(name)) return true;
 	if (
 		KEY_NAME.test(name) &&
 		!name.endsWith(".pub") &&
@@ -120,6 +126,7 @@ export function isSensitivePath(path: string): boolean {
 		),
 	);
 	if (pairHit) return true;
+	if (segments.slice(0, -1).some(isEnvName)) return true;
 	const name = segments.at(-1) ?? "";
 	if (segments.includes("secrets") && !SOURCE_NAME.test(name)) return true;
 	return nameIsSensitive(name, segments.at(-2));
