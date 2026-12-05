@@ -310,6 +310,51 @@ describe("redact", () => {
 		expect(out.length).toBeLessThanOrEqual(20_000);
 	});
 
+	it.each([
+		'password="abc\uff02 secret-tail"',
+		"password='abc\uff07 secret-tail'",
+		'api_key="x\uff02y z secret-tail" end',
+	])("masks the whole quoted value when normalization would move its boundary: %s", (text) => {
+		const out = redact(text);
+
+		expect(out).not.toContain("secret-tail");
+		expect(out).toContain("[redacted]");
+	});
+
+	it.each([
+		["a generic name", "PRIVATE_KEY"],
+		["a cookie name", "cookie"],
+		["a token name", "github-token"],
+	])("redacts %s followed by a very long suffix", (_name, base) => {
+		for (const length of [65, 200, 5000]) {
+			const out = redact(`${base}${"a".repeat(length)}=hunter2value; b=2`);
+
+			expect(out).not.toContain("hunter2value");
+		}
+	});
+
+	it("redacts a long name written with a colon and quotes", () => {
+		const out = redact(`{"secret_${"x".repeat(4000)}_key": "hunter2 value"}`);
+
+		expect(out).not.toContain("hunter2");
+	});
+
+	it("does not redact a pair whose name carries no credential word", () => {
+		expect(redact(`${"a".repeat(5000)}=visible`)).toContain("=visible");
+	});
+
+	it.each([
+		['password="first\\\nsecret-tail" end', "secret-tail"],
+		['password="first\\\r\nsecret-tail" end', "secret-tail"],
+		["password='first\\\nsecret-tail' end", "secret-tail"],
+		['Authorization: "Bearer first\\\nsecret-tail" end', "secret-tail"],
+	])("keeps a quoted value open across an escaped line break in %j", (text, leaked) => {
+		const out = redact(text);
+
+		expect(out).not.toContain(leaked);
+		expect(out).toContain("end");
+	});
+
 	it("never lets normalization push the output past the cutoff", () => {
 		const out = redact("\ufdfa".repeat(200_000));
 
@@ -397,6 +442,15 @@ describe("redact", () => {
 		],
 		["a normalization-expanding character repeated", "\ufdfa".repeat(500_000)],
 		["zero-width characters repeated", "\u200b".repeat(900_000)],
+		["a million name characters with no separator", "a".repeat(1_000_000)],
+		["a long name ending in a keyword", `${"a_".repeat(500_000)}key`],
+		["a keyword name repeated with separators", "a_key=".repeat(160_000)],
+		["underscore keyword names repeated", "a_key ".repeat(160_000)],
+		["a long run of hyphens and words", "token-".repeat(160_000)],
+		[
+			"escaped line breaks in an open quote",
+			`password="${"\\\n".repeat(400_000)}`,
+		],
 		["soft hyphens repeated", "\u00ad".repeat(1_000_000)],
 		["bidi overrides repeated", "\u202e".repeat(1_000_000)],
 		["variation selectors repeated", "\ufe0f".repeat(1_000_000)],
