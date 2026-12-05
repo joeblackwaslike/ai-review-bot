@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { App } from "octokit";
+import { App, type Octokit } from "octokit";
 import type { ResolvedAuth } from "./auth.js";
 import { createCheckRun } from "./check-run.js";
 import { isTrustedAuthorAssociation, parseReviewCommand } from "./commands.js";
@@ -459,6 +459,340 @@ async function loadRepoOverrides(args: {
 	};
 }
 
+/** What `submitReviewDecision` needs to post a decision. */
+export interface SubmitArgs {
+	octokit: Octokit;
+	owner: string;
+	repo: string;
+	pullNumber: number;
+	headSha: string;
+	installationId: number;
+	config: AppConfig;
+}
+
+/** Posts a decision: the review, its check run, the rate-limit and quota
+ * comments, stale-thread resolution and feedback persistence. A `"posted"`
+ * outcome means findings reached GitHub, as a review or as the fallback
+ * comment; any other outcome leaves the caller's claim to be released. */
+export async function submitReviewDecision(
+	args: SubmitArgs,
+	review: ReviewDecision,
+): Promise<SubmitReviewOutcome> {
+	const { octokit, owner, repo, pullNumber, headSha, installationId, config } =
+		args;
+	if (review.event === "QUOTA_EXHAUSTED") {
+		const quotaProvider = review.quotaProvider ?? "unknown";
+		const billing = billingUrl(quotaProvider);
+		const marker = quotaCommentMarker(legacyProviderOf(config.reviewer));
+		const body = [
+			marker,
+			`⛔ **[${config.reviewCommentPrefix}]** Review couldn't run — **the ${providerLabel(quotaProvider)} account is out of credits.**`,
+			"",
+			"This will **not** clear on its own and pushing again will not help — it needs payment.",
+			"",
+			billing
+				? `→ ${billing}`
+				: "→ Check that provider's billing page — no link is configured for it.",
+			"",
+			"The review will run normally on the next commit once the balance is topped up.",
+		].join("\n");
+		// Marker-only match (not full-body) — see hasExistingComment's
+		// docstring for why: the quotaProvider-derived label text can drift
+		// between retries for the same underlying condition.
+		if (
+			await hasExistingComment(octokit, owner, repo, pullNumber, (b) =>
+				b.includes(marker),
+			)
+		) {
+			console.log("quota-exhausted comment already posted; not duplicating", {
+				owner,
+				repo,
+				pullNumber,
+			});
+		} else {
+			await octokit.request(
+				"POST /repos/{owner}/{repo}/issues/{issue_number}/comments",
+				{ owner, repo, issue_number: pullNumber, body },
+			);
+		}
+		console.error("PROVIDER BALANCE EXHAUSTED — payment required", {
+			provider: quotaProvider,
+			owner,
+			repo,
+			pullNumber,
+			billing,
+		});
+		return { status: "quota_exhausted" };
+	}
+
+	if (review.event === "RATE_LIMITED") {
+		const when = review.rateLimitResetAt
+			? `resets at ${review.rateLimitResetAt}`
+			: review.rateLimitRetryAfterSeconds
+				? `retry in ~${review.rateLimitRetryAfterSeconds}s`
+				: "will reset shortly";
+		const marker = rateLimitCommentMarker(legacyProviderOf(config.reviewer));
+		const body = `${marker}\n⚠️ **[${config.reviewCommentPrefix}]** Review couldn't run — the model is rate-limited (input-token budget). Budget ${when}. Push again after that, or it will auto-retry on your next commit.`;
+		// A throw here propagates to the outer finally, which releases the
+		// claim. Intended: a rate-limited run spent no model budget, so the
+		// commit must stay eligible for retry on the next delivery.
+		// Matcher: when a stable reset-at timestamp is available, match on
+		// marker + that timestamp so a changed window (different resetAt)
+		// reposts while the same window always deduplicates.  When only
+		// retryAfterSeconds is present the count drifts between calls, so
+		// marker-only dedup is the right backstop — it prevents spam
+		// without pinning a stale timestamp (ai-review-bot-rg4).
+		const resetAt = review.rateLimitResetAt;
+		const rateLimitMatcher = resetAt
+			? (b: string) => b.includes(marker) && b.includes(resetAt)
+			: (b: string) => b.includes(marker);
+		if (
+			await hasExistingComment(
+				octokit,
+				owner,
+				repo,
+				pullNumber,
+				rateLimitMatcher,
+			)
+		) {
+			console.log("rate-limit comment already posted; not duplicating", {
+				owner,
+				repo,
+				pullNumber,
+			});
+		} else {
+			await octokit.request(
+				"POST /repos/{owner}/{repo}/issues/{issue_number}/comments",
+				{
+					owner,
+					repo,
+					issue_number: pullNumber,
+					body,
+				},
+			);
+			console.log("posted rate-limit fallback comment", {
+				owner,
+				repo,
+				pullNumber,
+				when,
+			});
+		}
+		return { status: "rate_limited" };
+	}
+
+	if (
+		review.event !== "COMMENT" &&
+		review.event !== "REQUEST_CHANGES" &&
+		review.event !== "APPROVE"
+	) {
+		console.error(
+			"unexpected review event, skipping review POST",
+			review.event,
+		);
+		return {
+			status: "skipped",
+			reason: `unexpected review event: ${review.event}`,
+		};
+	}
+
+	console.log("submitting review", {
+		owner,
+		repo,
+		pullNumber,
+		event: review.event,
+		inlineComments: review.comments.length,
+	});
+
+	try {
+		const reviewId = await postReviewWithRetry(octokit, {
+			owner,
+			repo,
+			pullNumber,
+			commitId: headSha,
+			event: review.event,
+			body: review.body,
+			comments: review.comments,
+		});
+		// Review is live on GitHub — keep the claim so a duplicate delivery
+		// can't post again; it expires via TTL and the marker takes over.
+		try {
+			await createCheckRun(
+				octokit,
+				owner,
+				repo,
+				headSha,
+				review,
+				config.reviewCommentPrefix,
+			);
+		} catch (checkErr) {
+			console.error("failed to create check run", checkErr);
+		}
+
+		try {
+			await resolveStaleThreads(octokit, owner, repo, pullNumber, {
+				commentPrefix: config.reviewCommentPrefix,
+				reviewer: config.reviewer,
+				resolved: review.resolvedFindings ?? [],
+			});
+		} catch (resolveErr) {
+			console.error("failed to resolve stale threads", resolveErr);
+		}
+
+		if (
+			config.feedbackEnabled &&
+			review.comments.length > 0 &&
+			review.commentProvenance &&
+			review.commentProvenance.size > 0
+		) {
+			try {
+				const fbKv = getKv();
+				if (fbKv) {
+					const stored = await persistPostedComments({
+						kv: fbKv,
+						octokit,
+						owner,
+						repo,
+						pr: pullNumber,
+						reviewId,
+						headSha,
+						installationId,
+						reviewer: config.reviewer,
+						provenance: review.commentProvenance,
+						nowMs: Date.now(),
+					});
+					console.log("feedback: recorded posted comments", {
+						owner,
+						repo,
+						pullNumber,
+						stored,
+					});
+				}
+				// Corpus capture is independent of the KV buffer: it writes the
+				// join target (finding_catalog) that feedback is later matched
+				// against, and posts the carrier comment that makes the
+				// top-level verdict ratable at all — reviews themselves are
+				// not reactable. Failing here must not fail a review that is
+				// already published, so it is caught separately from the KV
+				// path rather than sharing its catch.
+				if (config.improveEnabled) {
+					try {
+						const captured = await capturePostedReview({
+							db: getDb(),
+							octokit: octokit as never,
+							owner,
+							repo,
+							pr: pullNumber,
+							reviewId,
+							headSha,
+							reviewer: config.reviewer,
+							provenance: review.commentProvenance,
+							summary: review.summary,
+							commentPrefix: config.reviewCommentPrefix,
+							postCarrier: config.improveCarrierEnabled,
+							// Register the carrier for reaction polling; without
+							// this it invites ratings that nothing ever reads.
+							onCarrier: async (commentId) => {
+								const carrierKv = getKv();
+								if (!carrierKv) return;
+								const now = Date.now();
+								await recordPostedComment(
+									carrierKv,
+									{
+										commentId,
+										surface: "carrier",
+										provider: legacyProviderOf(config.reviewer),
+										reviewer: config.reviewer,
+										installationId,
+										owner,
+										repo,
+										pr: pullNumber,
+										headSha,
+										path: "",
+										line: 0,
+										skills: [],
+										title: "review summary",
+										body: "",
+										postedAtMs: now,
+										expiresAtMs: now + 14 * 24 * 60 * 60 * 1000,
+										lastSeenReactions: {},
+									},
+									now,
+								);
+							},
+						});
+						console.log("improve: captured posted review", {
+							owner,
+							repo,
+							pullNumber,
+							...captured,
+						});
+					} catch (captureErr) {
+						console.error("improve: corpus capture failed", {
+							owner,
+							repo,
+							pullNumber,
+							error:
+								captureErr instanceof Error
+									? `${captureErr.name}: ${captureErr.message}`
+									: String(captureErr),
+						});
+					}
+				}
+			} catch (feedbackErr) {
+				// Drop the cached client so a transient failure (network blip, expired
+				// token) doesn't poison the warm instance — the next review rebuilds it.
+				kvSingleton = null;
+				console.error(
+					"feedback: failed to record posted comments",
+					feedbackErr,
+				);
+			}
+		}
+	} catch (err) {
+		console.error(
+			"review POST failed after all retries — posting fallback comment",
+			{
+				owner,
+				repo,
+				pullNumber,
+				err,
+			},
+		);
+		const fallbackBody = buildFallbackCommentBody(
+			review,
+			err,
+			config.reviewCommentPrefix,
+		);
+		try {
+			await octokit.request(
+				"POST /repos/{owner}/{repo}/issues/{issue_number}/comments",
+				{
+					owner,
+					repo,
+					issue_number: pullNumber,
+					body: fallbackBody,
+				},
+			);
+			console.log("fallback comment posted — review findings preserved");
+			// The findings were delivered (as a comment) and the model budget was
+			// already spent. Treat this as a posted review: keep the claim so a
+			// redelivery or re-trigger of this same commit can't re-run the agents
+			// and double-bill. A new commit gets a fresh claim key and re-reviews.
+		} catch (commentErr) {
+			// Nothing was delivered. Rethrow so the finally releases the claim and
+			// the commit stays eligible for a retry — and so the invocation is
+			// marked failed for observability.
+			console.error("failed to post fallback comment", commentErr);
+			throw err;
+		}
+	}
+
+	// Either the review POST succeeded, or it failed but the fallback comment
+	// preserved the findings — both are a real post to GitHub from the caller's
+	// perspective.
+	return { status: "posted", event: review.event };
+}
+
 /** @internal Exported for unit testing only. */
 export async function maybeSubmitReview(args: {
 	app: App;
@@ -651,320 +985,12 @@ export async function maybeSubmitReview(args: {
 			return { status: "skipped", reason: NO_NEW_REVIEW_REASON };
 		}
 
-		if (review.event === "QUOTA_EXHAUSTED") {
-			const quotaProvider = review.quotaProvider ?? "unknown";
-			const billing = billingUrl(quotaProvider);
-			const marker = quotaCommentMarker(legacyProviderOf(config.reviewer));
-			const body = [
-				marker,
-				`⛔ **[${config.reviewCommentPrefix}]** Review couldn't run — **the ${providerLabel(quotaProvider)} account is out of credits.**`,
-				"",
-				"This will **not** clear on its own and pushing again will not help — it needs payment.",
-				"",
-				billing
-					? `→ ${billing}`
-					: "→ Check that provider's billing page — no link is configured for it.",
-				"",
-				"The review will run normally on the next commit once the balance is topped up.",
-			].join("\n");
-			// Marker-only match (not full-body) — see hasExistingComment's
-			// docstring for why: the quotaProvider-derived label text can drift
-			// between retries for the same underlying condition.
-			if (
-				await hasExistingComment(octokit, owner, repo, pullNumber, (b) =>
-					b.includes(marker),
-				)
-			) {
-				console.log("quota-exhausted comment already posted; not duplicating", {
-					owner,
-					repo,
-					pullNumber,
-				});
-			} else {
-				await octokit.request(
-					"POST /repos/{owner}/{repo}/issues/{issue_number}/comments",
-					{ owner, repo, issue_number: pullNumber, body },
-				);
-			}
-			console.error("PROVIDER BALANCE EXHAUSTED — payment required", {
-				provider: quotaProvider,
-				owner,
-				repo,
-				pullNumber,
-				billing,
-			});
-			return { status: "quota_exhausted" };
-		}
-
-		if (review.event === "RATE_LIMITED") {
-			const when = review.rateLimitResetAt
-				? `resets at ${review.rateLimitResetAt}`
-				: review.rateLimitRetryAfterSeconds
-					? `retry in ~${review.rateLimitRetryAfterSeconds}s`
-					: "will reset shortly";
-			const marker = rateLimitCommentMarker(legacyProviderOf(config.reviewer));
-			const body = `${marker}\n⚠️ **[${config.reviewCommentPrefix}]** Review couldn't run — the model is rate-limited (input-token budget). Budget ${when}. Push again after that, or it will auto-retry on your next commit.`;
-			// A throw here propagates to the outer finally, which releases the
-			// claim. Intended: a rate-limited run spent no model budget, so the
-			// commit must stay eligible for retry on the next delivery.
-			// Matcher: when a stable reset-at timestamp is available, match on
-			// marker + that timestamp so a changed window (different resetAt)
-			// reposts while the same window always deduplicates.  When only
-			// retryAfterSeconds is present the count drifts between calls, so
-			// marker-only dedup is the right backstop — it prevents spam
-			// without pinning a stale timestamp (ai-review-bot-rg4).
-			const resetAt = review.rateLimitResetAt;
-			const rateLimitMatcher = resetAt
-				? (b: string) => b.includes(marker) && b.includes(resetAt)
-				: (b: string) => b.includes(marker);
-			if (
-				await hasExistingComment(
-					octokit,
-					owner,
-					repo,
-					pullNumber,
-					rateLimitMatcher,
-				)
-			) {
-				console.log("rate-limit comment already posted; not duplicating", {
-					owner,
-					repo,
-					pullNumber,
-				});
-			} else {
-				await octokit.request(
-					"POST /repos/{owner}/{repo}/issues/{issue_number}/comments",
-					{
-						owner,
-						repo,
-						issue_number: pullNumber,
-						body,
-					},
-				);
-				console.log("posted rate-limit fallback comment", {
-					owner,
-					repo,
-					pullNumber,
-					when,
-				});
-			}
-			return { status: "rate_limited" };
-		}
-
-		if (
-			review.event !== "COMMENT" &&
-			review.event !== "REQUEST_CHANGES" &&
-			review.event !== "APPROVE"
-		) {
-			console.error(
-				"unexpected review event, skipping review POST",
-				review.event,
-			);
-			return {
-				status: "skipped",
-				reason: `unexpected review event: ${review.event}`,
-			};
-		}
-
-		console.log("submitting review", {
-			owner,
-			repo,
-			pullNumber,
-			event: review.event,
-			inlineComments: review.comments.length,
-		});
-
-		try {
-			const reviewId = await postReviewWithRetry(octokit, {
-				owner,
-				repo,
-				pullNumber,
-				commitId: headSha,
-				event: review.event,
-				body: review.body,
-				comments: review.comments,
-			});
-			// Review is live on GitHub — keep the claim so a duplicate delivery
-			// can't post again; it expires via TTL and the marker takes over.
-			reviewPosted = true;
-
-			try {
-				await createCheckRun(
-					octokit,
-					owner,
-					repo,
-					headSha,
-					review,
-					config.reviewCommentPrefix,
-				);
-			} catch (checkErr) {
-				console.error("failed to create check run", checkErr);
-			}
-
-			try {
-				await resolveStaleThreads(octokit, owner, repo, pullNumber, {
-					commentPrefix: config.reviewCommentPrefix,
-					reviewer: config.reviewer,
-					resolved: review.resolvedFindings ?? [],
-				});
-			} catch (resolveErr) {
-				console.error("failed to resolve stale threads", resolveErr);
-			}
-
-			if (
-				config.feedbackEnabled &&
-				review.comments.length > 0 &&
-				review.commentProvenance &&
-				review.commentProvenance.size > 0
-			) {
-				try {
-					const fbKv = getKv();
-					if (fbKv) {
-						const stored = await persistPostedComments({
-							kv: fbKv,
-							octokit,
-							owner,
-							repo,
-							pr: pullNumber,
-							reviewId,
-							headSha,
-							installationId,
-							reviewer: config.reviewer,
-							provenance: review.commentProvenance,
-							nowMs: Date.now(),
-						});
-						console.log("feedback: recorded posted comments", {
-							owner,
-							repo,
-							pullNumber,
-							stored,
-						});
-					}
-					// Corpus capture is independent of the KV buffer: it writes the
-					// join target (finding_catalog) that feedback is later matched
-					// against, and posts the carrier comment that makes the
-					// top-level verdict ratable at all — reviews themselves are
-					// not reactable. Failing here must not fail a review that is
-					// already published, so it is caught separately from the KV
-					// path rather than sharing its catch.
-					if (config.improveEnabled) {
-						try {
-							const captured = await capturePostedReview({
-								db: getDb(),
-								octokit: octokit as never,
-								owner,
-								repo,
-								pr: pullNumber,
-								reviewId,
-								headSha,
-								reviewer: config.reviewer,
-								provenance: review.commentProvenance,
-								summary: review.summary,
-								commentPrefix: config.reviewCommentPrefix,
-								postCarrier: config.improveCarrierEnabled,
-								// Register the carrier for reaction polling; without
-								// this it invites ratings that nothing ever reads.
-								onCarrier: async (commentId) => {
-									const carrierKv = getKv();
-									if (!carrierKv) return;
-									const now = Date.now();
-									await recordPostedComment(
-										carrierKv,
-										{
-											commentId,
-											surface: "carrier",
-											provider: legacyProviderOf(config.reviewer),
-											reviewer: config.reviewer,
-											installationId,
-											owner,
-											repo,
-											pr: pullNumber,
-											headSha,
-											path: "",
-											line: 0,
-											skills: [],
-											title: "review summary",
-											body: "",
-											postedAtMs: now,
-											expiresAtMs: now + 14 * 24 * 60 * 60 * 1000,
-											lastSeenReactions: {},
-										},
-										now,
-									);
-								},
-							});
-							console.log("improve: captured posted review", {
-								owner,
-								repo,
-								pullNumber,
-								...captured,
-							});
-						} catch (captureErr) {
-							console.error("improve: corpus capture failed", {
-								owner,
-								repo,
-								pullNumber,
-								error:
-									captureErr instanceof Error
-										? `${captureErr.name}: ${captureErr.message}`
-										: String(captureErr),
-							});
-						}
-					}
-				} catch (feedbackErr) {
-					// Drop the cached client so a transient failure (network blip, expired
-					// token) doesn't poison the warm instance — the next review rebuilds it.
-					kvSingleton = null;
-					console.error(
-						"feedback: failed to record posted comments",
-						feedbackErr,
-					);
-				}
-			}
-		} catch (err) {
-			console.error(
-				"review POST failed after all retries — posting fallback comment",
-				{
-					owner,
-					repo,
-					pullNumber,
-					err,
-				},
-			);
-			const fallbackBody = buildFallbackCommentBody(
-				review,
-				err,
-				config.reviewCommentPrefix,
-			);
-			try {
-				await octokit.request(
-					"POST /repos/{owner}/{repo}/issues/{issue_number}/comments",
-					{
-						owner,
-						repo,
-						issue_number: pullNumber,
-						body: fallbackBody,
-					},
-				);
-				console.log("fallback comment posted — review findings preserved");
-				// The findings were delivered (as a comment) and the model budget was
-				// already spent. Treat this as a posted review: keep the claim so a
-				// redelivery or re-trigger of this same commit can't re-run the agents
-				// and double-bill. A new commit gets a fresh claim key and re-reviews.
-				reviewPosted = true;
-			} catch (commentErr) {
-				// Nothing was delivered. Rethrow so the finally releases the claim and
-				// the commit stays eligible for a retry — and so the invocation is
-				// marked failed for observability.
-				console.error("failed to post fallback comment", commentErr);
-				throw err;
-			}
-		}
-
-		// Either the review POST succeeded, or it failed but the fallback comment
-		// preserved the findings (reviewPosted is true in both cases) — both are a
-		// real post to GitHub from the caller's perspective.
-		return { status: "posted", event: review.event };
+		const outcome = await submitReviewDecision(
+			{ octokit, owner, repo, pullNumber, headSha, installationId, config },
+			review,
+		);
+		reviewPosted = outcome.status === "posted";
+		return outcome;
 	} catch (err) {
 		// hs1: buildReview throws when EVERY agent fails (e.g. an invalid provider
 		// API key or an exhausted usage limit — see review.ts "All review agents

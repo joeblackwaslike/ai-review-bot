@@ -8,6 +8,7 @@ import {
 	REVIEW_CLAIM_TTL_SECONDS,
 	runScheduledReview,
 	selectReviewDelayMs,
+	submitReviewDecision,
 } from "./github-app.js";
 import { getDb } from "./improve/db/client.js";
 import { createTestDb } from "./improve/db/testing.js";
@@ -2807,5 +2808,48 @@ describe("issue_comment review commands with a repo command", () => {
 	it("the deployment command still works when the repo sets none", async () => {
 		await sendComment("/ai-review");
 		expect(mockBuildReview).toHaveBeenCalledTimes(1);
+	});
+});
+
+describe("submitReviewDecision", () => {
+	it("posts a decision produced elsewhere without building a review", async () => {
+		mockBuildReview.mockReset();
+		const requests: string[] = [];
+		const octokit = {
+			request: vi.fn(async (route: string) => {
+				requests.push(route);
+				return { data: [] };
+			}),
+		};
+
+		const outcome = await submitReviewDecision(
+			{
+				octokit: octokit as never,
+				owner: "o",
+				repo: "r",
+				pullNumber: 7,
+				headSha: "sha",
+				installationId: 1,
+				config: {
+					reviewCommentPrefix: "ai-review-bot",
+					reviewer: "claude",
+				} as never,
+			},
+			{
+				event: "RATE_LIMITED",
+				body: "",
+				summary: "",
+				comments: [],
+				validLinesByPath: new Map(),
+				metadata: DEFAULT_METADATA,
+				rateLimitResetAt: "2026-06-09T07:21:30Z",
+			},
+		);
+
+		expect(outcome).toEqual({ status: "rate_limited" });
+		expect(mockBuildReview).not.toHaveBeenCalled();
+		expect(requests).toContain(
+			"POST /repos/{owner}/{repo}/issues/{issue_number}/comments",
+		);
 	});
 });
