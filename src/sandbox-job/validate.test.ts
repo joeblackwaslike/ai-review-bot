@@ -222,14 +222,15 @@ describe("validateFindings", () => {
 	});
 
 	it("neutralizes a fence the cap would leave unclosed", () => {
-		const limits = { ...DEFAULT_LIMITS, maxTextChars: 8 };
 		const out = validateFindings(
-			file([finding({ text: "```\nabc\n```\nmore text here" })]),
+			file([finding({ text: `\`\`\`\n${"[".repeat(1000)}\n\`\`\`` })]),
 			trusted,
-			limits,
+			DEFAULT_LIMITS,
 		);
 
-		expect(out.accepted[0]?.text).not.toMatch(/^```/m);
+		const text = out.accepted[0]?.text ?? "";
+		expect(text.length).toBeLessThanOrEqual(DEFAULT_LIMITS.maxTextChars);
+		expect(text).not.toMatch(/^[ \t>]*(?:`{3,}|~{3,})/m);
 	});
 
 	it("allows a general finding with no anchor", () => {

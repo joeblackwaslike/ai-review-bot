@@ -197,4 +197,8 @@ describe("sanitizeText", () => {
 
 		expect(unfenceUnclosed(once)).toBe(once);
 	});
+
+	it("removes lone surrogates and keeps valid pairs", () => {
+		expect(sanitizeText("a\ud800b\udc00c\u{1F600}")).toBe("abc\u{1F600}");
+	});
 });

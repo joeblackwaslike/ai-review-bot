@@ -81,6 +81,7 @@ export function sanitizeText(text: string): string {
 		neutralizeEvidenceMarkup(
 			text
 				.slice(0, MAX_SANITIZED_INPUT)
+				.replace(/\p{Cs}/gu, "")
 				.normalize("NFKC")
 				.replace(/\p{Cf}/gu, "")
 				.replace(CONTROLS, "")
