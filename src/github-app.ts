@@ -26,6 +26,7 @@ import { mergeRepoConfig, type RepoOverrides } from "./repo-config/merge.js";
 import { resolveStaleThreads } from "./resolve-threads.js";
 import type { ReviewContext, ReviewDecision } from "./review.js";
 import { buildReview } from "./review.js";
+import { acquireReviewClaim, releaseReviewClaim } from "./review-claim.js";
 import { legacyProviderOf, type ReviewerId } from "./reviewer-id.js";
 import {
 	getLiveReviewerAppConfig,
@@ -33,6 +34,7 @@ import {
 	ReviewerNotReadyError,
 	reviewerReadiness,
 } from "./reviewers.js";
+import { newRunId } from "./sandbox/run-id.js";
 import type { ReviewRunMessage } from "./scheduler.js";
 import { scheduleReview } from "./scheduler.js";
 
@@ -249,6 +251,7 @@ function buildFallbackCommentBody(
 type PullRequestWebhookPayload = {
 	action: string;
 	installation?: { id: number };
+	sender?: { login: string; type: string };
 	number: number;
 	pull_request: {
 		draft: boolean;
@@ -468,6 +471,8 @@ export async function maybeSubmitReview(args: {
 	config: AppConfig;
 	auth?: ResolvedAuth;
 	requestStartedAtMs?: number;
+	/** Owner of the per-commit claim; generated when the caller has no run. */
+	runId?: string;
 	/** Opens reviewer tools over a checkout of the PR; see `ReviewContext.openTools`. Only the local watch path supplies it. */
 	openTools?: ReviewContext["openTools"];
 }): Promise<SubmitReviewOutcome> {
@@ -538,12 +543,14 @@ export async function maybeSubmitReview(args: {
 	// so buildReview takes no KV client.
 	const claimKv = force || !validSha ? null : getKv();
 	const claimKey = `review-claim:${legacyProviderOf(config.reviewer)}:${owner}/${repo}#${pullNumber}@${headSha}`;
+	const runId = args.runId ?? newRunId();
 	let claimed = false;
 	if (claimKv) {
 		try {
-			claimed = await claimKv.setNx(
+			claimed = await acquireReviewClaim(
+				claimKv,
 				claimKey,
-				new Date().toISOString(),
+				runId,
 				REVIEW_CLAIM_TTL_SECONDS,
 			);
 			if (!claimed) {
@@ -574,7 +581,7 @@ export async function maybeSubmitReview(args: {
 	// the claim (KV absent, force=true, or setNx threw).
 	const releaseClaim = async () => {
 		if (claimKv && claimed) {
-			await claimKv.del(claimKey).catch((delErr) => {
+			await releaseReviewClaim(claimKv, claimKey, runId).catch((delErr) => {
 				// Non-fatal — the claim still auto-expires via TTL — but log it so a
 				// stuck claim from a KV outage is diagnosable rather than silent.
 				console.error("failed to release review claim", { claimKey, delErr });
@@ -1024,6 +1031,7 @@ export async function runScheduledReview(
 		force: false,
 		config,
 		requestStartedAtMs,
+		runId: message.runId,
 	});
 	return { status: "reviewed" };
 }
@@ -1064,6 +1072,15 @@ function registerHandlers(app: App, configFn: () => Promise<AppConfig>) {
 				headSha: prPayload.pull_request.head.sha,
 				action: prPayload.action,
 				installationId,
+				runId: newRunId(),
+				...(prPayload.sender
+					? {
+							sender: {
+								login: prPayload.sender.login,
+								type: prPayload.sender.type,
+							},
+						}
+					: {}),
 			};
 			const scheduled = await scheduleReview(config, message, delayMs / 1000);
 			if (scheduled) {
@@ -1099,6 +1116,7 @@ function registerHandlers(app: App, configFn: () => Promise<AppConfig>) {
 				force: false,
 				config,
 				requestStartedAtMs,
+				runId: message.runId,
 			});
 		},
 	);

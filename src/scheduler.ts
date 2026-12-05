@@ -15,6 +15,13 @@ export interface ReviewRunMessage {
 	headSha: string;
 	action: string;
 	installationId: number;
+	runId: string;
+	sender?: {
+		login: string;
+		type: string;
+		permission?: "admin" | "write" | "read" | "none";
+	};
+	mode?: "sandbox" | "diff-only";
 }
 
 export function reviewerOfMessage(
@@ -39,6 +46,12 @@ export function dedupId(message: ReviewRunMessage): string {
 		/[^A-Za-z0-9_-]/g,
 		"-",
 	);
+}
+
+/** Dedupe id for the fallback handoff of a run; differs from `dedupId` so QStash
+ * does not swallow it, and stays within [A-Za-z0-9_-]. */
+export function fallbackDedupId(message: ReviewRunMessage): string {
+	return `${message.runId}-fallback`.replace(/[^A-Za-z0-9_-]/g, "-");
 }
 
 export function reviewRunCallbackUrl(config: AppConfig): string {

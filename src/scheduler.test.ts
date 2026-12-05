@@ -11,6 +11,7 @@ import { Client } from "@upstash/qstash";
 import type { AppConfig } from "./config.js";
 import {
 	dedupId,
+	fallbackDedupId,
 	type ReviewRunMessage,
 	reviewerOfMessage,
 	scheduleReview,
@@ -37,6 +38,7 @@ const msg = {
 	headSha: "abc",
 	action: "synchronize",
 	installationId: 1,
+	runId: "01JTESTRUNID0000000000000A",
 };
 
 describe("scheduleReview", () => {
@@ -208,5 +210,25 @@ describe("verifyQStashSignature", () => {
 		);
 		expect(out).toBe(false);
 		expect(verify).not.toHaveBeenCalled();
+	});
+});
+
+describe("run identity", () => {
+	it("keeps the same runId across a retry", async () => {
+		publishJSON.mockResolvedValue({ messageId: "m1" });
+		await scheduleReview(cfg, msg, 0);
+		const body = publishJSON.mock.calls[0]?.[0].body as ReviewRunMessage;
+		const redelivered = JSON.parse(JSON.stringify(body)) as ReviewRunMessage;
+		expect(redelivered.runId).toBe(msg.runId);
+		expect(dedupId(redelivered)).toBe(dedupId(msg));
+	});
+
+	it("dedupId for the fallback handoff differs from the original", () => {
+		const fallback = fallbackDedupId(msg);
+		expect(fallback).not.toBe(dedupId(msg));
+		expect(fallback).toBe("01JTESTRUNID0000000000000A-fallback");
+		expect(fallbackDedupId({ ...msg, runId: "a:b/c" })).toMatch(
+			/^[A-Za-z0-9_-]+$/,
+		);
 	});
 });

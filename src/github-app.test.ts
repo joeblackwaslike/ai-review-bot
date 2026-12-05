@@ -2139,6 +2139,7 @@ describe("runScheduledReview", () => {
 		headSha: "abc1234567890def",
 		action: "synchronize",
 		installationId: 123,
+		runId: "01JTESTRUNID0000000000000A",
 	};
 
 	it("no-ops (superseded) when the PR head has moved past the scheduled SHA", async () => {

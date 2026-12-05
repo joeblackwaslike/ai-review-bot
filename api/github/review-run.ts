@@ -12,6 +12,7 @@ import {
 	logReviewerReadiness,
 	reviewerReadiness,
 } from "../../src/reviewers.js";
+import { newRunId } from "../../src/sandbox/run-id.js";
 import type { ReviewRunMessage } from "../../src/scheduler.js";
 import {
 	reviewerOfMessage,
@@ -51,7 +52,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
 	const message =
 		typeof parsed === "object" && parsed !== null
-			? (parsed as ReviewRunMessage)
+			? ({
+					...(parsed as ReviewRunMessage),
+					runId: (parsed as Partial<ReviewRunMessage>).runId ?? newRunId(),
+				} satisfies ReviewRunMessage)
 			: undefined;
 	const reviewerId = message ? reviewerOfMessage(message) : null;
 	if (!message || reviewerId === null) {
