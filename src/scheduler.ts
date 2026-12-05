@@ -21,6 +21,7 @@ export interface ReviewRunMessage {
 		type: string;
 		permission?: "admin" | "write" | "read" | "none";
 	};
+	authorAssociation?: string;
 	mode?: "sandbox" | "diff-only";
 }
 

@@ -214,13 +214,13 @@ describe("verifyQStashSignature", () => {
 });
 
 describe("run identity", () => {
-	it("keeps the same runId across a retry", async () => {
+	it("publishes the message's runId unchanged, even when the reviewer is normalised", async () => {
 		publishJSON.mockResolvedValue({ messageId: "m1" });
-		await scheduleReview(cfg, msg, 0);
+		const { reviewer: _drop, ...legacy } = msg;
+		await scheduleReview(cfg, legacy, 0);
 		const body = publishJSON.mock.calls[0]?.[0].body as ReviewRunMessage;
-		const redelivered = JSON.parse(JSON.stringify(body)) as ReviewRunMessage;
-		expect(redelivered.runId).toBe(msg.runId);
-		expect(dedupId(redelivered)).toBe(dedupId(msg));
+		expect(body.runId).toBe(msg.runId);
+		expect(body.reviewer).toBeDefined();
 	});
 
 	it("dedupId for the fallback handoff differs from the original", () => {

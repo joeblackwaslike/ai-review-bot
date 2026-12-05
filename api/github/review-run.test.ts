@@ -122,6 +122,36 @@ describe("review-run request handling", () => {
 		expect(runScheduledReview).toHaveBeenCalledTimes(1);
 	});
 
+	it("keeps the same runId across a retry", async () => {
+		const body = {
+			...BASE,
+			provider: "anthropic",
+			runId: "01JRETRYRUNID000000000000A",
+		};
+		await call(body);
+		await call(body);
+		const ids = runScheduledReview.mock.calls.map((c) => c[0].runId);
+		expect(ids).toEqual([body.runId, body.runId]);
+	});
+
+	it("generates a ULID runId for a message that has none", async () => {
+		await call({ ...BASE, provider: "anthropic" });
+		expect(runScheduledReview.mock.calls[0]?.[0].runId).toMatch(
+			/^[0-9A-HJKMNP-TV-Z]{26}$/,
+		);
+	});
+
+	it("replaces a non-string or empty runId instead of trusting it", async () => {
+		for (const runId of [123, "", null, { a: 1 }]) {
+			runScheduledReview.mockClear();
+			const res = await call({ ...BASE, provider: "anthropic", runId });
+			expect(res.statusCode).toBe(200);
+			expect(runScheduledReview.mock.calls[0]?.[0].runId).toMatch(
+				/^[0-9A-HJKMNP-TV-Z]{26}$/,
+			);
+		}
+	});
+
 	it("passes the request start to runScheduledReview", async () => {
 		const before = Date.now();
 		await call({ ...BASE, provider: "anthropic" });

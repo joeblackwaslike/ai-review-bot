@@ -1,4 +1,71 @@
 import type { KvClient } from "./kv.js";
+import {
+	CLAIM_ACQUIRE,
+	CLAIM_RELEASE,
+	CLAIM_RENEW,
+	DEL_IF_EQ,
+	EXPIRE_IF_EQ,
+	SET_IF_HELD,
+} from "./kv-scripts.js";
+
+export interface FakeScriptOps {
+	get(key: string): string | null;
+	set(key: string, value: string, ttlSeconds: number): void;
+	del(key: string): number;
+	expire(key: string, ttlSeconds: number): number;
+}
+
+function claimOwnedBy(raw: string | null, runId: string): boolean {
+	if (raw === null) return false;
+	try {
+		const parsed: unknown = JSON.parse(raw);
+		return (
+			typeof parsed === "object" &&
+			parsed !== null &&
+			(parsed as { runId?: unknown }).runId === runId
+		);
+	} catch {
+		return false;
+	}
+}
+
+/** Interprets the scripts in `kv-scripts.ts` in JS, so tests exercise the same
+ * compare-and-act semantics the Lua gives Redis. */
+export function runFakeScript(
+	ops: FakeScriptOps,
+	script: string,
+	keys: string[],
+	args: string[],
+): number {
+	const [key = "", target = ""] = keys;
+	switch (script) {
+		case CLAIM_ACQUIRE: {
+			const current = ops.get(key);
+			if (current === null) {
+				ops.set(key, args[1] ?? "", Number(args[2]));
+				return 1;
+			}
+			if (!claimOwnedBy(current, args[0] ?? "")) return 0;
+			return ops.expire(key, Number(args[2]));
+		}
+		case CLAIM_RELEASE:
+			return claimOwnedBy(ops.get(key), args[0] ?? "") ? ops.del(key) : 0;
+		case CLAIM_RENEW:
+			return claimOwnedBy(ops.get(key), args[0] ?? "")
+				? ops.expire(key, Number(args[1]))
+				: 0;
+		case DEL_IF_EQ:
+			return ops.get(key) === args[0] ? ops.del(key) : 0;
+		case EXPIRE_IF_EQ:
+			return ops.get(key) === args[0] ? ops.expire(key, Number(args[1])) : 0;
+		case SET_IF_HELD:
+			if (ops.get(key) !== args[0]) return 0;
+			ops.set(target, args[1] ?? "", Number(args[2]));
+			return 1;
+		default:
+			throw new Error("fake kv: unknown script");
+	}
+}
 
 /** Parse a Redis score bound: number, "-inf"/"+inf", or exclusive "(123". */
 function parseBound(v: number | string): { value: number; exclusive: boolean } {
@@ -48,7 +115,31 @@ export function createFakeKv(): FakeKv {
 		return aboveLo && belowHi;
 	}
 
+	const scriptOps: FakeScriptOps = {
+		get(key) {
+			purgeIfExpired(key);
+			return strings.get(key) ?? null;
+		},
+		set(key, value, ttlSeconds) {
+			strings.set(key, value);
+			expiries.set(key, Date.now() + ttlSeconds * 1000);
+		},
+		del(key) {
+			const existed = strings.delete(key);
+			expiries.delete(key);
+			return existed ? 1 : 0;
+		},
+		expire(key, ttlSeconds) {
+			if (!strings.has(key)) return 0;
+			expiries.set(key, Date.now() + ttlSeconds * 1000);
+			return 1;
+		},
+	};
+
 	return {
+		async eval(script, keys, args) {
+			return runFakeScript(scriptOps, script, keys, args);
+		},
 		async zadd(key, score, member) {
 			let z = zsets.get(key);
 			if (!z) {

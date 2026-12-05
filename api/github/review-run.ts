@@ -24,6 +24,10 @@ import {
 // wait costs zero function time and the review runs with the full maxDuration
 // budget. We verify the Upstash signature before any side effect, then hand off
 // to runScheduledReview (which coalesces stale pushes via a head-SHA check).
+function validRunId(value: unknown): string {
+	return typeof value === "string" && value !== "" ? value : newRunId();
+}
+
 export default async function handler(req: VercelRequest, res: VercelResponse) {
 	const requestStartedAtMs = Date.now();
 	if (req.method !== "POST") {
@@ -54,7 +58,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 		typeof parsed === "object" && parsed !== null
 			? ({
 					...(parsed as ReviewRunMessage),
-					runId: (parsed as Partial<ReviewRunMessage>).runId ?? newRunId(),
+					runId: validRunId((parsed as { runId?: unknown }).runId),
 				} satisfies ReviewRunMessage)
 			: undefined;
 	const reviewerId = message ? reviewerOfMessage(message) : null;

@@ -1,5 +1,9 @@
-import { createFakeKv } from "../feedback/kv.fake.js";
 import type { KvClient } from "../feedback/kv.js";
+import {
+	DEL_IF_EQ,
+	EXPIRE_IF_EQ,
+	SET_IF_HELD,
+} from "../feedback/kv-scripts.js";
 import { newRunId } from "./run-id.js";
 
 export type RunState =
@@ -43,25 +47,28 @@ const recordKey = (runId: string) => `run:${runId}`;
 const leaseKey = (runId: string) => `run-lease:${runId}`;
 const ttlSeconds = (ttlMs: number) => Math.max(1, Math.ceil(ttlMs / 1000));
 
-/** RunStore over the shared Redis client. Lease checks are get-then-write, not
- * atomic: the client has no Lua, so a lease that expires between check and write
- * can still land one stale put. */
+/** RunStore over the shared Redis client. Every lease check and its write run
+ * as one Lua script, so a lease that moves mid-call cannot be overwritten. */
 export function createKvRunStore(kv: KvClient): RunStore {
-	const holds = async (lease: Lease) =>
-		(await kv.get(leaseKey(lease.runId))) === lease.token;
 	return {
 		async get(runId) {
 			const raw = await kv.get(recordKey(runId));
-			return raw === null ? null : (JSON.parse(raw) as RunRecord);
+			if (raw === null) return null;
+			try {
+				return JSON.parse(raw) as RunRecord;
+			} catch {
+				return null;
+			}
 		},
 		async put(runId, record, lease) {
-			if (lease.runId !== runId || !(await holds(lease)))
-				throw new Error(`lease lost for run ${runId}`);
-			await kv.set(
-				recordKey(runId),
-				JSON.stringify(record),
-				RECORD_TTL_SECONDS,
-			);
+			const written =
+				lease.runId === runId &&
+				(await kv.eval(
+					SET_IF_HELD,
+					[leaseKey(runId), recordKey(runId)],
+					[lease.token, JSON.stringify(record), String(RECORD_TTL_SECONDS)],
+				)) === 1;
+			if (!written) throw new Error(`lease lost for run ${runId}`);
 		},
 		async acquireLease(runId, owner, ttlMs) {
 			const token = newRunId();
@@ -73,16 +80,15 @@ export function createKvRunStore(kv: KvClient): RunStore {
 			return acquired ? { runId, owner, token, ttlMs } : null;
 		},
 		async renewLease(lease) {
-			if (!(await holds(lease))) return false;
-			await kv.set(leaseKey(lease.runId), lease.token, ttlSeconds(lease.ttlMs));
-			return true;
+			const renewed = await kv.eval(
+				EXPIRE_IF_EQ,
+				[leaseKey(lease.runId)],
+				[lease.token, String(ttlSeconds(lease.ttlMs))],
+			);
+			return renewed === 1;
 		},
 		async releaseLease(lease) {
-			if (await holds(lease)) await kv.del(leaseKey(lease.runId));
+			await kv.eval(DEL_IF_EQ, [leaseKey(lease.runId)], [lease.token]);
 		},
 	};
-}
-
-export function createMemoryRunStore(): RunStore {
-	return createKvRunStore(createFakeKv());
 }

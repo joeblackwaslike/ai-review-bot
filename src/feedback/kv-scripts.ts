@@ -1,0 +1,41 @@
+const OWNED_CLAIM = `local v = redis.call('get', KEYS[1])
+if not v then return 0 end
+local ok, d = pcall(cjson.decode, v)
+if not (ok and type(d) == 'table' and d.runId == ARGV[1]) then return 0 end
+`;
+
+/** KEYS[1]=claim. ARGV: runId, JSON value, ttl seconds. Sets when absent, or
+ * refreshes the TTL when the stored claim already belongs to runId. */
+export const CLAIM_ACQUIRE = `local v = redis.call('get', KEYS[1])
+if not v then
+  redis.call('set', KEYS[1], ARGV[2], 'EX', ARGV[3])
+  return 1
+end
+local ok, d = pcall(cjson.decode, v)
+if ok and type(d) == 'table' and d.runId == ARGV[1] then
+  redis.call('expire', KEYS[1], ARGV[3])
+  return 1
+end
+return 0`;
+
+/** KEYS[1]=claim. ARGV: runId. Deletes only a claim owned by runId. */
+export const CLAIM_RELEASE = `${OWNED_CLAIM}return redis.call('del', KEYS[1])`;
+
+/** KEYS[1]=claim. ARGV: runId, ttl seconds. Extends only a claim owned by runId. */
+export const CLAIM_RENEW = `${OWNED_CLAIM}return redis.call('expire', KEYS[1], ARGV[2])`;
+
+/** KEYS[1]=key. ARGV: expected value. Deletes only on an exact match. */
+export const DEL_IF_EQ = `if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end
+return 0`;
+
+/** KEYS[1]=key. ARGV: expected value, ttl seconds. Extends only on an exact match. */
+export const EXPIRE_IF_EQ = `if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('expire', KEYS[1], ARGV[2]) end
+return 0`;
+
+/** KEYS: lease key, target key. ARGV: token, value, ttl seconds. Writes the
+ * target only while the lease key still holds token. */
+export const SET_IF_HELD = `if redis.call('get', KEYS[1]) == ARGV[1] then
+  redis.call('set', KEYS[2], ARGV[2], 'EX', ARGV[3])
+  return 1
+end
+return 0`;

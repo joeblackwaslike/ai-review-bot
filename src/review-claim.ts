@@ -1,33 +1,26 @@
 import type { KvClient } from "./feedback/kv.js";
+import {
+	CLAIM_ACQUIRE,
+	CLAIM_RELEASE,
+	CLAIM_RENEW,
+} from "./feedback/kv-scripts.js";
 
-interface ReviewClaim {
-	runId: string;
-	startedAt: string;
-}
-
-async function ownedBy(
-	kv: KvClient,
-	key: string,
-	runId: string,
-): Promise<boolean> {
-	const raw = await kv.get(key);
-	if (raw === null) return false;
-	try {
-		return (JSON.parse(raw) as Partial<ReviewClaim>).runId === runId;
-	} catch {
-		return false;
-	}
-}
-
-/** Takes the per-commit claim for `runId`. False when another run holds it. */
-export function acquireReviewClaim(
+/** Takes the per-commit claim for `runId`, or refreshes it when `runId` already
+ * holds it (a retry of the same run). False when another run holds it. A legacy
+ * plain-timestamp claim belongs to no run and simply expires by TTL. */
+export async function acquireReviewClaim(
 	kv: KvClient,
 	key: string,
 	runId: string,
 	ttlSeconds: number,
 ): Promise<boolean> {
-	const claim: ReviewClaim = { runId, startedAt: new Date().toISOString() };
-	return kv.setNx(key, JSON.stringify(claim), ttlSeconds);
+	const value = JSON.stringify({ runId, startedAt: new Date().toISOString() });
+	const result = await kv.eval(
+		CLAIM_ACQUIRE,
+		[key],
+		[runId, value, String(ttlSeconds)],
+	);
+	return result === 1;
 }
 
 /** Extends the claim's TTL, only while `runId` still owns it. */
@@ -37,20 +30,14 @@ export async function renewReviewClaim(
 	runId: string,
 	ttlSeconds: number,
 ): Promise<boolean> {
-	const raw = await kv.get(key);
-	if (raw === null || !(await ownedBy(kv, key, runId))) return false;
-	await kv.set(key, raw, ttlSeconds);
-	return true;
+	return (await kv.eval(CLAIM_RENEW, [key], [runId, String(ttlSeconds)])) === 1;
 }
 
-/** Deletes the claim only if `runId` owns it. Get-then-del is not atomic (no
- * Lua on this client); the TTL bounds the damage of a lost race. */
+/** Deletes the claim only if `runId` owns it. */
 export async function releaseReviewClaim(
 	kv: KvClient,
 	key: string,
 	runId: string,
 ): Promise<boolean> {
-	if (!(await ownedBy(kv, key, runId))) return false;
-	await kv.del(key);
-	return true;
+	return (await kv.eval(CLAIM_RELEASE, [key], [runId])) === 1;
 }

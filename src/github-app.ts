@@ -261,6 +261,7 @@ type PullRequestWebhookPayload = {
 		changed_files: number;
 		title: string;
 		body: string | null;
+		author_association?: string;
 	};
 	repository: {
 		name: string;
@@ -1073,6 +1074,9 @@ function registerHandlers(app: App, configFn: () => Promise<AppConfig>) {
 				action: prPayload.action,
 				installationId,
 				runId: newRunId(),
+				...(prPayload.pull_request.author_association
+					? { authorAssociation: prPayload.pull_request.author_association }
+					: {}),
 				...(prPayload.sender
 					? {
 							sender: {

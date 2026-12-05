@@ -20,6 +20,8 @@ export interface KvClient {
 	setNx(key: string, value: string, ttlSeconds: number): Promise<boolean>;
 	get(key: string): Promise<string | null>;
 	del(...keys: string[]): Promise<unknown>;
+	/** Runs a Lua script atomically (Redis EVAL). Scripts live in `kv-scripts.ts`. */
+	eval(script: string, keys: string[], args: string[]): Promise<unknown>;
 	lpush(key: string, value: string): Promise<unknown>;
 	/** Read a range of a list without consuming it. The corpus drain relies on
 	 * this being non-destructive: every corpus write is keyed, so re-reading the
@@ -71,6 +73,7 @@ export function createUpstashKv(): KvClient {
 		},
 		get: (key) => redis.get<string>(key),
 		del: (...keys) => redis.del(...keys),
+		eval: (script, keys, args) => redis.eval(script, keys, args),
 		lpush: (key, value) => redis.lpush(key, value),
 		lrange: async (key, start, stop) => {
 			const items = await redis.lrange<unknown>(key, start, stop);

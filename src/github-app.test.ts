@@ -129,6 +129,39 @@ vi.mock("./feedback/kv.js", () => ({
 			}
 		},
 		get: async (key: string) => kvStore.get(key) ?? null,
+		eval: async (script: string, keys: string[], args: string[]) => {
+			if (kvDown.on) throw new Error("kv down");
+			const { runFakeScript } = await import("./feedback/kv.fake.js");
+			const live = (key: string) => {
+				const exp = kvExpiry.get(key);
+				if (exp !== undefined && Date.now() >= exp) {
+					kvStore.delete(key);
+					kvExpiry.delete(key);
+				}
+				return kvStore.get(key) ?? null;
+			};
+			return runFakeScript(
+				{
+					get: live,
+					set: (key, value, ttl) => {
+						kvStore.set(key, value);
+						kvExpiry.set(key, Date.now() + ttl * 1000);
+					},
+					del: (key) => {
+						kvExpiry.delete(key);
+						return kvStore.delete(key) ? 1 : 0;
+					},
+					expire: (key, ttl) => {
+						if (live(key) === null) return 0;
+						kvExpiry.set(key, Date.now() + ttl * 1000);
+						return 1;
+					},
+				},
+				script,
+				keys,
+				args,
+			);
+		},
 		set: async (key: string, value: string) => {
 			kvStore.set(key, value);
 		},
@@ -2284,6 +2317,151 @@ describe("runScheduledReview", () => {
 		).toBe(false);
 		expect(mockScheduleReview).not.toHaveBeenCalled();
 		expect(mockBuildReview).toHaveBeenCalledTimes(1);
+	});
+});
+
+describe("run identity wiring", () => {
+	const SNAPSHOT_ENV = { ...process.env };
+	const KEY =
+		"-----BEGIN PRIVATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQC7\n-----END PRIVATE KEY-----";
+	const SHA = "abc1234567890def";
+	const claimKey = `review-claim:anthropic:owner/repo#1@${SHA}`;
+	const message: ReviewRunMessage = {
+		provider: "anthropic",
+		owner: "owner",
+		repo: "repo",
+		pullNumber: 1,
+		headSha: SHA,
+		action: "synchronize",
+		installationId: 123,
+		runId: "01JTESTRUNID0000000000000A",
+	};
+	const appFor = () => {
+		const octokit = {
+			paginate: vi.fn(async () => []),
+			request: vi.fn(async () => ({
+				data: { ...pr, head: { ...pr.head, sha: SHA } },
+			})),
+		};
+		return { getInstallationOctokit: vi.fn(async () => octokit) } as never;
+	};
+
+	beforeEach(() => {
+		kvStore.clear();
+		mockScheduleReview.mockReset().mockResolvedValue(null);
+		mockBuildReview.mockReset().mockResolvedValue(null);
+		Object.assign(process.env, {
+			GITHUB_APP_ID: "123",
+			GITHUB_APP_PRIVATE_KEY: KEY,
+			GITHUB_WEBHOOK_SECRET: "secret",
+			ANTHROPIC_API_KEY: "sk-ant",
+		});
+	});
+	afterEach(() => {
+		for (const k of Object.keys(process.env))
+			if (!(k in SNAPSHOT_ENV)) delete process.env[k];
+		Object.assign(process.env, SNAPSHOT_ENV);
+	});
+
+	it("runScheduledReview stores a claim owned by the message's runId", async () => {
+		let claim: string | undefined;
+		mockBuildReview.mockImplementation(async () => {
+			claim = kvStore.get(claimKey);
+			return null;
+		});
+		await runScheduledReview(message, appFor(), baseArgs.config);
+		expect(JSON.parse(claim as string).runId).toBe(message.runId);
+	});
+
+	it("a retry carrying the same runId proceeds past its own claim, another runId is skipped", async () => {
+		kvStore.set(
+			claimKey,
+			JSON.stringify({
+				runId: message.runId,
+				startedAt: "2026-12-04T00:00:00Z",
+			}),
+		);
+		await runScheduledReview(message, appFor(), baseArgs.config);
+		expect(mockBuildReview).toHaveBeenCalledTimes(1);
+
+		mockBuildReview.mockClear();
+		kvStore.set(
+			claimKey,
+			JSON.stringify({
+				runId: message.runId,
+				startedAt: "2026-12-04T00:00:00Z",
+			}),
+		);
+		await runScheduledReview(
+			{ ...message, runId: "01JOTHERRUNID000000000000B" },
+			appFor(),
+			baseArgs.config,
+		);
+		expect(mockBuildReview).not.toHaveBeenCalled();
+	});
+
+	it("maybeSubmitReview claims under the runId it is given", async () => {
+		let claim: string | undefined;
+		mockBuildReview.mockImplementation(async () => {
+			claim = kvStore.get(claimKey);
+			return null;
+		});
+		const { app } = buildMockApp();
+		await maybeSubmitReview({
+			app,
+			...baseArgs,
+			pullRequest: { ...pr, head: { ...pr.head, sha: SHA } },
+			runId: "01JGIVENRUNID000000000000C",
+		});
+		expect(JSON.parse(claim as string).runId).toBe(
+			"01JGIVENRUNID000000000000C",
+		);
+	});
+
+	async function openPullRequest() {
+		const octokit = { request: vi.fn().mockResolvedValue({ data: pr }) };
+		const app = getReviewerGitHubApp("claude");
+		app.getInstallationOctokit = vi.fn().mockResolvedValue(octokit) as never;
+		const payload = buildPullRequestPayload();
+		await app.webhooks.receive({
+			id: "9",
+			name: "pull_request",
+			payload: {
+				...payload,
+				action: "opened",
+				installation: { id: 123 },
+				sender: { login: "joe", type: "User" },
+				pull_request: {
+					...payload.pull_request,
+					head: { ...payload.pull_request.head, sha: SHA },
+					author_association: "MEMBER",
+				},
+			},
+		} as never);
+	}
+
+	it("the webhook publishes a ULID runId, the sender and the author association", async () => {
+		mockScheduleReview.mockResolvedValue({ messageId: "m1" });
+		await openPullRequest();
+		const published = (
+			mockScheduleReview.mock.calls[0] as unknown as [unknown, ReviewRunMessage]
+		)[1];
+		expect(published.runId).toMatch(/^[0-9A-HJKMNP-TV-Z]{26}$/);
+		expect(published.sender).toEqual({ login: "joe", type: "User" });
+		expect(published.authorAssociation).toBe("MEMBER");
+	});
+
+	it("the inline fallback reviews under the same runId the webhook generated", async () => {
+		let claim: string | undefined;
+		mockBuildReview.mockImplementation(async () => {
+			claim = kvStore.get(claimKey);
+			return null;
+		});
+		await openPullRequest();
+		const published = (
+			mockScheduleReview.mock.calls[0] as unknown as [unknown, ReviewRunMessage]
+		)[1];
+		expect(JSON.parse(claim as string).runId).toBe(published.runId);
 	});
 });
 

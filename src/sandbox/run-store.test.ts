@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createFakeKv } from "../feedback/kv.fake.js";
+import { interleaveBeforeWrite } from "./interleave.fake.js";
 import { newRunId } from "./run-id.js";
-import { createMemoryRunStore } from "./run-store.js";
+import { createMemoryRunStore } from "./run-store.fake.js";
+import { createKvRunStore } from "./run-store.js";
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
@@ -45,12 +48,65 @@ describe("RunStore", () => {
 		expect(await store.get("missing")).toBeNull();
 	});
 
+	it("rejects a put whose lease belongs to another run", async () => {
+		const store = createMemoryRunStore();
+		const lease = await store.acquireLease("run-1", "a", 5000);
+		if (!lease) throw new Error("lease expected");
+		await expect(
+			store.put("run-2", { state: "created", updatedAt: 1 }, lease),
+		).rejects.toThrow(/lease lost/);
+		expect(await store.get("run-2")).toBeNull();
+	});
+
 	it("releases a lease so it can be taken again", async () => {
 		const store = createMemoryRunStore();
 		const lease = await store.acquireLease("run-1", "a", 60000);
 		if (!lease) throw new Error("lease expected");
 		await store.releaseLease(lease);
 		expect(await store.acquireLease("run-1", "b", 60000)).not.toBeNull();
+	});
+
+	it("treats a corrupt stored record as missing", async () => {
+		const kv = createFakeKv();
+		await kv.set("run:run-1", "{not json");
+		expect(await createKvRunStore(kv).get("run-1")).toBeNull();
+	});
+
+	describe("when another holder takes over between read and write", () => {
+		async function setup() {
+			const inner = createFakeKv();
+			const seed = createKvRunStore(inner);
+			const stale = await seed.acquireLease("run-1", "a", 1000);
+			if (!stale) throw new Error("lease expected");
+			let live: Awaited<ReturnType<typeof seed.acquireLease>> = null;
+			const store = createKvRunStore(
+				interleaveBeforeWrite(inner, async () => {
+					vi.advanceTimersByTime(1001);
+					live = await seed.acquireLease("run-1", "b", 60_000);
+				}),
+			);
+			return { inner, seed, store, stale, live: () => live };
+		}
+
+		it("a stale release does not delete the new holder's lease", async () => {
+			const { seed, store, stale } = await setup();
+			await store.releaseLease(stale);
+			expect(await seed.acquireLease("run-1", "c", 1000)).toBeNull();
+		});
+
+		it("a stale renew does not overwrite the new holder's token", async () => {
+			const { inner, store, stale, live } = await setup();
+			expect(await store.renewLease(stale)).toBe(false);
+			expect(await inner.get("run-lease:run-1")).toBe(live()?.token);
+		});
+
+		it("a stale put is rejected and writes nothing", async () => {
+			const { seed, store, stale } = await setup();
+			await expect(
+				store.put("run-1", { state: "running", updatedAt: 1 }, stale),
+			).rejects.toThrow(/lease lost/);
+			expect(await seed.get("run-1")).toBeNull();
+		});
 	});
 });
 
