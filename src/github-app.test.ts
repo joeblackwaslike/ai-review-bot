@@ -2348,7 +2348,9 @@ describe("run identity wiring", () => {
 		});
 		await runScheduledReview(message, appFor(), baseArgs.config);
 		expect(warn).toHaveBeenCalledWith(
-			expect.stringMatching(/review claim was not released/),
+			expect.stringMatching(
+				/review claim was not released: not owned or already gone/,
+			),
 			expect.anything(),
 		);
 		expect(JSON.parse(kvStore.get(claimKey) as string).runId).toBe(

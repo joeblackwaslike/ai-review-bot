@@ -66,6 +66,7 @@ export function createKvRunStore(kv: KvClient): RunStore {
 		},
 		async put(runId, record, lease) {
 			const written =
+				lease.runId === runId &&
 				(await kv.eval(
 					SET_IF_HELD,
 					[leaseKey(lease.runId), recordKey(runId)],

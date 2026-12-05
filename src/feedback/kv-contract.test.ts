@@ -176,6 +176,27 @@ describe.each(backends)("kv scripts ($name)", ({ enabled, make }) => {
 		});
 
 		it.each([
+			"0",
+			"-1",
+		])("EXPIRE_IF_EQ with %s on a held key deletes it, as Redis does", async (ttl) => {
+			const kv = make();
+			const k = key();
+			await kv.set(k, "tok", 100);
+			expect(await kv.eval(EXPIRE_IF_EQ, [k], ["tok", ttl])).toBe(1);
+			expect(await kv.get(k)).toBeNull();
+		});
+
+		it("EXPIRE_IF_EQ rejects a non-integer TTL on a held key", async () => {
+			const kv = make();
+			const k = key();
+			await kv.set(k, "tok", 100);
+			await expect(
+				kv.eval(EXPIRE_IF_EQ, [k], ["tok", "1.5"]),
+			).rejects.toThrow();
+			expect(await kv.get(k)).toBe("tok");
+		});
+
+		it.each([
 			"1.5",
 			"0",
 			"-3",

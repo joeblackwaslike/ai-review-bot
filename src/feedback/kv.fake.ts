@@ -139,8 +139,14 @@ export function createFakeKv(): FakeKv {
 			return existed ? 1 : 0;
 		},
 		expire(key, ttlSeconds) {
-			assertTtl(ttlSeconds);
+			if (!Number.isInteger(ttlSeconds))
+				throw new Error("ERR value is not an integer or out of range");
 			if (!strings.has(key)) return 0;
+			if (ttlSeconds <= 0) {
+				strings.delete(key);
+				expiries.delete(key);
+				return 1;
+			}
 			expiries.set(key, Date.now() + ttlSeconds * 1000);
 			return 1;
 		},

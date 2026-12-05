@@ -590,10 +590,13 @@ export async function maybeSubmitReview(args: {
 				},
 			);
 			if (released === false) {
-				console.warn("review claim was not released: another run owns it", {
-					claimKey,
-					runId,
-				});
+				console.warn(
+					"review claim was not released: not owned or already gone",
+					{
+						claimKey,
+						runId,
+					},
+				);
 			}
 		}
 	};

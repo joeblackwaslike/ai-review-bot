@@ -47,6 +47,16 @@ describe("RunStore", () => {
 		expect(await store.get("missing")).toBeNull();
 	});
 
+	it("rejects a put whose lease belongs to another run and leaves that run untouched", async () => {
+		const store = createMemoryRunStore();
+		const lease1 = await store.acquireLease("run-1", "a", 60_000);
+		if (!lease1) throw new Error("lease expected");
+		await expect(
+			store.put("run-2", { state: "created", updatedAt: 1 }, lease1),
+		).rejects.toThrow(/lease lost/);
+		expect(await store.get("run-2")).toBeNull();
+	});
+
 	it("releases a lease so it can be taken again", async () => {
 		const store = createMemoryRunStore();
 		const lease = await store.acquireLease("run-1", "a", 60000);
