@@ -1,0 +1,93 @@
+import { describe, expect, it } from "vitest";
+import type { Finding } from "./protocol.js";
+import { renderSandboxDecision, type TrustedInputs } from "./render.js";
+
+const trusted: TrustedInputs = {
+	commentPrefix: "AI Review",
+	headSha: "a".repeat(40),
+	reviewer: "claude",
+	model: "anthropic/m",
+	cost: 0.5,
+	validLinesByPath: new Map([["src/a.ts", new Set([3, 4])]]),
+};
+
+const finding = (over: Partial<Finding> = {}): Finding => ({
+	path: "src/a.ts",
+	line: 3,
+	severity: "P2",
+	text: "a problem",
+	agent: "code-reviewer",
+	...over,
+});
+
+describe("renderSandboxDecision", () => {
+	it("output is COMMENT regardless of findings", () => {
+		const cases: Finding[][] = [
+			[],
+			[finding()],
+			[finding({ severity: "P0" }), finding({ path: null, line: null })],
+			Array.from({ length: 30 }, (_, i) =>
+				finding({ severity: "P0", line: 3 + (i % 2) }),
+			),
+		];
+
+		for (const findings of cases) {
+			expect(renderSandboxDecision(findings, trusted).event).toBe("COMMENT");
+		}
+	});
+
+	it("turns anchored findings into RIGHT-side inline comments", () => {
+		const decision = renderSandboxDecision([finding()], trusted);
+
+		expect(decision.comments).toEqual([
+			{
+				path: "src/a.ts",
+				line: 3,
+				side: "RIGHT",
+				body: expect.stringContaining("a problem"),
+			},
+		]);
+		expect(decision.comments[0]?.body).toContain("P2");
+	});
+
+	it("moves a finding off the diff into the body instead of anchoring it", () => {
+		const decision = renderSandboxDecision(
+			[finding({ line: 99, text: "stray" })],
+			trusted,
+		);
+
+		expect(decision.comments).toEqual([]);
+		expect(decision.body).toContain("stray");
+	});
+
+	it("lists unanchored findings in the body", () => {
+		const decision = renderSandboxDecision(
+			[finding({ path: null, line: null, text: "general note" })],
+			trusted,
+		);
+
+		expect(decision.body).toContain("general note");
+		expect(decision.metadata.generalFindings).toBe(1);
+	});
+
+	it("renders metadata from trusted inputs only", () => {
+		const decision = renderSandboxDecision([], trusted);
+
+		expect(decision.body).toContain(
+			`<!-- ai-review:sha=${trusted.headSha} -->`,
+		);
+		expect(decision.body).toContain("<!-- ai-review:reviewer=claude -->");
+		expect(decision.metadata).toMatchObject({
+			model: "anthropic/m",
+			cost: 0.5,
+		});
+		expect(decision.validLinesByPath).toBe(trusted.validLinesByPath);
+		expect(decision.resolvedFindings).toBeUndefined();
+	});
+
+	it("never says APPROVE or requests changes", () => {
+		const decision = renderSandboxDecision([], trusted);
+
+		expect(decision.body).not.toMatch(/APPROVE|REQUEST_CHANGES/);
+	});
+});
