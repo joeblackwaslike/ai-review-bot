@@ -163,7 +163,7 @@ describe("runner image capability drop", () => {
 		);
 	}
 
-	it("the harness reproduces a live sandbox: uid 1000 with every capability can write under opt", async () => {
+	it("the harness reproduces a live sandbox: uid 1000 holding capabilities can write under opt", async () => {
 		const result = await asLiveSandbox(["/bin/bash", "-c", PROBE]);
 		expect(result.exitCode, result.stderr).toBe(0);
 		expect(result.stdout).toContain("1000\n");
@@ -216,14 +216,16 @@ describe("runner image capability drop", () => {
 		);
 		expect(result.stdout).toContain("rc=70");
 		expect(result.stdout).not.toMatch(/^ran$/m);
-		expect(result.stderr).toMatch(/refusing to run/);
+		expect(result.stderr).toMatch(/PR_SET_NO_NEW_PRIVS failed/);
 	});
 
-	it("capdrop exits 64 without a command and 127 for a missing one", async () => {
+	it("capdrop exits 64 without a command, 127 for a missing one and 126 for one it cannot execute", async () => {
 		const usage = await bash("capdrop; echo rc=$?");
 		expect(usage.stdout).toContain("rc=64");
 		const missing = await bash("capdrop /nonexistent; echo rc=$?");
 		expect(missing.stdout).toContain("rc=127");
+		const notExecutable = await bash("capdrop /etc; echo rc=$?");
+		expect(notExecutable.stdout).toContain("rc=126");
 	});
 });
 
