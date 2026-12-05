@@ -80,7 +80,11 @@ describe("RunStore", () => {
 		const store = createMemoryRunStore();
 		const lease = await store.acquireLease("run-1", "a", 60_000);
 		if (!lease) throw new Error("lease expected");
-		await store.put("run-1", { state: "posted", updatedAt: 1 }, lease);
+		await store.put(
+			"run-1",
+			{ state: "posted", updatedAt: 1, postedReviewId: 5 },
+			lease,
+		);
 		vi.advanceTimersByTime(7 * 24 * 3600 * 1000 - 1000);
 		expect(await store.get("run-1")).not.toBeNull();
 		vi.advanceTimersByTime(2000);
@@ -164,6 +168,58 @@ describe("RunStore", () => {
 			.catch((e: unknown) => e);
 		expect(error).toBeInstanceOf(CorruptRunRecordError);
 		expect((error as Error).message).not.toContain("secret");
+	});
+
+	it.each([
+		[
+			"posting_unknown without a lookup deadline",
+			'{"state":"posting_unknown","updatedAt":1}',
+		],
+		["posted without a review id", '{"state":"posted","updatedAt":1}'],
+		[
+			"a submission with a non-integer pull number",
+			'{"state":"collected","updatedAt":1,"submission":{"owner":"o","repo":"r","pullNumber":1.5,"headSha":"a","event":"COMMENT","body":"b","comments":[],"checkRun":null,"metadata":{}}}',
+		],
+		[
+			"a submission with an oversized body",
+			`{"state":"collected","updatedAt":1,"submission":{"owner":"o","repo":"r","pullNumber":1,"headSha":"a","event":"COMMENT","body":"${"x".repeat(70_000)}","comments":[],"checkRun":null,"metadata":{}}}`,
+		],
+	])("throws CorruptRunRecordError for %s", async (_name, raw) => {
+		const kv = createFakeKv();
+		await kv.set("run:run-1", raw);
+		await expect(createKvRunStore(kv).get("run-1")).rejects.toBeInstanceOf(
+			CorruptRunRecordError,
+		);
+	});
+
+	it("round-trips the posting fields", async () => {
+		const store = createMemoryRunStore();
+		const lease = await store.acquireLease("run-1", "a", 5000);
+		if (!lease) throw new Error("lease expected");
+		const record = {
+			state: "posting_unknown" as const,
+			updatedAt: 1,
+			attempts: 2,
+			lookupDeadline: 99,
+			submission: {
+				owner: "o",
+				repo: "r",
+				pullNumber: 1,
+				headSha: "a",
+				event: "COMMENT" as const,
+				body: "b",
+				comments: [],
+				checkRun: null,
+				metadata: {},
+			},
+		};
+		await store.put("run-1", record, lease);
+		expect(await store.get("run-1")).toEqual(record);
+		const posted = { ...record, state: "posted" as const, postedReviewId: 7 };
+		await store.put("run-1", posted, lease);
+		expect(await store.get("run-1")).toEqual(posted);
+		await store.put("run-1", { state: "unresolved", updatedAt: 2 }, lease);
+		expect((await store.get("run-1"))?.state).toBe("unresolved");
 	});
 
 	it("returns null for a run that has no record", async () => {

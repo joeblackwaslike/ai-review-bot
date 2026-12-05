@@ -8,23 +8,43 @@ import {
 import { newRunId } from "./run-id.js";
 import { storedSubmissionSchema } from "./submission.js";
 
-const recordSchema = z.object({
-	state: z.enum([
-		"created",
-		"running",
-		"collected",
-		"posting",
-		"posting_unknown",
-		"posted",
-		"cancelled",
-		"fallback",
-		"failed",
-	]),
-	updatedAt: z.number(),
-	submission: storedSubmissionSchema.optional(),
-	lookupDeadline: z.number().optional(),
-	postedReviewId: z.number().optional(),
-});
+const recordSchema = z
+	.object({
+		state: z.enum([
+			"created",
+			"running",
+			"collected",
+			"posting",
+			"posting_unknown",
+			"posted",
+			"cancelled",
+			"fallback",
+			"failed",
+			"unresolved",
+		]),
+		updatedAt: z.number(),
+		submission: storedSubmissionSchema.optional(),
+		attempts: z.number().int().min(0).optional(),
+		lookupDeadline: z.number().optional(),
+		postedReviewId: z.number().int().optional(),
+	})
+	.superRefine((record, ctx) => {
+		if (
+			record.state === "posting_unknown" &&
+			record.lookupDeadline === undefined
+		)
+			ctx.addIssue({
+				code: "custom",
+				path: ["lookupDeadline"],
+				message: "required",
+			});
+		if (record.state === "posted" && record.postedReviewId === undefined)
+			ctx.addIssue({
+				code: "custom",
+				path: ["postedReviewId"],
+				message: "required",
+			});
+	});
 
 export type RunRecord = z.infer<typeof recordSchema>;
 export type RunState = RunRecord["state"];

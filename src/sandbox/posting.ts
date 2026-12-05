@@ -1,5 +1,6 @@
-import type { Lease, RunStore } from "./run-store.js";
-import type { StoredSubmission } from "./submission.js";
+import { isDeepStrictEqual } from "node:util";
+import type { Lease, RunRecord, RunStore } from "./run-store.js";
+import { type StoredSubmission, storedSubmissionSchema } from "./submission.js";
 
 export type { StoredSubmission } from "./submission.js";
 
@@ -7,105 +8,184 @@ export const POST_TIMEOUT_MS = 30_000;
 export const LOOKUP_WINDOW_MS = 10 * 60_000;
 export const LOOKUP_POLL_MS = 15_000;
 export const RESCAN_DELAY_MS = 15 * 60_000;
+const MAX_POSTS = 2;
 
 export type PostEvent =
 	| { type: "review_post_attempt"; runId: string }
 	| { type: "review_post_ambiguous"; runId: string; lookupDeadline: number }
+	| { type: "review_post_unresolved"; runId: string }
 	| { type: "review_found_by_marker"; runId: string; reviewId: number }
-	| { type: "duplicate_review"; runId: string; reviewIds: number[] };
+	| { type: "duplicate_review"; runId: string; reviewIds: number[] }
+	| { type: "duplicate_scan_failed"; runId: string }
+	| { type: "submission_differs"; runId: string };
 
 export interface PostDeps {
+	/** Reviews on `headSha` whose body carries `marker`. Must paginate to the
+	 * end and THROW when the answer is inconclusive. Returning `[]` means
+	 * "checked everything, none found", never "could not check". */
 	listReviewsWithMarker(
 		headSha: string,
 		marker: string,
 	): Promise<{ id: number }[]>;
 	createReview(
 		submission: StoredSubmission,
-		options: { timeoutMs: number },
+		options: { signal: AbortSignal },
 	): Promise<{ id: number }>;
 	clock(): number;
-	emit(event: PostEvent): void;
+	/** Observability only. A throw or rejection is swallowed and never alters a step. */
+	emit(event: PostEvent): void | Promise<void>;
+	/** Schedules the delayed duplicate re-scan. Must be idempotent by `runId`. */
 	scheduleRescan(runId: string, atMs: number): Promise<void> | void;
 }
 
 export type PostResult =
 	| { status: "posted"; reviewId: number }
+	| { status: "unresolved" }
 	| { status: "pending"; retryAtMs: number; reason: "lookup_window" };
 
-/** A post that cannot proceed, or that GitHub definitively refused. The run is
- * left in a terminal state when GitHub refused; the message carries no payload. */
+type PostingErrorKind =
+	| "missing_record"
+	| "no_submission"
+	| "invalid_submission"
+	| "bad_state"
+	| "rejected"
+	| "unclassified";
+
+/** A post that cannot proceed. `rejected` means GitHub definitively refused and
+ * the run is `failed`; `unclassified` leaves the run in `posting`. The message
+ * carries no payload; the original error is on `cause`. */
 export class PostingError extends Error {
 	constructor(
 		readonly runId: string,
-		readonly kind:
-			| "missing_record"
-			| "no_submission"
-			| "bad_state"
-			| "rejected",
+		readonly kind: PostingErrorKind,
 		detail: string,
+		options?: ErrorOptions,
 	) {
-		super(`posting run ${runId}: ${kind} (${detail})`);
+		super(`posting run ${runId}: ${kind} (${detail})`, options);
 		this.name = "PostingError";
 	}
 }
 
-export const runMarker = (runId: string) => `<!-- ai-review:run=${runId} -->`;
+export const runMarker = (runId: string): string =>
+	`<!-- ai-review:run=${runId} -->`;
 
-function isAmbiguous(error: unknown): boolean {
-	const status = (error as { status?: unknown } | null)?.status;
-	if (typeof status !== "number") return true;
-	return status >= 500 || status === 408 || status === 429;
+const AMBIGUOUS_NAMES = new Set(["AbortError", "TimeoutError"]);
+const AMBIGUOUS_CODES = new Set(["ECONNRESET", "ETIMEDOUT", "EPIPE"]);
+
+interface ErrorShape {
+	name?: unknown;
+	code?: unknown;
+	message?: unknown;
+	status?: unknown;
+	response?: { status?: unknown; headers?: Record<string, unknown> };
 }
 
-/** Persists the exact payload that a later `postWithState` will send, before
- * the run enters `posting`. Re-running with the same record keeps the first copy. */
+function statusOf(error: unknown): number | undefined {
+	const shape = error as ErrorShape | null;
+	const raw = shape?.status ?? shape?.response?.status;
+	const status = typeof raw === "string" ? Number(raw) : raw;
+	return typeof status === "number" && Number.isInteger(status)
+		? status
+		: undefined;
+}
+
+function hasRateLimitSignal(error: unknown): boolean {
+	const shape = error as ErrorShape;
+	const headers = shape.response?.headers ?? {};
+	return (
+		headers["retry-after"] !== undefined ||
+		String(headers["x-ratelimit-remaining"]) === "0" ||
+		/secondary rate limit/i.test(String(shape.message))
+	);
+}
+
+function classify(error: unknown): "ambiguous" | "definitive" | "unknown" {
+	const shape = (error ?? {}) as ErrorShape;
+	const code = typeof shape.code === "string" ? shape.code : "";
+	if (
+		AMBIGUOUS_NAMES.has(String(shape.name)) ||
+		AMBIGUOUS_CODES.has(code) ||
+		code.startsWith("UND_ERR_") ||
+		/fetch failed/i.test(String(shape.message))
+	)
+		return "ambiguous";
+	const status = statusOf(error);
+	if (status === undefined) return "unknown";
+	if (status >= 500 || status === 408 || status === 429) return "ambiguous";
+	if (status === 403 && hasRateLimitSignal(error)) return "ambiguous";
+	return status >= 400 && status < 500 ? "definitive" : "unknown";
+}
+
+function safeEmit(deps: Pick<PostDeps, "emit">, event: PostEvent): void {
+	try {
+		void Promise.resolve(deps.emit(event)).catch(() => undefined);
+	} catch {
+		return;
+	}
+}
+
+/** Persists the exact payload that a later `postWithState` will send, while the
+ * run is still `collected`. Once a submission is stored it is never replaced; a
+ * differing second payload only emits `submission_differs`. */
 export async function storeSubmission(
+	deps: Pick<PostDeps, "emit" | "clock">,
 	store: RunStore,
 	lease: Lease,
 	runId: string,
 	submission: StoredSubmission,
-	nowMs: number,
 ): Promise<void> {
 	const record = await store.get(runId);
-	if (record?.state !== "collected")
-		throw new PostingError(runId, "bad_state", record?.state ?? "none");
-	if (!submission.body.includes(runMarker(runId)))
-		throw new PostingError(runId, "no_submission", "run marker missing");
-	if (record.submission) return;
-	await store.put(runId, { ...record, submission, updatedAt: nowMs }, lease);
+	if (!record) throw new PostingError(runId, "missing_record", "no record");
+	if (record.submission) {
+		if (!isDeepStrictEqual(record.submission, submission))
+			safeEmit(deps, { type: "submission_differs", runId });
+		return;
+	}
+	if (record.state !== "collected")
+		throw new PostingError(runId, "bad_state", record.state);
+	const parsed = storedSubmissionSchema.safeParse(submission);
+	if (!parsed.success)
+		throw new PostingError(runId, "invalid_submission", "schema mismatch");
+	if (!parsed.data.body.includes(runMarker(runId)))
+		throw new PostingError(runId, "invalid_submission", "run marker missing");
+	await store.put(
+		runId,
+		{ ...record, submission: parsed.data, updatedAt: deps.clock() },
+		lease,
+	);
 }
 
 /** Lists reviews carrying the run marker and emits `duplicate_review` for more
- * than one. Never posts. Safe to call from the delayed re-scan. */
+ * than one. Never posts. Throws when the lookup does. */
 export async function scanForDuplicates(
-	deps: PostDeps,
+	deps: Pick<PostDeps, "listReviewsWithMarker" | "emit">,
 	runId: string,
 	headSha: string,
 ): Promise<void> {
-	const reviews = await deps.listReviewsWithMarker(headSha, runMarker(runId));
-	if (reviews.length > 1)
-		deps.emit({
-			type: "duplicate_review",
-			runId,
-			reviewIds: reviews.map((review) => review.id),
-		});
+	const ids = (await deps.listReviewsWithMarker(headSha, runMarker(runId)))
+		.map((review) => review.id)
+		.sort((a, b) => a - b);
+	if (ids.length > 1)
+		safeEmit(deps, { type: "duplicate_review", runId, reviewIds: ids });
 }
 
 /** One re-entrant step of the posting state machine. Reads the stored
  * submission, looks up the run marker before any POST, and posts the stored
- * payload at most once per lookup window. Returns `pending` while a lookup
- * window is open so the caller can republish itself at `retryAtMs`. */
+ * payload at most twice in total: once, and once more only after a lookup
+ * window closed with no marked review. A second ambiguous outcome is
+ * `unresolved`. Returns `pending` while a lookup window is open so the caller
+ * can republish itself at `retryAtMs`. */
 export async function postWithState(
 	deps: PostDeps,
 	store: RunStore,
 	lease: Lease,
 	runId: string,
-	nowMs: number = deps.clock(),
 ): Promise<PostResult> {
 	const record = await store.get(runId);
 	if (!record) throw new PostingError(runId, "missing_record", "no record");
 	if (record.state === "posted" && record.postedReviewId !== undefined)
 		return { status: "posted", reviewId: record.postedReviewId };
+	if (record.state === "unresolved") return { status: "unresolved" };
 	if (
 		record.state !== "collected" &&
 		record.state !== "posting" &&
@@ -115,75 +195,98 @@ export async function postWithState(
 	const { submission } = record;
 	if (!submission) throw new PostingError(runId, "no_submission", record.state);
 
-	const write = (patch: Partial<typeof record>) =>
-		store.put(runId, { ...record, ...patch, updatedAt: nowMs }, lease);
+	let current: RunRecord = record;
+	const write = async (patch: Partial<RunRecord>) => {
+		const next = { ...current, ...patch, updatedAt: deps.clock() };
+		await store.put(runId, next, lease);
+		current = next;
+	};
+	const emit = (event: PostEvent) => safeEmit(deps, event);
+	const marked = async () =>
+		(await deps.listReviewsWithMarker(submission.headSha, runMarker(runId)))
+			.map((review) => review.id)
+			.sort((a, b) => a - b);
 	const pending = (deadline: number): PostResult => ({
 		status: "pending",
-		retryAtMs: Math.min(nowMs + LOOKUP_POLL_MS, deadline),
+		retryAtMs: Math.min(deps.clock() + LOOKUP_POLL_MS, deadline),
 		reason: "lookup_window",
 	});
 	const recordPosted = async (reviewId: number): Promise<PostResult> => {
+		await deps.scheduleRescan(runId, deps.clock() + RESCAN_DELAY_MS);
 		await write({
 			state: "posted",
 			postedReviewId: reviewId,
 			lookupDeadline: undefined,
 		});
-		await deps.scheduleRescan(runId, nowMs + RESCAN_DELAY_MS);
-		await scanForDuplicates(deps, runId, submission.headSha);
+		try {
+			await scanForDuplicates(deps, runId, submission.headSha);
+		} catch {
+			emit({ type: "duplicate_scan_failed", runId });
+		}
 		return { status: "posted", reviewId };
 	};
 	const openWindow = async (): Promise<PostResult> => {
-		const deadline = nowMs + LOOKUP_WINDOW_MS;
+		const deadline = deps.clock() + LOOKUP_WINDOW_MS;
 		await write({ state: "posting_unknown", lookupDeadline: deadline });
+		emit({ type: "review_post_ambiguous", runId, lookupDeadline: deadline });
 		return pending(deadline);
 	};
+	const giveUp = async (): Promise<PostResult> => {
+		await write({ state: "unresolved", lookupDeadline: undefined });
+		emit({ type: "review_post_unresolved", runId });
+		return { status: "unresolved" };
+	};
 
-	const found = await deps.listReviewsWithMarker(
-		submission.headSha,
-		runMarker(runId),
-	);
-	const first = found[0];
-	if (first) {
-		deps.emit({ type: "review_found_by_marker", runId, reviewId: first.id });
-		return recordPosted(first.id);
+	const [existing] = await marked();
+	if (existing !== undefined) {
+		emit({ type: "review_found_by_marker", runId, reviewId: existing });
+		return recordPosted(existing);
 	}
 
-	if (record.state === "posting") {
-		deps.emit({
-			type: "review_post_ambiguous",
-			runId,
-			lookupDeadline: nowMs + LOOKUP_WINDOW_MS,
-		});
-		return openWindow();
+	if (current.state === "posting") return openWindow();
+	if (current.state === "posting_unknown") {
+		const deadline = current.lookupDeadline;
+		if (deadline === undefined) return openWindow();
+		if (deps.clock() < deadline) return pending(deadline);
 	}
-	if (
-		record.state === "posting_unknown" &&
-		nowMs < (record.lookupDeadline ?? Number.POSITIVE_INFINITY)
-	)
-		return pending(record.lookupDeadline ?? nowMs);
 
-	await write({ state: "posting", lookupDeadline: undefined });
-	deps.emit({ type: "review_post_attempt", runId });
-	let created: { id: number };
+	const posts = current.attempts ?? 0;
+	if (posts >= MAX_POSTS) return giveUp();
+	await write({
+		state: "posting",
+		attempts: posts + 1,
+		lookupDeadline: undefined,
+	});
+	emit({ type: "review_post_attempt", runId });
+	const afterAmbiguous = () =>
+		posts + 1 >= MAX_POSTS ? giveUp() : openWindow();
+
+	let created: unknown;
 	try {
 		created = await deps.createReview(submission, {
-			timeoutMs: POST_TIMEOUT_MS,
+			signal: AbortSignal.timeout(POST_TIMEOUT_MS),
 		});
 	} catch (error) {
-		if (isAmbiguous(error)) {
-			deps.emit({
-				type: "review_post_ambiguous",
+		const kind = classify(error);
+		if (kind === "ambiguous") return afterAmbiguous();
+		if (kind === "unknown")
+			throw new PostingError(
 				runId,
-				lookupDeadline: nowMs + LOOKUP_WINDOW_MS,
-			});
-			return openWindow();
+				"unclassified",
+				error instanceof Error ? error.name : typeof error,
+				{ cause: error },
+			);
+		const [landed] = await marked();
+		if (landed !== undefined) {
+			emit({ type: "review_found_by_marker", runId, reviewId: landed });
+			return recordPosted(landed);
 		}
 		await write({ state: "failed", lookupDeadline: undefined });
-		throw new PostingError(
-			runId,
-			"rejected",
-			`status ${(error as { status?: number }).status}`,
-		);
+		throw new PostingError(runId, "rejected", `status ${statusOf(error)}`, {
+			cause: error,
+		});
 	}
-	return recordPosted(created.id);
+	const id = (created as { id?: unknown } | null)?.id;
+	if (typeof id !== "number" || !Number.isInteger(id)) return afterAmbiguous();
+	return recordPosted(id);
 }

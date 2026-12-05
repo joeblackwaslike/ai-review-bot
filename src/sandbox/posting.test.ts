@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
 	LOOKUP_POLL_MS,
 	LOOKUP_WINDOW_MS,
@@ -14,10 +14,11 @@ import {
 	storeSubmission,
 } from "./posting.js";
 import { createMemoryRunStore } from "./run-store.fake.js";
-import type { RunStore } from "./run-store.js";
+import type { Lease, RunRecord, RunStore } from "./run-store.js";
 
 const RUN = "run-1";
 const T0 = 1_000_000;
+const MARKER = runMarker(RUN);
 
 const submission = (): StoredSubmission => ({
 	owner: "o",
@@ -25,7 +26,7 @@ const submission = (): StoredSubmission => ({
 	pullNumber: 7,
 	headSha: "abc",
 	event: "COMMENT",
-	body: `${runMarker(RUN)}\nbody`,
+	body: `${MARKER}\nbody`,
 	comments: [{ path: "a.ts", body: "x", line: 3, side: "RIGHT" }],
 	checkRun: { name: "bot" },
 	metadata: { round: 1 },
@@ -34,60 +35,118 @@ const submission = (): StoredSubmission => ({
 interface Outcome {
 	land: boolean;
 	error?: unknown;
+	result?: unknown;
+	advanceMs?: number;
+}
+
+interface StoredReview {
+	id: number;
+	headSha: string;
+	body: string;
 }
 
 function fakeGithub(
 	script: (call: number) => Outcome = () => ({ land: true }),
 ) {
-	const reviews: { id: number }[] = [];
+	const reviews: StoredReview[] = [
+		{ id: 1, headSha: "abc", body: runMarker("other-run") },
+		{ id: 2, headSha: "zzz", body: MARKER },
+	];
 	const created: StoredSubmission[] = [];
+	const options: { signal?: AbortSignal }[] = [];
+	const lookups: [string, string][] = [];
 	const events: PostEvent[] = [];
-	const rescans: number[] = [];
-	let calls = 0;
-	let nextId = 100;
+	const rescans: [string, number][] = [];
+	const clock = { now: T0 };
+	const state = {
+		calls: 0,
+		nextId: 100,
+		failLookupAt: null as number | null,
+		failAllLookups: false,
+		emit: null as null | ((event: PostEvent) => void | Promise<void>),
+	};
 	const deps: PostDeps = {
-		clock: () => T0,
-		emit: (event) => events.push(event),
-		scheduleRescan: (_runId, at) => {
-			rescans.push(at);
+		clock: () => clock.now,
+		emit: (event) => {
+			events.push(event);
+			return state.emit?.(event);
 		},
-		listReviewsWithMarker: async () => [...reviews],
-		createReview: async (sub) => {
-			calls += 1;
+		scheduleRescan: (runId, at) => {
+			rescans.push([runId, at]);
+		},
+		listReviewsWithMarker: async (headSha, marker) => {
+			lookups.push([headSha, marker]);
+			if (state.failAllLookups || state.failLookupAt === lookups.length)
+				throw new Error("lookup inconclusive");
+			return reviews
+				.filter((r) => r.headSha === headSha && r.body.includes(marker))
+				.map((r) => ({ id: r.id }));
+		},
+		createReview: async (sub, opts) => {
+			state.calls += 1;
 			created.push(sub);
-			const outcome = script(calls);
-			const id = nextId++;
-			if (outcome.land) reviews.push({ id });
+			options.push(opts);
+			const outcome = script(state.calls);
+			const id = state.nextId++;
+			if (outcome.land)
+				reviews.push({ id, headSha: sub.headSha, body: sub.body });
+			if (outcome.advanceMs) clock.now += outcome.advanceMs;
 			if (outcome.error) throw outcome.error;
-			return { id };
+			return (outcome.result ?? { id }) as { id: number };
 		},
 	};
 	return {
 		deps,
 		created,
+		options,
+		lookups,
 		events,
 		rescans,
-		calls: () => calls,
-		land: () => reviews.push({ id: nextId++ }),
+		clock,
+		state,
+		calls: () => state.calls,
+		land: () => {
+			const id = state.nextId++;
+			reviews.push({ id, headSha: "abc", body: MARKER });
+			return id;
+		},
 	};
 }
 
-async function setup(store: RunStore = createMemoryRunStore()) {
+type Gh = ReturnType<typeof fakeGithub>;
+
+async function setup(gh: Gh, store: RunStore = createMemoryRunStore()) {
 	const lease = await store.acquireLease(RUN, "w", 600_000);
 	if (!lease) throw new Error("lease expected");
 	await store.put(RUN, { state: "collected", updatedAt: T0 }, lease);
-	await storeSubmission(store, lease, RUN, submission(), T0);
+	await storeSubmission(gh.deps, store, lease, RUN, submission());
 	return { store, lease };
 }
 
-function crashingStore(failOn: "posting" | "posted") {
+const step = (gh: Gh, store: RunStore, lease: Lease, atMs: number) => {
+	gh.clock.now = atMs;
+	return postWithState(gh.deps, store, lease, RUN);
+};
+
+interface Crash {
+	state: RunRecord["state"];
+	nth: number;
+	when: "before" | "after";
+}
+
+function crashingStore(crash: Crash) {
 	const inner = createMemoryRunStore();
 	const flag = { armed: false };
+	let seen = 0;
 	const store: RunStore = {
 		...inner,
 		put: async (runId, record, lease) => {
-			if (flag.armed && record.state === failOn) throw new Error("crash");
-			return inner.put(runId, record, lease);
+			const hit = flag.armed && record.state === crash.state;
+			if (hit) seen += 1;
+			const crashNow = hit && seen === crash.nth;
+			if (crashNow && crash.when === "before") throw new Error("crash");
+			await inner.put(runId, record, lease);
+			if (crashNow) throw new Error("crash");
 		},
 	};
 	return { store, flag };
@@ -95,133 +154,190 @@ function crashingStore(failOn: "posting" | "posted") {
 
 const timeout = Object.assign(new Error("timeout"), { name: "TimeoutError" });
 const ambiguous: Outcome = { land: false, error: timeout };
+const withStatus = (status: unknown, extra: object = {}) =>
+	Object.assign(new Error("github said no"), { status, ...extra });
+const rateHeaders = { response: { headers: { "retry-after": "60" } } };
+
+describe("posting constants", () => {
+	it("pins the spec numbers", () => {
+		expect(POST_TIMEOUT_MS).toBe(30_000);
+		expect(LOOKUP_WINDOW_MS).toBe(600_000);
+		expect(LOOKUP_POLL_MS).toBe(15_000);
+		expect(RESCAN_DELAY_MS).toBe(900_000);
+		expect(MARKER).toBe("<!-- ai-review:run=run-1 -->");
+	});
+});
 
 describe("postWithState", () => {
-	it("posts the stored payload once", async () => {
+	it("posts the stored payload once under a 30s abort signal", async () => {
+		const spy = vi.spyOn(AbortSignal, "timeout");
 		const gh = fakeGithub();
-		const { store, lease } = await setup();
-		const result = await postWithState(gh.deps, store, lease, RUN, T0);
+		const { store, lease } = await setup(gh);
+		const result = await step(gh, store, lease, T0);
 		expect(result).toEqual({ status: "posted", reviewId: 100 });
 		expect(gh.created).toEqual([submission()]);
-		expect((await store.get(RUN))?.state).toBe("posted");
-		expect((await store.get(RUN))?.postedReviewId).toBe(100);
-		expect(await postWithState(gh.deps, store, lease, RUN, T0 + 1)).toEqual(
-			result,
-		);
+		expect(spy).toHaveBeenCalledWith(30_000);
+		spy.mockRestore();
+		expect(gh.options[0]?.signal).toBeInstanceOf(AbortSignal);
+		const record = await store.get(RUN);
+		expect(record?.state).toBe("posted");
+		expect(record?.postedReviewId).toBe(100);
+		expect(await step(gh, store, lease, T0 + 1)).toEqual(result);
 		expect(gh.calls()).toBe(1);
 	});
 
-	it("sends the POST under the 30s client timeout", async () => {
-		let seen = 0;
+	it("looks up the run marker on this head SHA and ignores foreign markers and other SHAs", async () => {
 		const gh = fakeGithub();
-		const create = gh.deps.createReview;
-		gh.deps.createReview = (sub, options) => {
-			seen = options.timeoutMs;
-			return create(sub, options);
-		};
-		const { store, lease } = await setup();
-		await postWithState(gh.deps, store, lease, RUN, T0);
-		expect(seen).toBe(POST_TIMEOUT_MS);
+		const { store, lease } = await setup(gh);
+		await step(gh, store, lease, T0);
+		expect(gh.lookups[0]).toEqual(["abc", MARKER]);
+		for (const lookup of gh.lookups) expect(lookup).toEqual(["abc", MARKER]);
+		expect(gh.calls()).toBe(1);
 	});
 
 	it("a retry that finds a marked review records posted without posting", async () => {
 		const gh = fakeGithub();
-		gh.land();
-		const { store, lease } = await setup();
-		const result = await postWithState(gh.deps, store, lease, RUN, T0);
-		expect(result).toEqual({ status: "posted", reviewId: 100 });
+		const id = gh.land();
+		const { store, lease } = await setup(gh);
+		const result = await step(gh, store, lease, T0);
+		expect(result).toEqual({ status: "posted", reviewId: id });
 		expect(gh.calls()).toBe(0);
 		expect(gh.events).toContainEqual({
 			type: "review_found_by_marker",
 			runId: RUN,
-			reviewId: 100,
+			reviewId: id,
 		});
 	});
 
-	it("an ambiguous timeout records posting_unknown and returns pending, and re-entry before the deadline only looks", async () => {
+	it("an ambiguous timeout records posting_unknown with the full event sequence, and re-entry before the deadline only looks", async () => {
 		const gh = fakeGithub(() => ambiguous);
-		const { store, lease } = await setup();
-		const first = await postWithState(gh.deps, store, lease, RUN, T0);
+		const { store, lease } = await setup(gh);
+		const first = await step(gh, store, lease, T0);
 		expect(first).toEqual({
 			status: "pending",
-			retryAtMs: T0 + LOOKUP_POLL_MS,
+			retryAtMs: T0 + 15_000,
 			reason: "lookup_window",
 		});
+		expect(gh.events).toEqual([
+			{ type: "review_post_attempt", runId: RUN },
+			{
+				type: "review_post_ambiguous",
+				runId: RUN,
+				lookupDeadline: T0 + 600_000,
+			},
+		]);
 		const record = await store.get(RUN);
 		expect(record?.state).toBe("posting_unknown");
-		expect(record?.lookupDeadline).toBe(T0 + LOOKUP_WINDOW_MS);
+		expect(record?.lookupDeadline).toBe(T0 + 600_000);
 
-		const again = await postWithState(
-			gh.deps,
-			store,
-			lease,
-			RUN,
-			T0 + LOOKUP_POLL_MS,
-		);
+		const again = await step(gh, store, lease, T0 + 15_000);
 		expect(again.status).toBe("pending");
 		expect(gh.calls()).toBe(1);
-		expect((await store.get(RUN))?.lookupDeadline).toBe(T0 + LOOKUP_WINDOW_MS);
+		expect((await store.get(RUN))?.lookupDeadline).toBe(T0 + 600_000);
+	});
+
+	it("stamps the window and updatedAt from the clock read after the POST resolves", async () => {
+		const gh = fakeGithub(() => ({ ...ambiguous, advanceMs: 20_000 }));
+		const { store, lease } = await setup(gh);
+		const result = await step(gh, store, lease, T0);
+		expect(result).toMatchObject({ retryAtMs: T0 + 20_000 + 15_000 });
+		const record = await store.get(RUN);
+		expect(record?.lookupDeadline).toBe(T0 + 20_000 + 600_000);
+		expect(record?.updatedAt).toBe(T0 + 20_000);
 	});
 
 	it("caps the next poll at the lookup deadline", async () => {
 		const gh = fakeGithub(() => ambiguous);
-		const { store, lease } = await setup();
-		await postWithState(gh.deps, store, lease, RUN, T0);
-		const late = T0 + LOOKUP_WINDOW_MS - 5_000;
-		expect(await postWithState(gh.deps, store, lease, RUN, late)).toEqual({
+		const { store, lease } = await setup(gh);
+		await step(gh, store, lease, T0);
+		expect(await step(gh, store, lease, T0 + 600_000 - 5_000)).toEqual({
 			status: "pending",
-			retryAtMs: T0 + LOOKUP_WINDOW_MS,
+			retryAtMs: T0 + 600_000,
 			reason: "lookup_window",
 		});
 	});
 
 	it("a marked review appearing during the window ends it with posted and no POST", async () => {
 		const gh = fakeGithub(() => ambiguous);
-		const { store, lease } = await setup();
-		await postWithState(gh.deps, store, lease, RUN, T0);
-		gh.land();
-		const result = await postWithState(
-			gh.deps,
-			store,
-			lease,
-			RUN,
-			T0 + LOOKUP_POLL_MS,
-		);
-		expect(result.status).toBe("posted");
+		const { store, lease } = await setup(gh);
+		await step(gh, store, lease, T0);
+		const id = gh.land();
+		expect(await step(gh, store, lease, T0 + 15_000)).toEqual({
+			status: "posted",
+			reviewId: id,
+		});
 		expect(gh.calls()).toBe(1);
 		expect((await store.get(RUN))?.state).toBe("posted");
 	});
 
-	it("after the deadline with no marked review it posts the stored payload once", async () => {
+	it("the final lookup at the deadline still finds a late review and does not post", async () => {
+		const gh = fakeGithub(() => ambiguous);
+		const { store, lease } = await setup(gh);
+		await step(gh, store, lease, T0);
+		const id = gh.land();
+		const result = await step(gh, store, lease, T0 + 600_000);
+		expect(result).toEqual({ status: "posted", reviewId: id });
+		expect(gh.calls()).toBe(1);
+		expect(gh.events).toContainEqual({
+			type: "review_found_by_marker",
+			runId: RUN,
+			reviewId: id,
+		});
+	});
+
+	it("after the deadline with no marked review it posts the stored payload once more", async () => {
 		const gh = fakeGithub((call) => (call === 1 ? ambiguous : { land: true }));
-		const { store, lease } = await setup();
-		await postWithState(gh.deps, store, lease, RUN, T0);
-		const result = await postWithState(
-			gh.deps,
-			store,
-			lease,
-			RUN,
-			T0 + LOOKUP_WINDOW_MS,
-		);
+		const { store, lease } = await setup(gh);
+		await step(gh, store, lease, T0);
+		const result = await step(gh, store, lease, T0 + 600_000);
 		expect(result.status).toBe("posted");
 		expect(gh.calls()).toBe(2);
 		expect(gh.created[1]).toEqual(gh.created[0]);
-		await postWithState(gh.deps, store, lease, RUN, T0 + LOOKUP_WINDOW_MS + 1);
+		await step(gh, store, lease, T0 + 600_001);
+		expect(gh.calls()).toBe(2);
+	});
+
+	it("a second ambiguous outcome after the deadline is unresolved and is never posted a third time", async () => {
+		const gh = fakeGithub(() => ambiguous);
+		const { store, lease } = await setup(gh);
+		await step(gh, store, lease, T0);
+		const second = await step(gh, store, lease, T0 + 600_000);
+		expect(second).toEqual({ status: "unresolved" });
+		expect((await store.get(RUN))?.state).toBe("unresolved");
+		expect(gh.events).toContainEqual({
+			type: "review_post_unresolved",
+			runId: RUN,
+		});
+		for (const at of [1, 600_000, 1_200_000, 5_000_000])
+			expect(await step(gh, store, lease, T0 + 600_000 + at)).toEqual({
+				status: "unresolved",
+			});
 		expect(gh.calls()).toBe(2);
 	});
 
 	it("a stale posting state is treated as ambiguous", async () => {
 		const gh = fakeGithub();
-		const { store, lease } = await setup();
+		const { store, lease } = await setup(gh);
 		const record = await store.get(RUN);
 		if (!record) throw new Error("record expected");
-		await store.put(RUN, { ...record, state: "posting" }, lease);
-		const result = await postWithState(gh.deps, store, lease, RUN, T0 + 5);
-		expect(result.status).toBe("pending");
+		await store.put(RUN, { ...record, state: "posting", attempts: 1 }, lease);
+		const result = await step(gh, store, lease, T0 + 5);
+		expect(result).toEqual({
+			status: "pending",
+			retryAtMs: T0 + 5 + 15_000,
+			reason: "lookup_window",
+		});
 		expect(gh.calls()).toBe(0);
+		expect(gh.events).toEqual([
+			{
+				type: "review_post_ambiguous",
+				runId: RUN,
+				lookupDeadline: T0 + 5 + 600_000,
+			},
+		]);
 		const after = await store.get(RUN);
 		expect(after?.state).toBe("posting_unknown");
-		expect(after?.lookupDeadline).toBe(T0 + 5 + LOOKUP_WINDOW_MS);
+		expect(after?.lookupDeadline).toBe(T0 + 5 + 600_000);
 	});
 
 	it("a lost POST response is found by marker and not reposted", async () => {
@@ -229,36 +345,195 @@ describe("postWithState", () => {
 			land: true,
 			error: Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }),
 		}));
-		const { store, lease } = await setup();
-		const first = await postWithState(gh.deps, store, lease, RUN, T0);
-		expect(first.status).toBe("pending");
-		const second = await postWithState(
-			gh.deps,
-			store,
-			lease,
-			RUN,
-			T0 + LOOKUP_POLL_MS,
-		);
-		expect(second).toEqual({ status: "posted", reviewId: 100 });
+		const { store, lease } = await setup(gh);
+		expect((await step(gh, store, lease, T0)).status).toBe("pending");
+		expect(await step(gh, store, lease, T0 + 15_000)).toEqual({
+			status: "posted",
+			reviewId: 100,
+		});
 		expect(gh.calls()).toBe(1);
 	});
 
-	it("treats a 5xx as ambiguous", async () => {
-		const gh = fakeGithub(() => ({
-			land: false,
-			error: Object.assign(new Error("bad gateway"), { status: 502 }),
-		}));
-		const { store, lease } = await setup();
-		expect((await postWithState(gh.deps, store, lease, RUN, T0)).status).toBe(
-			"pending",
-		);
+	it.each([
+		["a TimeoutError", timeout],
+		[
+			"an AbortError",
+			Object.assign(new Error("aborted"), { name: "AbortError" }),
+		],
+		["ECONNRESET", Object.assign(new Error("x"), { code: "ECONNRESET" })],
+		["ETIMEDOUT", Object.assign(new Error("x"), { code: "ETIMEDOUT" })],
+		["EPIPE", Object.assign(new Error("x"), { code: "EPIPE" })],
+		[
+			"an undici socket error",
+			Object.assign(new Error("x"), { code: "UND_ERR_SOCKET" }),
+		],
+		["fetch failed", new TypeError("fetch failed")],
+		["408", withStatus(408)],
+		["429", withStatus(429)],
+		["500", withStatus(500)],
+		["503", withStatus(503)],
+		["a string status 502", withStatus("502")],
+		["403 with retry-after", withStatus(403, rateHeaders)],
+		[
+			"403 with an exhausted rate limit",
+			withStatus(403, {
+				response: { headers: { "x-ratelimit-remaining": "0" } },
+			}),
+		],
+		[
+			"403 naming the secondary rate limit",
+			Object.assign(new Error("You have exceeded a secondary rate limit"), {
+				status: 403,
+			}),
+		],
+	])("treats %s as ambiguous", async (_name, error) => {
+		const gh = fakeGithub(() => ({ land: false, error }));
+		const { store, lease } = await setup(gh);
+		expect((await step(gh, store, lease, T0)).status).toBe("pending");
+		expect((await store.get(RUN))?.state).toBe("posting_unknown");
 	});
 
-	it("a first POST that completes after the window yields exactly one duplicate_review and no further post", async () => {
+	it("treats a malformed createReview result as ambiguous and resolves it by marker", async () => {
+		const gh = fakeGithub(() => ({ land: true, result: { id: "nope" } }));
+		const { store, lease } = await setup(gh);
+		expect((await step(gh, store, lease, T0)).status).toBe("pending");
+		expect(await step(gh, store, lease, T0 + 15_000)).toEqual({
+			status: "posted",
+			reviewId: 100,
+		});
+		expect(gh.calls()).toBe(1);
+	});
+
+	it.each([
+		["400", withStatus(400)],
+		["401", withStatus(401)],
+		["403 without rate-limit signals", withStatus(403)],
+		["404", withStatus(404)],
+		["409", withStatus(409)],
+		["422", withStatus(422)],
+	])("a definitive %s is terminal after one marker lookup and never retried", async (_name, error) => {
+		const gh = fakeGithub(() => ({ land: false, error }));
+		const { store, lease } = await setup(gh);
+		const failure = await step(gh, store, lease, T0).catch((e: unknown) => e);
+		expect(failure).toBeInstanceOf(PostingError);
+		expect(failure).toMatchObject({ kind: "rejected" });
+		expect((failure as PostingError).cause).toBe(error);
+		expect(gh.lookups).toHaveLength(2);
+		const record = await store.get(RUN);
+		expect(record?.state).toBe("failed");
+		expect(record?.lookupDeadline).toBeUndefined();
+		await expect(step(gh, store, lease, T0 + 2_000_000)).rejects.toMatchObject({
+			kind: "bad_state",
+		});
+		expect(gh.calls()).toBe(1);
+	});
+
+	it("a definitive error whose review actually landed records posted instead of failed", async () => {
+		const gh = fakeGithub(() => ({ land: true, error: withStatus(403) }));
+		const { store, lease } = await setup(gh);
+		expect(await step(gh, store, lease, T0)).toEqual({
+			status: "posted",
+			reviewId: 100,
+		});
+		expect((await store.get(RUN))?.state).toBe("posted");
+		expect(gh.calls()).toBe(1);
+	});
+
+	it("an unclassified error keeps the state posting, preserves the cause and opens no window", async () => {
+		const cause = new TypeError("Cannot read properties of undefined");
+		const gh = fakeGithub(() => ({ land: false, error: cause }));
+		const { store, lease } = await setup(gh);
+		const failure = await step(gh, store, lease, T0).catch((e: unknown) => e);
+		expect(failure).toBeInstanceOf(PostingError);
+		expect(failure).toMatchObject({ kind: "unclassified" });
+		expect((failure as PostingError).cause).toBe(cause);
+		expect((failure as Error).message).not.toContain("Cannot read");
+		const record = await store.get(RUN);
+		expect(record?.state).toBe("posting");
+		expect(record?.lookupDeadline).toBeUndefined();
+		expect(gh.events.map((e) => e.type)).toEqual(["review_post_attempt"]);
+	});
+
+	it("a lookup that throws propagates with no state write and no POST", async () => {
+		const prepare = {
+			collected: async (_gh: Gh, _store: RunStore, _lease: Lease) => T0,
+			posting: async (_gh: Gh, store: RunStore, lease: Lease) => {
+				const r = await store.get(RUN);
+				if (!r) throw new Error("record expected");
+				await store.put(RUN, { ...r, state: "posting", attempts: 1 }, lease);
+				return T0;
+			},
+			"posting_unknown past its deadline": async (
+				_gh: Gh,
+				store: RunStore,
+				lease: Lease,
+			) => {
+				const r = await store.get(RUN);
+				if (!r) throw new Error("record expected");
+				await store.put(
+					RUN,
+					{
+						...r,
+						state: "posting_unknown",
+						attempts: 1,
+						lookupDeadline: T0 + 1,
+					},
+					lease,
+				);
+				return T0 + 1_000;
+			},
+		};
+		for (const [name, make] of Object.entries(prepare)) {
+			const gh = fakeGithub();
+			const { store, lease } = await setup(gh);
+			const at = await make(gh, store, lease);
+			const before = JSON.stringify(await store.get(RUN));
+			gh.state.failAllLookups = true;
+			await expect(step(gh, store, lease, at), name).rejects.toThrow(
+				"lookup inconclusive",
+			);
+			expect(gh.calls(), name).toBe(0);
+			expect(JSON.stringify(await store.get(RUN)), name).toBe(before);
+		}
+	});
+
+	it("a failing duplicate scan after a successful POST still returns posted and emits duplicate_scan_failed", async () => {
+		const gh = fakeGithub();
+		gh.state.failLookupAt = 2;
+		const { store, lease } = await setup(gh);
+		expect(await step(gh, store, lease, T0)).toEqual({
+			status: "posted",
+			reviewId: 100,
+		});
+		expect(gh.events).toContainEqual({
+			type: "duplicate_scan_failed",
+			runId: RUN,
+		});
+		expect((await store.get(RUN))?.state).toBe("posted");
+		expect(gh.rescans).toHaveLength(1);
+	});
+
+	it("records the lowest id and emits duplicate_review with every id when two marked reviews exist", async () => {
+		const gh = fakeGithub();
+		const second = gh.land();
+		const first = gh.land();
+		expect(second).toBeLessThan(first);
+		const { store, lease } = await setup(gh);
+		const result = await step(gh, store, lease, T0);
+		expect(result).toEqual({ status: "posted", reviewId: second });
+		expect(gh.events).toContainEqual({
+			type: "duplicate_review",
+			runId: RUN,
+			reviewIds: [second, first],
+		});
+		expect(gh.calls()).toBe(0);
+	});
+
+	it("a first POST that completes after the window is reported once by the later scan and never reposted", async () => {
 		const gh = fakeGithub((call) => (call === 1 ? ambiguous : { land: true }));
-		const { store, lease } = await setup();
-		await postWithState(gh.deps, store, lease, RUN, T0);
-		await postWithState(gh.deps, store, lease, RUN, T0 + LOOKUP_WINDOW_MS);
+		const { store, lease } = await setup(gh);
+		await step(gh, store, lease, T0);
+		await step(gh, store, lease, T0 + 600_000);
 		expect(gh.events.filter((e) => e.type === "duplicate_review")).toEqual([]);
 		gh.land();
 		await scanForDuplicates(gh.deps, RUN, "abc");
@@ -268,100 +543,278 @@ describe("postWithState", () => {
 		expect(gh.calls()).toBe(2);
 	});
 
-	it("schedules the duplicate re-scan 15 minutes after a successful POST", async () => {
-		const gh = fakeGithub();
-		const { store, lease } = await setup();
-		await postWithState(gh.deps, store, lease, RUN, T0);
-		expect(gh.rescans).toEqual([T0 + RESCAN_DELAY_MS]);
+	it("schedules the duplicate re-scan 15 minutes after the POST resolves", async () => {
+		const gh = fakeGithub(() => ({ land: true, advanceMs: 20_000 }));
+		const { store, lease } = await setup(gh);
+		await step(gh, store, lease, T0);
+		expect(gh.rescans).toEqual([[RUN, T0 + 20_000 + 900_000]]);
+		const plain = fakeGithub();
+		const other = await setup(plain);
+		await step(plain, other.store, other.lease, T0);
+		expect(plain.rescans).toEqual([[RUN, T0 + 900_000]]);
 	});
 
-	it("a stale lease cannot move the state", async () => {
+	it.each([
+		["throws", () => Promise.reject(new Error("emit boom")), "async"],
+		[
+			"throws synchronously",
+			() => {
+				throw new Error("emit boom");
+			},
+			"sync",
+		],
+	])("an emit that %s does not abort or alter the step", async (_n, boom) => {
+		const gh = fakeGithub(() => ambiguous);
+		gh.state.emit = boom as () => Promise<void>;
+		const { store, lease } = await setup(gh);
+		expect((await step(gh, store, lease, T0)).status).toBe("pending");
+		const id = gh.land();
+		expect(await step(gh, store, lease, T0 + 15_000)).toEqual({
+			status: "posted",
+			reviewId: id,
+		});
+		await new Promise((resolve) => setImmediate(resolve));
+	});
+
+	it("a stale lease cannot move the state or post", async () => {
 		const gh = fakeGithub();
-		const { store, lease: stale } = await setup();
+		const { store, lease: stale } = await setup(gh);
 		await store.releaseLease(stale);
 		const live = await store.acquireLease(RUN, "other", 600_000);
 		if (!live) throw new Error("lease expected");
-		await expect(postWithState(gh.deps, store, stale, RUN, T0)).rejects.toThrow(
-			/lease lost/,
-		);
+		await expect(step(gh, store, stale, T0)).rejects.toThrow(/lease lost/);
+		expect(gh.calls()).toBe(0);
 		expect((await store.get(RUN))?.state).toBe("collected");
 	});
 
-	it("a definitive 422 is terminal and never retried", async () => {
-		const gh = fakeGithub(() => ({
-			land: false,
-			error: Object.assign(new Error("Unprocessable"), { status: 422 }),
-		}));
-		const { store, lease } = await setup();
-		await expect(
-			postWithState(gh.deps, store, lease, RUN, T0),
-		).rejects.toBeInstanceOf(PostingError);
-		expect((await store.get(RUN))?.state).toBe("failed");
-		await expect(
-			postWithState(gh.deps, store, lease, RUN, T0 + LOOKUP_WINDOW_MS * 2),
-		).rejects.toMatchObject({ kind: "bad_state" });
-		expect(gh.calls()).toBe(1);
+	it("a stale lease cannot record posted even when a marked review exists", async () => {
+		const gh = fakeGithub();
+		gh.land();
+		const { store, lease: stale } = await setup(gh);
+		await store.releaseLease(stale);
+		const live = await store.acquireLease(RUN, "other", 600_000);
+		if (!live) throw new Error("lease expected");
+		await expect(step(gh, store, stale, T0)).rejects.toThrow(/lease lost/);
+		expect(gh.calls()).toBe(0);
+		expect((await store.get(RUN))?.state).toBe("collected");
 	});
 
 	it("the stored submission is byte-identical across re-entries", async () => {
 		const gh = fakeGithub(() => ambiguous);
-		const { store, lease } = await setup();
+		const { store, lease } = await setup(gh);
 		const before = JSON.stringify((await store.get(RUN))?.submission);
-		await postWithState(gh.deps, store, lease, RUN, T0);
-		await postWithState(gh.deps, store, lease, RUN, T0 + LOOKUP_POLL_MS);
-		await postWithState(gh.deps, store, lease, RUN, T0 + LOOKUP_WINDOW_MS);
+		await step(gh, store, lease, T0);
+		await step(gh, store, lease, T0 + 15_000);
+		await step(gh, store, lease, T0 + 600_000);
 		expect(JSON.stringify((await store.get(RUN))?.submission)).toBe(before);
 		for (const sent of gh.created) expect(JSON.stringify(sent)).toBe(before);
 	});
 
-	it("storeSubmission keeps the first stored copy and requires the run marker", async () => {
-		const { store, lease } = await setup();
-		await storeSubmission(
-			store,
-			lease,
+	it("a posting_unknown record without a deadline opens one fresh window instead of looping hot", async () => {
+		const gh = fakeGithub();
+		const inner = createMemoryRunStore();
+		const store: RunStore = {
+			...inner,
+			get: async (runId) => {
+				const record = await inner.get(runId);
+				if (record?.state !== "posting_unknown") return record;
+				const { lookupDeadline: _drop, ...rest } = record;
+				return rest;
+			},
+		};
+		const lease = await inner.acquireLease(RUN, "w", 600_000);
+		if (!lease) throw new Error("lease expected");
+		await inner.put(RUN, { state: "collected", updatedAt: T0 }, lease);
+		await storeSubmission(gh.deps, inner, lease, RUN, submission());
+		const base = await inner.get(RUN);
+		if (!base) throw new Error("record expected");
+		await inner.put(
 			RUN,
-			{ ...submission(), body: `${runMarker(RUN)} changed` },
-			T0 + 1,
+			{ ...base, state: "posting_unknown", attempts: 1, lookupDeadline: 1 },
+			lease,
 		);
-		expect((await store.get(RUN))?.submission).toEqual(submission());
-		await expect(
-			storeSubmission(
-				store,
-				lease,
-				RUN,
-				{ ...submission(), body: "no marker" },
-				T0,
-			),
-		).rejects.toBeInstanceOf(PostingError);
+		const result = await step(gh, store, lease, T0 + 100);
+		expect(result).toEqual({
+			status: "pending",
+			retryAtMs: T0 + 100 + 15_000,
+			reason: "lookup_window",
+		});
+		expect(gh.calls()).toBe(0);
+		expect((await inner.get(RUN))?.lookupDeadline).toBe(T0 + 100 + 600_000);
 	});
 
+	it("posted clears the lookup deadline", async () => {
+		const gh = fakeGithub(() => ambiguous);
+		const { store, lease } = await setup(gh);
+		await step(gh, store, lease, T0);
+		gh.land();
+		await step(gh, store, lease, T0 + 15_000);
+		const record = await store.get(RUN);
+		expect(record?.state).toBe("posted");
+		expect(record?.lookupDeadline).toBeUndefined();
+	});
+});
+
+describe("crash injection", () => {
 	it("recovers when the process dies between persisting the submission and entering posting", async () => {
-		const { store, flag } = crashingStore("posting");
-		const { lease } = await setup(store);
+		const { store, flag } = crashingStore({
+			state: "posting",
+			nth: 1,
+			when: "before",
+		});
 		const gh = fakeGithub();
+		const { lease } = await setup(gh, store);
 		flag.armed = true;
-		await expect(postWithState(gh.deps, store, lease, RUN, T0)).rejects.toThrow(
-			"crash",
-		);
+		await expect(step(gh, store, lease, T0)).rejects.toThrow("crash");
 		expect(gh.calls()).toBe(0);
 		flag.armed = false;
-		const result = await postWithState(gh.deps, store, lease, RUN, T0 + 1);
-		expect(result.status).toBe("posted");
+		expect((await step(gh, store, lease, T0 + 1)).status).toBe("posted");
 		expect(gh.calls()).toBe(1);
 	});
 
-	it("recovers when the process dies between POST acceptance and the state write", async () => {
-		const { store, flag } = crashingStore("posted");
-		const { lease } = await setup(store);
+	it("recovers when the process dies between POST acceptance and the posted write, with the rescan already scheduled", async () => {
+		const { store, flag } = crashingStore({
+			state: "posted",
+			nth: 1,
+			when: "before",
+		});
 		const gh = fakeGithub();
+		const { lease } = await setup(gh, store);
 		flag.armed = true;
-		await expect(postWithState(gh.deps, store, lease, RUN, T0)).rejects.toThrow(
-			"crash",
-		);
+		await expect(step(gh, store, lease, T0)).rejects.toThrow("crash");
+		expect(gh.rescans).toEqual([[RUN, T0 + 900_000]]);
 		expect((await store.get(RUN))?.state).toBe("posting");
 		flag.armed = false;
-		const result = await postWithState(gh.deps, store, lease, RUN, T0 + 1);
-		expect(result.status).toBe("posted");
+		expect(await step(gh, store, lease, T0 + 1)).toEqual({
+			status: "posted",
+			reviewId: 100,
+		});
 		expect(gh.calls()).toBe(1);
+	});
+
+	it("keeps the state posting when the posting_unknown write fails, and the re-entry opens a window without another POST", async () => {
+		const { store, flag } = crashingStore({
+			state: "posting_unknown",
+			nth: 1,
+			when: "before",
+		});
+		const gh = fakeGithub(() => ambiguous);
+		const { lease } = await setup(gh, store);
+		flag.armed = true;
+		await expect(step(gh, store, lease, T0)).rejects.toThrow("crash");
+		expect((await store.get(RUN))?.state).toBe("posting");
+		flag.armed = false;
+		expect((await step(gh, store, lease, T0 + 1)).status).toBe("pending");
+		expect(gh.calls()).toBe(1);
+	});
+
+	it("never posts a third time when the post-deadline posting write is followed by a crash", async () => {
+		const { store, flag } = crashingStore({
+			state: "posting",
+			nth: 2,
+			when: "after",
+		});
+		const gh = fakeGithub(() => ambiguous);
+		const { lease } = await setup(gh, store);
+		flag.armed = true;
+		await step(gh, store, lease, T0);
+		await expect(step(gh, store, lease, T0 + 600_000)).rejects.toThrow("crash");
+		expect(gh.calls()).toBe(1);
+		flag.armed = false;
+		expect((await step(gh, store, lease, T0 + 600_001)).status).toBe("pending");
+		expect(await step(gh, store, lease, T0 + 1_300_000)).toEqual({
+			status: "unresolved",
+		});
+		expect(gh.calls()).toBe(1);
+	});
+
+	it("keeps the state posting when the failed write crashes, and the re-entry does not post again", async () => {
+		const { store, flag } = crashingStore({
+			state: "failed",
+			nth: 1,
+			when: "before",
+		});
+		const gh = fakeGithub(() => ({ land: false, error: withStatus(422) }));
+		const { lease } = await setup(gh, store);
+		flag.armed = true;
+		await expect(step(gh, store, lease, T0)).rejects.toThrow("crash");
+		expect((await store.get(RUN))?.state).toBe("posting");
+		flag.armed = false;
+		expect((await step(gh, store, lease, T0 + 1)).status).toBe("pending");
+		expect(gh.calls()).toBe(1);
+	});
+});
+
+describe("storeSubmission", () => {
+	it("persists the submission while collected and keeps the first copy", async () => {
+		const gh = fakeGithub();
+		const { store, lease } = await setup(gh);
+		expect((await store.get(RUN))?.submission).toEqual(submission());
+		await storeSubmission(gh.deps, store, lease, RUN, submission());
+		expect(gh.events).toEqual([]);
+	});
+
+	it("emits submission_differs and keeps the first copy when a second payload differs", async () => {
+		const gh = fakeGithub();
+		const { store, lease } = await setup(gh);
+		await storeSubmission(gh.deps, store, lease, RUN, {
+			...submission(),
+			body: `${MARKER} changed`,
+		});
+		expect((await store.get(RUN))?.submission).toEqual(submission());
+		expect(gh.events).toEqual([{ type: "submission_differs", runId: RUN }]);
+	});
+
+	it("does not throw for a retried caller after posting started", async () => {
+		const gh = fakeGithub(() => ambiguous);
+		const { store, lease } = await setup(gh);
+		await step(gh, store, lease, T0);
+		await expect(
+			storeSubmission(gh.deps, store, lease, RUN, submission()),
+		).resolves.toBeUndefined();
+	});
+
+	it("rejects a missing record, a state that is not collected, an invalid marker and a malformed payload", async () => {
+		const gh = fakeGithub();
+		const store = createMemoryRunStore();
+		const lease = await store.acquireLease(RUN, "w", 600_000);
+		if (!lease) throw new Error("lease expected");
+		await expect(
+			storeSubmission(gh.deps, store, lease, RUN, submission()),
+		).rejects.toMatchObject({ kind: "missing_record" });
+
+		await store.put(RUN, { state: "running", updatedAt: T0 }, lease);
+		await expect(
+			storeSubmission(gh.deps, store, lease, RUN, submission()),
+		).rejects.toMatchObject({ kind: "bad_state" });
+
+		await store.put(RUN, { state: "collected", updatedAt: T0 }, lease);
+		await expect(
+			storeSubmission(gh.deps, store, lease, RUN, {
+				...submission(),
+				body: "no marker",
+			}),
+		).rejects.toMatchObject({ kind: "invalid_submission" });
+		await expect(
+			storeSubmission(gh.deps, store, lease, RUN, {
+				...submission(),
+				pullNumber: 1.5,
+			}),
+		).rejects.toMatchObject({ kind: "invalid_submission" });
+		expect((await store.get(RUN))?.submission).toBeUndefined();
+	});
+
+	it("cannot write with a stale lease", async () => {
+		const gh = fakeGithub();
+		const store = createMemoryRunStore();
+		const stale = await store.acquireLease(RUN, "w", 600_000);
+		if (!stale) throw new Error("lease expected");
+		await store.put(RUN, { state: "collected", updatedAt: T0 }, stale);
+		await store.releaseLease(stale);
+		await store.acquireLease(RUN, "other", 600_000);
+		await expect(
+			storeSubmission(gh.deps, store, stale, RUN, submission()),
+		).rejects.toThrow(/lease lost/);
+		expect((await store.get(RUN))?.submission).toBeUndefined();
 	});
 });
