@@ -1653,9 +1653,10 @@ function buildCommentBody(comment: ModelInlineComment, patch?: string): string {
 		? `\n\n${stripForgedMarkers(comment.causedBy)}`
 		: "";
 	const base = `${badge}\n\n**${title}**\n\n${stripForgedMarkers(comment.body)}${linked}${evidenceLine(comment)}`;
+	const fence = fenceFor(comment.suggestion ?? "");
 	const withFix =
 		comment.suggestion !== null
-			? `${base}\n\n*Suggested fix:*\n\n${fenceFor(comment.suggestion)}suggestion\n${comment.suggestion}\n${fenceFor(comment.suggestion)}`
+			? `${base}\n\n*Suggested fix:*\n\n${fence}suggestion\n${comment.suggestion}\n${fence}`
 			: base;
 	const markers = formatFpMarkers({
 		...commentFingerprints(comment, patch),

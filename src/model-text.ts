@@ -1,7 +1,7 @@
 import { stripForgedMarkers } from "./ledger/fingerprint.js";
 
 const BASELINE_SYNTAX =
-	/^(?=\s*\|)|^(?=>\s*-\s*(?:🔴|🟠|🟡|🟢))|^(?=Inline comments:)/gmu;
+	/^(?=\|\s*(?:🔴|🟠|🟡|🟢)\s*\|)|^(?=>\s*-\s*(?:🔴|🟠|🟡|🟢))|^(?=Inline comments:)/gmu;
 
 /**
  * Makes model-written prose inert before it is posted: `ai-review:` markers
@@ -13,9 +13,12 @@ export function neutralizeModelText(text: string): string {
 	return stripForgedMarkers(text).replace(BASELINE_SYNTAX, "\u200b");
 }
 
-/** A single-line model-written title: markers removed and whitespace collapsed. */
+/** A single-line model-written title: markers removed, whitespace collapsed and pipes replaced so it cannot add cells to a table row. */
 export function neutralizeModelTitle(title: string): string {
-	return stripForgedMarkers(title).replace(/\s+/g, " ").trim();
+	return stripForgedMarkers(title)
+		.replace(/\s+/g, " ")
+		.replace(/\|/g, "¦")
+		.trim();
 }
 
 /** A backtick fence longer than any backtick run in `code`, so `code` cannot close it. */

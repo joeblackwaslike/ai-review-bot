@@ -1040,6 +1040,7 @@ async function cmdSkillOutcomes(args: string[]): Promise<void> {
 					pull: f.pr,
 					commentPrefix: prefix,
 					reviewer: f.reviewer,
+					appSlug: tree.reviewers[f.reviewer]?.appSlug,
 				}),
 			),
 		(reviewer) => tree.reviewers[reviewer]?.commentPrefix,

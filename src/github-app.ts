@@ -664,6 +664,7 @@ export async function submitReviewDecision(
 			await resolveStaleThreads(octokit, owner, repo, pullNumber, {
 				commentPrefix: config.reviewCommentPrefix,
 				reviewer: config.reviewer,
+				appSlug: config.appSlug,
 				resolved: review.resolvedFindings ?? [],
 			});
 		} catch (resolveErr) {

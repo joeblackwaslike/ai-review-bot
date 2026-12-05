@@ -28,7 +28,7 @@ interface ThreadsQueryResponse {
 					comments: {
 						nodes: Array<{
 							body: string;
-							author: { __typename: string } | null;
+							author: { __typename: string; login: string } | null;
 							pullRequestReview: { body: string } | null;
 						}>;
 					};
@@ -51,7 +51,7 @@ const THREADS_QUERY = `
             comments(first: 1) {
               nodes {
                 body
-                author { __typename }
+                author { __typename login }
                 pullRequestReview { body }
               }
             }
@@ -68,7 +68,7 @@ async function fetchOwnOpenThreads(
 	owner: string,
 	repo: string,
 	pullNumber: number,
-	own: { commentPrefix: string; reviewer: ReviewerId },
+	own: { commentPrefix: string; reviewer: ReviewerId; appSlug?: string },
 ): Promise<ReviewThread[]> {
 	const threads: ReviewThread[] = [];
 	let cursor: string | null = null;
@@ -92,6 +92,8 @@ async function fetchOwnOpenThreads(
 				!isOwnReview(first.pullRequestReview?.body, {
 					commentPrefix: own.commentPrefix,
 					reviewer: own.reviewer,
+					appSlug: own.appSlug,
+					login: `${first.author.login}[bot]`,
 				})
 			)
 				continue;
@@ -125,6 +127,7 @@ export async function resolveStaleThreads(
 	options: {
 		commentPrefix: string;
 		reviewer: ReviewerId;
+		appSlug?: string;
 		resolved: readonly ResolvedFindingRef[];
 	},
 ): Promise<number> {
