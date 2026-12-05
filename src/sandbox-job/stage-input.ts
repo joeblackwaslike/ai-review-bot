@@ -1,6 +1,8 @@
+import { z } from "zod";
 import type { PriceTable } from "../pricing.js";
+import { PROVIDER_NAMES } from "../providers/names.js";
 import type { RepoOverrides } from "../repo-config/merge.js";
-import type { AgentStageContext } from "../review.js";
+import type { AgentStageContext, ScopeNote } from "../review.js";
 import type { ToolSession } from "../reviewer-tools/checkout-env.js";
 
 /** What the orchestrator knows when it builds the stage: every
@@ -98,3 +100,169 @@ export function rebuildAgentStageContext(
 		...(bindings.openTools && { openTools: bindings.openTools }),
 	};
 }
+
+const TIERS = ["trivial", "normal", "complex", "deep"] as const;
+const MIN_SEVERITIES = ["P3", "P2", "P1"] as const;
+const EVENTS = ["COMMENT", "REQUEST_CHANGES", "APPROVE"] as const;
+const SCOPE_NOTE =
+	/^scope: (?:delta from [^\n]+ \(github\)|full \((?:first review|forced|triage|compare failed|compare truncated|baseline incomplete|same head)\))$/;
+
+const text = z.string();
+const num = z.number();
+const strings = z.array(z.string());
+
+const PullFileSchema = z.object({
+	filename: text,
+	status: text,
+	patch: text.optional(),
+	additions: num.optional(),
+	deletions: num.optional(),
+	previous_filename: text.optional(),
+});
+
+const SelectionSchema = z.object({
+	provider: z.enum(PROVIDER_NAMES),
+	model: text,
+	effort: z.enum(["none", "low", "medium", "high", "xhigh", "max"]).optional(),
+});
+
+const PersistedFindingSchema = z.object({
+	id: text,
+	path: text.nullable(),
+	line: num.nullable(),
+	title: text,
+	severity: text,
+	status: z.enum(["open", "resolved"]),
+});
+
+const ReviewStateSchema = z.object({
+	lastReviewedSha: text,
+	event: z.enum(EVENTS),
+	findings: z.array(PersistedFindingSchema),
+	reviewedAt: text,
+	reviewCount: num.optional(),
+	incompleteSkills: strings.optional(),
+});
+
+const LedgerEntrySchema = z.object({
+	id: text,
+	round: num,
+	path: text.nullable(),
+	line: num.nullable(),
+	severity: text,
+	title: text,
+	body: text.nullable().optional(),
+	action: text.optional(),
+	fp: text.optional(),
+	sfp: text.optional(),
+	advisory: z.literal(true).optional(),
+	reactions: z.array(z.enum(["up", "down", "confused"])).optional(),
+	status: z.enum([
+		"open",
+		"fixed",
+		"rejected",
+		"deferred",
+		"acknowledged",
+		"resolved",
+	]),
+	decidedBy: z.enum(["author", "reviewer"]).nullable(),
+	reason: text.nullable(),
+	evidence: strings,
+	bare: z.literal(true).optional(),
+	threadResolved: z.literal(true).optional(),
+});
+
+const LoadedLedgerSchema = z.object({
+	ledger: z.array(LedgerEntrySchema),
+	warm: z.boolean(),
+	reviewIds: z.array(num),
+});
+
+const WireRepoOverridesSchema = z.object({
+	reviewerDisabled: z.boolean(),
+	runOn: z.array(z.enum(TIERS)).optional(),
+	disabledSkills: strings,
+	repoDisabledSkills: strings,
+	extraSensitivePatterns: strings,
+	minSeverity: z.enum(MIN_SEVERITIES),
+	repoMinSeverity: z.enum(MIN_SEVERITIES).optional(),
+	ignoredKeys: strings,
+	customPrompt: text.optional(),
+	command: text.optional(),
+});
+
+const PriceSchema = z.object({
+	input: num,
+	cachedInput: num,
+	output: num,
+	tiers: z
+		.array(
+			z.object({
+				minPromptTokens: num,
+				input: num,
+				cachedInput: num,
+				output: num,
+			}),
+		)
+		.optional(),
+});
+
+/** What survives JSON: a key whose value may be undefined may be absent. */
+type JsonShape<T> = {
+	[K in keyof T as undefined extends T[K] ? never : K]: T[K];
+} & {
+	[K in keyof T as undefined extends T[K] ? K : never]?: T[K];
+};
+
+/** Validates the wire form of the stage. Typed against `AgentStageInput`, so a field added to the type without a schema entry fails to compile. */
+export const AgentStageInputSchema = z.object({
+	owner: text,
+	repo: text,
+	pullNumber: num,
+	headSha: text,
+	title: text,
+	body: text.nullable(),
+	additions: num,
+	deletions: num,
+	changedFiles: num,
+	labels: strings,
+	commentPrefix: text,
+	extraInstructions: text,
+	force: z.boolean(),
+	reviewer: text,
+	feedbackEnabled: z.boolean(),
+	agentConcurrency: num,
+	agentBudgetMs: num,
+	requestStartedAtMs: num.optional(),
+	diffBudgetChars: num.optional(),
+	tier2Enabled: z.boolean(),
+	repoOverrides: WireRepoOverridesSchema.optional(),
+	files: z.array(PullFileSchema),
+	scopedFiles: z.array(PullFileSchema),
+	fileListComplete: z.boolean(),
+	priorBotReviews: strings,
+	priorOwnReview: text.nullable(),
+	hasOwnReview: z.boolean(),
+	needsFreshApprove: z.boolean(),
+	standingVerdict: text.optional(),
+	customPrompt: text,
+	selection: SelectionSchema,
+	routedTier: z.enum(TIERS),
+	summarySelection: SelectionSchema,
+	state: ReviewStateSchema.nullable(),
+	priorPending: strings,
+	scheduledPending: strings,
+	pendingOnly: z.boolean(),
+	skipVerdict: z.enum(EVENTS),
+	incrementalPass: z.boolean(),
+	scope: text.refine((value): value is ScopeNote => SCOPE_NOTE.test(value)),
+	priorSha: text,
+	reviewCountBase: num,
+	survivingPrior: z.array(PersistedFindingSchema),
+	retiredPrior: z.array(PersistedFindingSchema),
+	resolvedKeys: strings,
+	resolvedNowIds: strings,
+	resolvedThisRound: z.array(PersistedFindingSchema),
+	ledgerSnapshot: LoadedLedgerSchema.nullable(),
+	pricing: z.record(text, PriceSchema),
+}) satisfies z.ZodType<JsonShape<AgentStageInput>>;

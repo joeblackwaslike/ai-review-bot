@@ -1,16 +1,21 @@
 import { ADVISORY_SKILLS, lowered } from "../advisory.js";
 import {
+	COST_UNAVAILABLE,
+	computeReadinessScore,
 	type ReviewComment,
 	type ReviewDecision,
 	severityBadge,
 } from "../review.js";
 import type { ReviewerId } from "../reviewer-id.js";
+import { legacyProviderOf } from "../reviewer-id.js";
 import type { Finding } from "./protocol.js";
 import { sanitizeText, unfenceUnclosed } from "./sanitize.js";
 
 /** Facts the orchestrator holds itself. The sandbox supplies none of them. */
 export interface TrustedInputs {
 	commentPrefix: string;
+	/** This review's ordinal on the PR: the prior count plus one. */
+	reviewCount: number;
 	headSha: string;
 	reviewer: ReviewerId;
 	model: string;
@@ -31,7 +36,7 @@ const severityOf = (finding: Finding): Finding["severity"] =>
 		: finding.severity;
 
 const line = (finding: Finding): string =>
-	`${severityBadge(severityOf(finding))}${isAdvisory(finding) ? " · advisory" : ""} ${unfenceUnclosed(finding.text)}`;
+	`${severityBadge(severityOf(finding))}${isAdvisory(finding) ? " · advisory" : ""}\n\n${unfenceUnclosed(finding.text)}`;
 
 const bullet = (finding: Finding): string =>
 	`- ${line(finding).replaceAll("\n", "\n  ")}\n  (${sanitizeText(finding.agent)})`;
@@ -108,11 +113,21 @@ export function renderSandboxDecision(
 			: `$${trusted.cost.toFixed(6)}`;
 	const prefix = trusted.commentPrefix.slice(0, MAX_LABEL_CHARS);
 	const model = trusted.model.slice(0, MAX_LABEL_CHARS);
+	const readiness = computeReadinessScore({
+		event: "COMMENT",
+		hasP0: findings.some((f) => !isAdvisory(f) && f.severity === "P0"),
+		survivingPrior: [],
+		partial: true,
+	});
 	const markers = [
 		`<!-- ai-review:sha=${trusted.headSha} -->`,
+		`<!-- ai-review:review=${trusted.reviewCount} -->`,
+		`<!-- ai-review:readiness=${readiness} -->`,
 		`<!-- ai-review:reviewer=${trusted.reviewer} -->`,
+		`<!-- ai-review:provider=${legacyProviderOf(trusted.reviewer)} -->`,
 		`<!-- ai-review:model=${model} -->`,
 		`<!-- ai-review:findings=${general.length} -->`,
+		`<!-- ai-review:cost=${trusted.cost === undefined ? COST_UNAVAILABLE : trusted.cost.toFixed(6)} -->`,
 	].join("\n");
 	const footer = `---\n*Model: ${model} · ${cost} · [ai-review-bot](https://github.com/joeblackwaslike/ai-review-bot)*`;
 	const head = [`### ${prefix}`, summary];

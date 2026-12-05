@@ -1,9 +1,9 @@
 import { z } from "zod";
 import { SEVERITY_LEVELS } from "../review.js";
-import type { AgentStageInput } from "./stage-input.js";
+import { AgentStageInputSchema } from "./stage-input.js";
 
 const RUN_ID = /^[A-Za-z0-9._-]{1,128}$/;
-const SHA = /^[0-9a-f]{40,64}$/;
+const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const AGENT_NAME = /^[\w. -]{1,100}$/;
 const MAX_ANY_TEXT = 100_000;
 const count = z.number().int().nonnegative();
@@ -21,7 +21,18 @@ export const JobInputSchema = z.object({
 	}),
 	repo: z.object({
 		id: z.number().int().positive(),
-		url: z.string().url().max(2048),
+		url: z
+			.string()
+			.url()
+			.max(2048)
+			.refine((value) => {
+				try {
+					const { username, password } = new URL(value);
+					return username === "" && password === "";
+				} catch {
+					return false;
+				}
+			}, "repo url must be well formed and carry no credentials"),
 		defaultBranch: z.string().min(1).max(255),
 	}),
 	toolEnv: z.object({
@@ -30,11 +41,7 @@ export const JobInputSchema = z.object({
 		path: z.string().min(1).max(8192),
 	}),
 	budgets: z.object({ jobMs: z.number().int().positive() }),
-	stage: z.custom<AgentStageInput>(
-		(value) =>
-			typeof value === "object" && value !== null && !Array.isArray(value),
-		"stage must be an object",
-	),
+	stage: AgentStageInputSchema,
 });
 
 /** What the orchestrator writes to `input.json`. It is trusted: the job never reads it from the PR. */

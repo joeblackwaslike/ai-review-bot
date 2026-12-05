@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
+import { parseReviewMetadata } from "../review.js";
 import type { Finding } from "./protocol.js";
 import { renderSandboxDecision, type TrustedInputs } from "./render.js";
 
 const trusted: TrustedInputs = {
 	commentPrefix: "AI Review",
+	reviewCount: 3,
 	headSha: "a".repeat(40),
 	reviewer: "claude",
 	model: "anthropic/m",
@@ -200,5 +202,48 @@ describe("renderSandboxDecision", () => {
 		expect(decision.comments[1]?.body).not.toContain("advisory");
 		expect(decision.body).toContain("Advisory only");
 		expect(decision.body).toContain("design note");
+	});
+
+	it("keeps a balanced fence balanced when the text starts with it", () => {
+		const text = "```ts\ncode\n```";
+		const decision = renderSandboxDecision(
+			[finding({ path: null, line: null, text }), finding({ text })],
+			trusted,
+		);
+
+		const fencesIn = (value: string) =>
+			value.split("\n").filter((l) => /^\s*(?:`{3,}|~{3,})/.test(l));
+		expect(fencesIn(decision.body)).toHaveLength(2);
+		expect(fencesIn(decision.body)[0]).toMatch(/```ts/);
+		expect(fencesIn(decision.comments[0]?.body ?? "")).toHaveLength(2);
+		expect(decision.comments[0]?.body.split("\n")[0]).toMatch(/P2/);
+		expect(decision.comments[0]?.body.split("\n")[0]).not.toContain("```");
+	});
+
+	it("carries every field the same-head detection reads", () => {
+		const decision = renderSandboxDecision(
+			[finding({ severity: "P0" }), finding({ path: null, line: null })],
+			trusted,
+		);
+
+		expect(parseReviewMetadata(decision.body)).toEqual({
+			sha: trusted.headSha,
+			review: 3,
+			readiness: 1,
+			provider: "anthropic",
+			reviewer: "claude",
+			model: "anthropic/m",
+			findings: 1,
+			cost: 0.5,
+		});
+	});
+
+	it("marks cost unavailable and still parses", () => {
+		const decision = renderSandboxDecision([], { ...trusted, cost: undefined });
+
+		expect(parseReviewMetadata(decision.body)).toMatchObject({
+			cost: undefined,
+			readiness: 3,
+		});
 	});
 });
