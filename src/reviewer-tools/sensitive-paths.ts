@@ -55,8 +55,8 @@ const SENSITIVE_DIRS = new Set([
 	".azure",
 	".secrets",
 ]);
-const DATA_NAME = /\.(json|ya?ml|toml|env|txt|ini|properties)$|^[^.]*$/;
-const SOURCE_NAME = /\.(ts|js|py|go|rs|md)$/;
+const SOURCE_NAME =
+	/\.(ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|kt|rb|swift|md|rst)$/;
 const SENSITIVE_DIR_PAIRS: ReadonlyArray<readonly [string, string]> = [
 	[".config", "gcloud"],
 	[".config", "gh"],
@@ -78,6 +78,11 @@ const SECRET_CONTENT = new RegExp(
 		`${LEFT}xox[abprse]-[A-Za-z0-9-]{10,}`,
 		`${LEFT}sk-[A-Za-z0-9_-]{32,}`,
 		`${LEFT}sk_live_[A-Za-z0-9]{16,}`,
+		`${LEFT}rk_live_[A-Za-z0-9]{16,}`,
+		`${LEFT}GOCSPX-[A-Za-z0-9_-]{20,}`,
+		`${LEFT}ASIA[0-9A-Z]{16}`,
+		`${LEFT}npm_[A-Za-z0-9]{36}`,
+		`${LEFT}xapp-[A-Za-z0-9-]{10,}`,
 	].join("|"),
 );
 
@@ -115,7 +120,7 @@ export function isSensitivePath(path: string): boolean {
 	);
 	if (pairHit) return true;
 	const name = (segments.at(-1) ?? "").replace(BACKUP_SUFFIX, "");
-	if (segments.includes("secrets") && DATA_NAME.test(name)) return true;
+	if (segments.includes("secrets") && !SOURCE_NAME.test(name)) return true;
 	return nameIsSensitive(name, segments.at(-2));
 }
 
