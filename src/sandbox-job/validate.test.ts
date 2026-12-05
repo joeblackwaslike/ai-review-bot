@@ -397,4 +397,48 @@ describe("a run in which every agent failed", () => {
 			rejected: 0,
 		});
 	});
+
+	it("keeps record keys chosen by the sandbox out of the diagnostics", () => {
+		const hostileKeys = ["\nERROR forged-entry @octocat", "SECRET\n\u001b[31m"];
+		for (const key of hostileKeys) {
+			const error = diagnosticsOf(() =>
+				validateFindings(
+					{
+						findings: [],
+						run: {
+							model: "m",
+							agents: [],
+							usageByModel: { [key]: [{ promptTokens: "bad" }] },
+						},
+					},
+					trusted,
+					DEFAULT_LIMITS,
+				),
+			);
+
+			const shown = JSON.stringify(error.diagnostics) + error.message;
+			expect(shown).not.toContain("forged-entry");
+			expect(shown).not.toContain("SECRET");
+			expect(shown).not.toContain("octocat");
+			expect(error.diagnostics.schemaIssues).toEqual(
+				expect.arrayContaining([
+					{
+						path: "run.usageByModel.*.0.promptTokens",
+						code: expect.any(String),
+					},
+				]),
+			);
+		}
+	});
+
+	it("keeps a mention assembled after the cap out of accepted text", () => {
+		const limits = { ...DEFAULT_LIMITS, maxTextChars: 30 };
+		const out = validateFindings(
+			file([finding({ text: "```\n~~~@~~~octocat\nabcdefghijklmnop\n```" })]),
+			trusted,
+			limits,
+		);
+
+		expect(out.accepted[0]?.text ?? "").not.toMatch(/@[A-Za-z]/);
+	});
 });

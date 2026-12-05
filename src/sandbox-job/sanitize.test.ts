@@ -218,4 +218,17 @@ describe("sanitizeText", () => {
 
 		expect(out).not.toMatch(/^[ \t>]*(?:`{3,}|~{3,})[ \t]*suggestion/im);
 	});
+
+	it.each([
+		["~~~@~~~octocat", /@[A-Za-z]/],
+		["> ```@octocat\nbody", /@[A-Za-z]/],
+		["```\n@```\noctocat", /@[A-Za-z]/],
+		["~~~#~~~123", /#\d/],
+		["~~~GH~~~-12", /GH-\d/i],
+		["~~~dead~~~beef0", /[0-9a-f]{7}/i],
+		["- ```ts\n  fixes #12 and @bob", /@[A-Za-z]|#\d/],
+		["\\~~~[x](//evil.test)", /(?<!\\)\[/],
+	])("the structural rewrites cannot assemble a defanged construct from %j", (text, pattern) => {
+		expect(withoutEscapes(sanitizeText(text))).not.toMatch(pattern);
+	});
 });

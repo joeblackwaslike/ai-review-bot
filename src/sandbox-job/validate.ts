@@ -77,6 +77,37 @@ function capText(text: string, max: number): string {
 	return last >= 0xd800 && last <= 0xdbff ? cut.slice(0, -1) : cut;
 }
 
+const SCHEMA_FIELDS: ReadonlySet<string> = new Set([
+	"findings",
+	"path",
+	"line",
+	"severity",
+	"text",
+	"agent",
+	"advisory",
+	"run",
+	"model",
+	"droppedFindings",
+	"agents",
+	"skill",
+	"attempt",
+	"status",
+	"durationMs",
+	"inputTokens",
+	"outputTokens",
+	"usageByModel",
+	"promptTokens",
+	"cachedPromptTokens",
+	"completionTokens",
+]);
+
+const safeSegment = (segment: PropertyKey): string =>
+	typeof segment === "number"
+		? String(segment)
+		: typeof segment === "string" && SCHEMA_FIELDS.has(segment)
+			? segment
+			: "*";
+
 function anchorFailure(
 	finding: Finding,
 	trusted: TrustedDiff,
@@ -119,7 +150,7 @@ export function validateFindings(
 		throw new RunRejectedError("findings file failed the schema", {
 			reason: "schema",
 			schemaIssues: parsed.error.issues.slice(0, 20).map((issue) => ({
-				path: issue.path.join("."),
+				path: issue.path.map(safeSegment).join("."),
 				code: issue.code,
 			})),
 		});

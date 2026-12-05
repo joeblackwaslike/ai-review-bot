@@ -31,7 +31,7 @@ const FENCE_LINE = new RegExp(String.raw`^(${CONTAINER})(\x60{3,}|~{3,})(.*)$`);
  */
 export function unfenceUnclosed(text: string): string {
 	const next = unfenceOnce(text);
-	return next === text ? text : unfenceUnclosed(next);
+	return next === text ? defangSuggestionFences(text) : unfenceUnclosed(next);
 }
 
 function unfenceOnce(text: string): string {
@@ -57,7 +57,10 @@ function unfenceOnce(text: string): string {
 	});
 	if (!open) return text;
 	const { index } = open;
-	lines[index] = (lines[index] ?? "").replace(/(\x60{3,}|~{3,})/g, "");
+	lines[index] = (lines[index] ?? "").replace(
+		new RegExp(String.raw`^(${CONTAINER})(?:\x60{3,}|~{3,})`),
+		"$1",
+	);
 	return lines.join("\n");
 }
 
@@ -82,30 +85,31 @@ export const MAX_SANITIZED_INPUT = MAX_EVIDENCE_INPUT;
  * apply it once, to raw text.
  */
 export function sanitizeText(text: string): string {
-	return defangSuggestionFences(
-		unfenceUnclosed(
-			neutralizeEvidenceMarkup(
-				text
-					.slice(0, MAX_SANITIZED_INPUT)
-					.replace(/\p{Cs}/gu, "")
-					.normalize("NFKC")
-					.replace(/\p{Cf}/gu, "")
-					.replace(CONTROLS, "")
-					.replace(INVISIBLES, "")
-					.replace(HTML_COMMENT, "")
-					.replace(REFERENCE_DEFINITION, "")
-					.replace(SUGGESTION_FENCE, "$1text"),
-			)
-				.replace(MENTION, "@\u200b")
-				.replace(ISSUE_NUMBER, "#\u200b")
-				.replace(GH_REFERENCE, (m) => `${m}\u200b`)
-				.replace(HEX_SHA, (m) => m.replace(/.{6}/g, "$&\u200b"))
-				.replace(REFERENCE_IMAGE, "!\u200b")
-				.replace(
-					BRACKET_RUN,
-					(_, slashes: string, bracket: string) =>
-						`${slashes}${slashes}\\${bracket}`,
-				),
+	const unfenced = unfenceUnclosed(
+		neutralizeEvidenceMarkup(
+			text
+				.slice(0, MAX_SANITIZED_INPUT)
+				.replace(/\p{Cs}/gu, "")
+				.normalize("NFKC")
+				.replace(/\p{Cf}/gu, "")
+				.replace(CONTROLS, "")
+				.replace(INVISIBLES, "")
+				.replace(HTML_COMMENT, "")
+				.replace(REFERENCE_DEFINITION, "")
+				.replace(SUGGESTION_FENCE, "$1text"),
 		),
+	);
+	return defangSuggestionFences(
+		unfenced
+			.replace(MENTION, "@\u200b")
+			.replace(ISSUE_NUMBER, "#\u200b")
+			.replace(GH_REFERENCE, (m) => `${m}\u200b`)
+			.replace(HEX_SHA, (m) => m.replace(/.{6}/g, "$&\u200b"))
+			.replace(REFERENCE_IMAGE, "!\u200b")
+			.replace(
+				BRACKET_RUN,
+				(_, slashes: string, bracket: string) =>
+					`${slashes}${slashes}\\${bracket}`,
+			),
 	);
 }
