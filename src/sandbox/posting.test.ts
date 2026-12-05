@@ -370,7 +370,10 @@ describe("postWithState", () => {
 			status: "posted",
 			reviewId: id,
 		});
-		expect(gh.rescans).toEqual([[RUN, T0 + 900_000]]);
+		expect(gh.rescans).toEqual([
+			[RUN, T0 + 900_000],
+			[RUN, T0 + 600_000 + 900_000],
+		]);
 		expect((await store.get(RUN))?.state).toBe("posted");
 		expect(gh.calls()).toBe(2);
 	});
@@ -391,7 +394,7 @@ describe("postWithState", () => {
 		});
 		expect(JSON.stringify(gh.events)).not.toContain("secret");
 		expect((await store.get(RUN))?.state).toBe("posted");
-		expect((await store.get(RUN))?.rescanScheduled).toBe(false);
+		expect((await store.get(RUN))?.rescanScheduledFor).toBeUndefined();
 	});
 
 	it("retries a failed re-scan scheduling on the next re-entry and then stops", async () => {
@@ -406,7 +409,7 @@ describe("postWithState", () => {
 			reviewId: 100,
 		});
 		expect(gh.rescans).toEqual([[RUN, T0 + 5_000 + 900_000]]);
-		expect((await store.get(RUN))?.rescanScheduled).toBe(true);
+		expect((await store.get(RUN))?.rescanScheduledFor).toBe(1);
 		await step(gh, store, lease, T0 + 10_000);
 		expect(gh.rescans).toHaveLength(1);
 	});
@@ -420,7 +423,7 @@ describe("postWithState", () => {
 		expect(
 			gh.events.filter((e) => e.type === "rescan_schedule_failed"),
 		).toHaveLength(3);
-		expect((await store.get(RUN))?.rescanScheduled).toBe(false);
+		expect((await store.get(RUN))?.rescanScheduledFor).toBeUndefined();
 	});
 
 	it("binds both errors when the lookup after a definitive rejection throws, and opens a window without claiming the POST was ambiguous", async () => {
@@ -747,19 +750,41 @@ describe("postWithState", () => {
 		const { store, lease } = await setup(gh);
 		await step(gh, store, lease, T0);
 		expect(gh.rescans).toEqual([[RUN, T0 + 900_000]]);
-		expect((await store.get(RUN))?.rescanScheduled).toBe(true);
+		expect((await store.get(RUN))?.rescanScheduledFor).toBe(1);
 		await step(gh, store, lease, T0 + 50_000);
 		expect(gh.rescans).toHaveLength(1);
 	});
 
-	it("a run whose POSTs were ambiguous twice and ended unresolved still has exactly one re-scan scheduled", async () => {
+	it("a run whose POSTs were ambiguous twice and ended unresolved has a re-scan 15 minutes after each attempt", async () => {
 		const gh = fakeGithub(() => ambiguous);
 		const { store, lease } = await setup(gh);
 		await step(gh, store, lease, T0);
 		await step(gh, store, lease, T0 + 600_000);
 		await step(gh, store, lease, T0 + 1_200_000);
 		expect((await store.get(RUN))?.state).toBe("unresolved");
-		expect(gh.rescans).toEqual([[RUN, T0 + 900_000]]);
+		expect(gh.rescans).toEqual([
+			[RUN, T0 + 900_000],
+			[RUN, T0 + 600_000 + 900_000],
+		]);
+		expect((await store.get(RUN))?.rescanScheduledFor).toBe(2);
+		await step(gh, store, lease, T0 + 1_300_000);
+		expect(gh.rescans).toHaveLength(2);
+	});
+
+	it("catches up the re-scan on re-entry when the second attempt's scheduling failed", async () => {
+		const gh = fakeGithub(() => ambiguous);
+		const { store, lease } = await setup(gh);
+		await step(gh, store, lease, T0);
+		gh.state.rescanFails = true;
+		await step(gh, store, lease, T0 + 600_000);
+		expect((await store.get(RUN))?.rescanScheduledFor).toBe(1);
+		gh.state.rescanFails = false;
+		expect((await step(gh, store, lease, T0 + 615_000)).status).toBe("pending");
+		expect(gh.rescans).toEqual([
+			[RUN, T0 + 900_000],
+			[RUN, T0 + 615_000 + 900_000],
+		]);
+		expect((await store.get(RUN))?.rescanScheduledFor).toBe(2);
 	});
 
 	it("reports a duplicate that is only visible at re-scan time after an unresolved run, and records a single late review", async () => {
@@ -790,11 +815,11 @@ describe("postWithState", () => {
 		await step(gh, store, lease, T0);
 		await step(gh, store, lease, T0 + 600_000);
 		await step(gh, store, lease, T0 + 1_200_000);
-		expect((await store.get(RUN))?.rescanScheduled).toBe(false);
+		expect((await store.get(RUN))?.rescanScheduledFor).toBeUndefined();
 		gh.state.rescanFails = false;
 		await step(gh, store, lease, T0 + 1_300_000);
 		expect(gh.rescans).toEqual([[RUN, T0 + 1_300_000 + 900_000]]);
-		expect((await store.get(RUN))?.rescanScheduled).toBe(true);
+		expect((await store.get(RUN))?.rescanScheduledFor).toBe(2);
 		await step(gh, store, lease, T0 + 1_400_000);
 		expect(gh.rescans).toHaveLength(1);
 	});

@@ -35,7 +35,7 @@ const recordSchema = z
 		lookupDeadline: z.number().optional(),
 		postedReviewId: z.number().int().optional(),
 		rejectedStatus: z.number().int().optional(),
-		rescanScheduled: z.boolean().optional(),
+		rescanScheduledFor: z.number().int().min(0).optional(),
 	})
 	.superRefine((record, ctx) => {
 		if (

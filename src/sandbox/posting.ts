@@ -52,8 +52,10 @@ export interface PostDeps {
 	clock(): number;
 	/** Observability only. A throw or rejection is swallowed and never alters a step. */
 	emit(event: PostEvent): void | Promise<void>;
-	/** Schedules the delayed duplicate re-scan, once per run, when its first POST
-	 * attempt starts. Must be idempotent by `runId`. The handler must list marked
+	/** Schedules a delayed duplicate re-scan each time a POST attempt starts, so
+	 * the last one lands 15 minutes after the last attempt. A run can therefore
+	 * have several re-scans, and the handler must be idempotent: it only lists
+	 * and reports. It must list marked
 	 * reviews whatever the run state (including `unresolved` and `failed`) with
 	 * `scanForDuplicates`, and may re-enter `postWithState` to record a late
 	 * review of an unresolved run. It never posts. */
@@ -249,13 +251,14 @@ export async function postWithState(
 	const record = await store.get(runId);
 	if (!record) throw new PostingError(runId, "missing_record", "no record");
 	if (record.state === "posted" && record.postedReviewId !== undefined) {
+		const attempts = record.attempts ?? 0;
 		if (
-			record.rescanScheduled === false &&
+			(record.rescanScheduledFor ?? 0) < attempts &&
 			(await scheduleRescanSafely(deps, runId))
 		)
 			await store.put(
 				runId,
-				{ ...record, rescanScheduled: true, updatedAt: deps.clock() },
+				{ ...record, rescanScheduledFor: attempts, updatedAt: deps.clock() },
 				lease,
 			);
 		return { status: "posted", reviewId: record.postedReviewId };
@@ -285,21 +288,31 @@ export async function postWithState(
 		(await deps.listReviewsWithMarker(submission.headSha, runMarker(runId)))
 			.map((review) => review.id)
 			.sort((a, b) => a - b);
+	const scheduleFor = async (attempt: number): Promise<number | undefined> => {
+		const scheduled = current.rescanScheduledFor;
+		if ((scheduled ?? 0) >= attempt) return scheduled;
+		return (await scheduleRescanSafely(deps, runId)) ? attempt : scheduled;
+	};
+	const catchUpRescan = async () => {
+		const scheduled = await scheduleFor(current.attempts ?? 0);
+		if (scheduled !== current.rescanScheduledFor)
+			await write({ rescanScheduledFor: scheduled });
+	};
 	const pending = (deadline: number): PostResult => ({
 		status: "pending",
 		retryAtMs: Math.min(deps.clock() + LOOKUP_POLL_MS, deadline),
 		reason: "lookup_window",
 	});
 	const recordPosted = async (reviewId: number): Promise<PostResult> => {
-		const rescanScheduled =
-			current.rescanScheduled === true ||
-			(await scheduleRescanSafely(deps, runId));
+		const rescanScheduledFor = await scheduleFor(
+			Math.max(current.attempts ?? 0, 1),
+		);
 		await write({
 			state: "posted",
 			postedReviewId: reviewId,
 			lookupDeadline: undefined,
 			rejectedStatus: undefined,
-			rescanScheduled,
+			rescanScheduledFor,
 		});
 		try {
 			await scanForDuplicates(deps, runId, submission.headSha);
@@ -331,14 +344,8 @@ export async function postWithState(
 		return recordPosted(existing);
 	}
 
-	if (current.state === "unresolved") {
-		if (
-			current.rescanScheduled === false &&
-			(await scheduleRescanSafely(deps, runId))
-		)
-			await write({ rescanScheduled: true });
-		return { status: "unresolved" };
-	}
+	await catchUpRescan();
+	if (current.state === "unresolved") return { status: "unresolved" };
 	if (current.state === "posting") return openWindow();
 	if (current.state === "posting_unknown") {
 		const deadline = current.lookupDeadline;
@@ -358,14 +365,12 @@ export async function postWithState(
 
 	const posts = current.attempts ?? 0;
 	if (posts >= MAX_POSTS) return giveUp();
-	const rescanScheduled =
-		current.rescanScheduled === true ||
-		(await scheduleRescanSafely(deps, runId));
+	const rescanScheduledFor = await scheduleFor(posts + 1);
 	await write({
 		state: "posting",
 		attempts: posts + 1,
 		lookupDeadline: undefined,
-		rescanScheduled,
+		rescanScheduledFor,
 	});
 	if (!(await store.renewLease(lease)))
 		throw new Error(`lease lost for run ${runId}`);
