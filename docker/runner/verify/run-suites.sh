@@ -7,11 +7,13 @@ if [ "$#" -ne 1 ]; then
 fi
 image="$1"
 pnpm_bin=/usr/local/bin/pnpm
+python_bin=$(docker run --rm --platform linux/amd64 --pull never --network none "${image}" \
+	sh -c 'ls -d /opt/ai-review-bot/python/cpython-3.12.*/bin')
 
 run_suite() {
 	echo "== $*"
 	docker run --rm --platform linux/amd64 --pull never --network none \
-		-e "PNPM_BIN=${pnpm_bin}" -e "PYTHON_BIN=/opt/ai-review-bot/python/cpython-3.12-linux-x86_64-gnu/bin" "$@"
+		-e "PNPM_BIN=${pnpm_bin}" -e "PYTHON_BIN=${python_bin}" "$@"
 }
 
 leaked=$(docker run --rm --platform linux/amd64 --pull never --network none "${image}" \

@@ -6,7 +6,7 @@ const DEFAULT_PATH = "/usr/local/bin:/usr/bin:/bin";
  * Builds the explicit base environment for every child process (spec section 4).
  * Never reads `process.env`; `extra` overrides any key except HOME, the XDG dirs, the
  * git isolation keys (`GIT_CONFIG_*`, `GIT_TERMINAL_PROMPT`,
- * `GIT_LFS_SKIP_SMUDGE`) and `LC_ALL`, which are re-applied after it. Callers must pass the tool PATH and
+ * `GIT_LFS_SKIP_SMUDGE`), `LC_ALL` and `SERENA_USAGE_REPORTING`, which are re-applied after it. Callers must pass the tool PATH and
  * CA bundle via `extra`.
  */
 export function buildEnv(opts: {
@@ -24,6 +24,7 @@ export function buildEnv(opts: {
 		GIT_CONFIG_NOSYSTEM: "1",
 		GIT_CONFIG_GLOBAL: join(configHome, "ai-review-bot", "gitconfig"),
 		LC_ALL: "C",
+		SERENA_USAGE_REPORTING: "false",
 	};
 	return {
 		PATH: DEFAULT_PATH,

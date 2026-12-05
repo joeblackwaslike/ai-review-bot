@@ -1,0 +1,7 @@
+{
+	"name": "runner-pyright",
+	"private": true,
+	"dependencies": {
+		"pyright": "1.1.403"
+	}
+}
