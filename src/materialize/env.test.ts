@@ -15,6 +15,15 @@ describe("buildEnv", () => {
 		}
 	});
 
+	it("turns Serena usage reporting off and does not let extra turn it back on", () => {
+		const env = buildEnv({
+			home: "/h",
+			root: "/r",
+			extra: { SERENA_USAGE_REPORTING: "true" },
+		});
+		expect(env.SERENA_USAGE_REPORTING).toBe("false");
+	});
+
 	it("sets GIT_CONFIG_GLOBAL under XDG_CONFIG_HOME/ai-review-bot/gitconfig", () => {
 		const env = buildEnv({ home: "/h", root: "/r" });
 		expect(env.XDG_CONFIG_HOME).toBe("/h/.config");

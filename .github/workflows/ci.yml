@@ -111,7 +111,6 @@ jobs:
           pnpm test:hardening
 
   runner-image:
-    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -123,8 +122,13 @@ jobs:
       - name: Detect runner image changes
         id: changed
         env:
+          EVENT_NAME: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
         run: |
+          if [ "$EVENT_NAME" = push ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           files=$(git diff --name-only "origin/$BASE_REF...HEAD")
           if grep -qE '^(docker/|src/runner-image/|src/materialize/|package\.json$|pnpm-lock\.yaml$|\.dockerignore$|vitest\.config\.ts$|vitest\.runner\.config\.ts$|vitest\.hardening\.config\.ts$|scripts/fetch-pnpm\.ts$|\.bun-version$|\.github/actions/|\.github/workflows/ci\.yml$)' <<< "$files"; then
             echo "run=true" >> "$GITHUB_OUTPUT"

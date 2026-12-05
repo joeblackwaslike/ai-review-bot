@@ -51,15 +51,17 @@ RUN ! getent passwd 1000 && ! getent group 1000 \
  && install -d -m 0700 -o vercel-sandbox -g vercel-sandbox /home/vercel-sandbox
 RUN : "${RIPGREP_VERSION:?RIPGREP_VERSION is required}" "${COREUTILS_VERSION:?COREUTILS_VERSION is required}" \
  && apt-get update \
- && apt-get install -y --no-install-recommends "ripgrep=${RIPGREP_VERSION}" "coreutils=${COREUTILS_VERSION}" libcurl4t64 libatomic1 \
+ && apt-get install -y --no-install-recommends "ripgrep=${RIPGREP_VERSION}" "coreutils=${COREUTILS_VERSION}" ca-certificates libcurl4t64 libatomic1 \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=git-build --chown=root:root /out/usr/local/ /usr/local/
 COPY --from=fetch --chown=root:root /out/node/ /usr/local/
 COPY --from=fetch --chown=root:root /out/uv/uv /out/uv/uvx /usr/local/bin/
+COPY --chown=root:root docker/runner/npm/pnpm/ /opt/ai-review-bot/pnpm/
+COPY --chown=root:root docker/runner/npm/pyright/ /opt/ai-review-bot/pyright/
 RUN : "${PYTHON_3_11:?PYTHON_3_11 is required}" "${PYTHON_3_12:?PYTHON_3_12 is required}" "${PYTHON_3_13:?PYTHON_3_13 is required}" "${PNPM_VERSION:?PNPM_VERSION is required}" \
- && mkdir -p /opt/ai-review-bot \
+ && grep -qF "\"pnpm\": \"${PNPM_VERSION}\"" /opt/ai-review-bot/pnpm/package.json \
  && UV_PYTHON_INSTALL_DIR=/opt/ai-review-bot/python uv python install --no-bin "${PYTHON_3_11}" "${PYTHON_3_12}" "${PYTHON_3_13}" \
- && npm install --prefix /opt/ai-review-bot/pnpm --no-audit --no-fund "pnpm@${PNPM_VERSION}" \
+ && npm ci --prefix /opt/ai-review-bot/pnpm --no-audit --no-fund \
  && ln -s /opt/ai-review-bot/pnpm/node_modules/.bin/pnpm /usr/local/bin/pnpm \
  && rm -rf /root/.npm /root/.cache \
  && chown -R root:root /opt/ai-review-bot \
@@ -81,7 +83,8 @@ RUN --mount=type=bind,source=docker/runner/serena-config.yml,target=/tmp/serena-
  && uv pip install --no-cache --compile-bytecode --python /opt/ai-review-bot/serena/bin/python --require-hashes --no-deps --only-binary :all: --no-binary proxy-tools --no-build-isolation-package proxy-tools -r /tmp/serena-requirements.txt \
  && uv pip uninstall --python /opt/ai-review-bot/serena/bin/python setuptools \
  && uv pip check --python /opt/ai-review-bot/serena/bin/python \
- && npm install --prefix /opt/ai-review-bot/pyright --no-audit --no-fund "pyright@${PYRIGHT_VERSION}" \
+ && grep -qF "\"pyright\": \"${PYRIGHT_VERSION}\"" /opt/ai-review-bot/pyright/package.json \
+ && npm ci --prefix /opt/ai-review-bot/pyright --no-audit --no-fund \
  && mkdir -p "${SERENA_HOME}" \
  && cp /tmp/serena-config.rendered "${SERENA_HOME}/serena_config.yml" \
  && /opt/ai-review-bot/serena/bin/serena download-ls-dependencies typescript \

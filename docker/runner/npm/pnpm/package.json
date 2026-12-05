@@ -1,0 +1,7 @@
+{
+	"name": "runner-pnpm",
+	"private": true,
+	"dependencies": {
+		"pnpm": "12.25.1"
+	}
+}
