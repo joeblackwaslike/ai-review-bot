@@ -16,12 +16,12 @@ const PATTERNS: [RegExp, string | ((match: string) => string)][] = [
 	],
 	[/\b(Bearer|Basic)\s+[\w.~+/=-]+/gi, "$1 [redacted]"],
 	[
-		/(token|secret|password|passwd|authorization|api[_-]?key)([\w-]{0,64}["']?\s{0,8}[:=]\s{0,8})(?:"[^"]*"?|'[^']*'?|[^\s"',;&]+)/gi,
+		/(token|secret|password|passwd|credential|authorization|key)([\w-]{0,64}["']?\s{0,8}[:=]\s{0,8})(?:"[^"]*"?|'[^']*'?|[^\s"',;&]+)/gi,
 		"$1$2[redacted]",
 	],
 ];
 
-/** Masks credentials in text bound for a status file or a log: URL userinfo (up to the last `@` before the path), common token shapes, bearer headers, and `name=value` pairs whose name contains token, secret, password or key, quoted values included. Everything is redacted first and the result cut to 20,000 characters after, so a credential cannot straddle the cutoff; the scan itself reads at most 1,000,000 characters and every pattern is bounded, so cost stays linear. */
+/** Masks credentials in text bound for a status file or a log: URL userinfo (up to the last `@` before the path), common token shapes, bearer headers, and `name=value` pairs whose name contains token, secret, password, passwd, credential or key (so api_key, PRIVATE_KEY and SECRET_ACCESS_KEY alike), quoted values included. Everything is redacted first and the result cut to 20,000 characters after, so a credential cannot straddle the cutoff; the scan itself reads at most 1,000,000 characters and every pattern is bounded, so cost stays linear. */
 export function redact(text: string): string {
 	return PATTERNS.reduce(
 		(out, [pattern, to]) => out.replace(pattern, to as string),

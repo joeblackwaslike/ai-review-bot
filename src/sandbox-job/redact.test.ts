@@ -171,6 +171,27 @@ describe("redact", () => {
 		expect(out).toContain("end");
 	});
 
+	it.each([
+		"PRIVATE_KEY=hunter2value",
+		"ACCESS_KEY: hunter2value",
+		"SECRET_ACCESS_KEY=hunter2value",
+		"ssh_private_key = hunter2value",
+		"STRIPE_SECRET_KEY=hunter2value",
+		"signing-key: hunter2value",
+		"db_credential=hunter2value",
+		"CREDENTIALS: hunter2value",
+		"user_passwd=hunter2value",
+		'PRIVATE_KEY="hunter2 value with spaces"',
+		"ACCESS_KEY: 'hunter2 value with spaces'",
+		'{"private_key": "hunter2 value with spaces"}',
+	])("redacts any credential-named pair: %s", (text) => {
+		const out = redact(`failed: ${text}\nend`);
+
+		expect(out).not.toContain("hunter2");
+		expect(out).toContain("[redacted]");
+		expect(out).toContain("end");
+	});
+
 	it("redacts credentials before cutting the text", () => {
 		const nearEdge = `${" ".repeat(19_983)}https://u:hunter2@host/x`;
 		const padded = "https://u:hunter2@host/x".padStart(20_000, " ");
@@ -199,6 +220,11 @@ describe("redact", () => {
 		],
 		["an unclosed quote after every key", 'password="'.repeat(20_000)],
 		["a jwt prefix repeated", "eyJ-".repeat(50_000)],
+		["the word key repeated", "key".repeat(60_000)],
+		[
+			"credential names with separators repeated",
+			"credential_key-".repeat(12_000),
+		],
 		["a jwt prefix repeated with dots", "eyJ-.".repeat(40_000)],
 		["a jwt header and dot repeated", "eyJabcdefghijkl.".repeat(12_000)],
 		["authorization repeated", "authorization: ".repeat(13_000)],
