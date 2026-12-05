@@ -423,6 +423,36 @@ describe("redact", () => {
 		expect(redact(text)).not.toContain("hunter2value");
 	});
 
+	it.each([
+		["a fullwidth backslash", '{"\uff3cu0070assword":"hunter2value"}'],
+		["a fullwidth u", '{"\\\uff55' + '0070assword":"hunter2value"}'],
+		["a fullwidth x", '{"\\\uff58' + '70assword":"hunter2value"}'],
+		["a fullwidth backslash and x", '{"\uff3c\uff5870assword":"hunter2value"}'],
+		[
+			"a decode that yields a fullwidth separator",
+			String.raw`password\uff1dhunter2value`,
+		],
+		[
+			"a decode that yields a fullwidth colon",
+			String.raw`password\uff1a hunter2value`,
+		],
+		[
+			"a decode that yields a fullwidth name letter",
+			String.raw`\uff50assword=hunter2value`,
+		],
+	])("normalizes before decoding and again after: %s", (_name, text) => {
+		expect(redact(text)).not.toContain("hunter2value");
+	});
+
+	it("does not decode a fullwidth escape into the private mask", () => {
+		const out = redact(
+			"Authorization: \uff3cue000redacted\uff3cue001 hunter2value",
+		);
+
+		expect(out).not.toContain("hunter2value");
+		expect(out).not.toMatch(/[\ue000\ue001]/);
+	});
+
 	it("does not decode an escape into the private mask", () => {
 		const out = redact(
 			String.raw`Authorization: \ue000redacted\ue001 hunter2value`,
@@ -535,6 +565,9 @@ describe("redact", () => {
 		["a normalization-expanding character repeated", "\ufdfa".repeat(500_000)],
 		["zero-width characters repeated", "\u200b".repeat(900_000)],
 		["a unicode escape prefix repeated", "\\u00".repeat(250_000)],
+		["fullwidth escapes repeated", "\uff3cu0061".repeat(160_000)],
+		["fullwidth backslash runs", "\uff3c".repeat(1_000_000)],
+		["fullwidth hex escapes repeated", "\uff3c\uff586".repeat(250_000)],
 		["valid unicode escapes repeated", "\\u0061".repeat(166_000)],
 		["hex escapes repeated", "\\x6".repeat(250_000)],
 		["a long backslash run", "\\".repeat(1_000_000)],
