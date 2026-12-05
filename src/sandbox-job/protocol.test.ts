@@ -59,17 +59,16 @@ describe("JobInput", () => {
 		"https://user:pw@github.com/o/r.git",
 		"https://token@github.com/o/r.git",
 	])("rejects a repo url carrying credentials %s", (url) => {
-		const parsed = JobInputSchema.safeParse({
-			version: 1,
-			runId: "r1",
-			pr: { number: 1, headSha: "a".repeat(40), baseSha: "b".repeat(40) },
-			repo: { id: 1, url, defaultBranch: "main" },
-			toolEnv: { home: "/h", root: "/r", path: "/usr/bin" },
-			budgets: { jobMs: 1000 },
-			stage: { files: [], pricing: {} },
-		});
+		const input = validInput();
+		expect(JobInputSchema.safeParse(input).success).toBe(true);
+		input.repo.url = url;
+
+		const parsed = JobInputSchema.safeParse(input);
 
 		expect(parsed.success).toBe(false);
+		expect(parsed.error?.issues.map((i) => i.path.join("."))).toEqual([
+			"repo.url",
+		]);
 	});
 });
 
