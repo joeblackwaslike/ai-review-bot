@@ -92,20 +92,30 @@ function decodeEscape(
 	hex: string | undefined,
 ): string {
 	const code = Number.parseInt(unicode ?? hex ?? "", 16);
-	return code < 0x20 || code === 0x22 || code === 0x27 || code === 0x5c
+	return code < 0x20 ||
+		code === 0x22 ||
+		code === 0x27 ||
+		code === 0x5c ||
+		code === 0xe000 ||
+		code === 0xe001
 		? match
 		: String.fromCharCode(code);
 }
 
-/** Masks credentials in text bound for a status file or a log: URL userinfo (up to the last `@` before the path), common token shapes, bearer headers, and `name=value` pairs whose name contains token, secret, password, passwd, pwd, passphrase, cookie, credential or key (so api_key, PRIVATE_KEY and SECRET_ACCESS_KEY alike), quoted values included. `\\uXXXX` and `\\xHH` escapes are decoded first, except for control characters, quotes and backslashes, so an escaped name cannot hide and an escaped quote cannot move a value boundary. Redaction runs twice, first on the input as written so quoted values keep their original boundaries, then on its NFKC form so names and separators that only appear after normalization are caught. Masks are written as a private marker during the passes and turned into `[redacted]` at the end, so text that already reads `[redacted]` is never trusted: a literal marker in a pair value masks the rest of its line. Everything is redacted first and the result cut to 20,000 characters after, so a credential cannot straddle the cutoff; the scan itself reads at most 1,000,000 characters and every pattern is bounded and the name scan reads each character once, so cost stays linear. */
+/** Masks credentials in text bound for a status file or a log: URL userinfo (up to the last `@` before the path), common token shapes, bearer headers, and `name=value` pairs whose name contains token, secret, password, passwd, pwd, passphrase, cookie, credential or key (so api_key, PRIVATE_KEY and SECRET_ACCESS_KEY alike), quoted values included. Redaction is a pipeline of three stages, each `redactOnce` over a transform of the previous stage's already masked output, so no transform can put a boundary back into a value that was masked: the text as written (format characters stripped), then with `\\uXXXX` and `\\xHH` escapes decoded (control characters, quotes, backslashes and the private marker stay escaped), then in NFKC form. Each stage is cut to the scan limit. Masks are written as a private marker during the passes and turned into `[redacted]` at the end, so text that already reads `[redacted]` is never trusted: a literal marker in a pair value masks the rest of its line. Everything is redacted first and the result cut to 20,000 characters after, so a credential cannot straddle the cutoff; the scan itself reads at most 1,000,000 characters and every pattern is bounded and the name scan reads each character once, so cost stays linear. */
 export function redact(text: string): string {
-	const decoded = text
-		.slice(0, MAX_SCAN_INPUT)
-		.replace(RESERVED, "")
-		.replace(ESCAPE, decodeEscape)
-		.replace(INVISIBLE, "");
-	const original = redactOnce(decoded).slice(0, MAX_SCAN_INPUT);
-	return redactOnce(original.normalize("NFKC").replace(INVISIBLE, ""))
-		.replaceAll(MASK, "[redacted]")
-		.slice(0, MAX_OUTPUT);
+	const stages: ((previous: string) => string)[] = [
+		(previous) => previous,
+		(previous) => previous.replace(ESCAPE, decodeEscape),
+		(previous) => previous.normalize("NFKC"),
+	];
+	const masked = stages.reduce(
+		(previous, transform) =>
+			redactOnce(transform(previous).replace(INVISIBLE, "")).slice(
+				0,
+				MAX_SCAN_INPUT,
+			),
+		text.slice(0, MAX_SCAN_INPUT).replace(RESERVED, ""),
+	);
+	return masked.replaceAll(MASK, "[redacted]").slice(0, MAX_OUTPUT);
 }

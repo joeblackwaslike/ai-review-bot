@@ -410,6 +410,28 @@ describe("redact", () => {
 		expect(redact(text)).not.toContain("hunter2value");
 	});
 
+	it.each([
+		[String.raw`password=first\u0020hunter2value`],
+		[String.raw`password=first\xA0hunter2value`],
+		[String.raw`password=first\u00a0hunter2value`],
+		[String.raw`password=first\u2003hunter2value`],
+		[String.raw`password=first\u0009hunter2value`],
+		[String.raw`api_key=a\u0020hunter2value`],
+		[String.raw`api_key=a\x20hunter2value`],
+		[String.raw`Cookie: a=1\u0020hunter2value`],
+	])("does not let decoding split an already masked value: %s", (text) => {
+		expect(redact(text)).not.toContain("hunter2value");
+	});
+
+	it("does not decode an escape into the private mask", () => {
+		const out = redact(
+			String.raw`Authorization: \ue000redacted\ue001 hunter2value`,
+		);
+
+		expect(out).not.toContain("hunter2value");
+		expect(out).not.toMatch(/[\ue000\ue001]/);
+	});
+
 	it("leaves a malformed escape alone", () => {
 		expect(redact(String.raw`note \u00zz and \x4`)).toBe(
 			String.raw`note \u00zz and \x4`,
