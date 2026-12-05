@@ -2887,7 +2887,9 @@ export interface InlineFinding {
 	path: string;
 	line: number;
 	severity: Severity;
+	/** The title with forged markers stripped, as `buildCommentBody` posts it. */
 	title: string;
+	/** The body with forged markers stripped, as `buildCommentBody` posts it. */
 	body: string;
 	skills: string[];
 }
@@ -4095,8 +4097,8 @@ async function runStage(
 						path: rc.path,
 						line: rc.line,
 						severity: source.severity,
-						title: source.title,
-						body: source.body,
+						title: stripForgedMarkers(source.title),
+						body: stripForgedMarkers(source.body),
 						skills: [...(skillsByKey.get(key) ?? [])],
 					},
 				]
