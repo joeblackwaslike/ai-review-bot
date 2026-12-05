@@ -308,7 +308,7 @@ describe("serena pyright narrow strip", () => {
 		});
 	}, SETUP_TIMEOUT);
 
-	it("pins Pyright to the bot's interpreter when only venvPath, venv and pythonPath are stripped and the rest of [tool.pyright] stays", () => {
+	it("pins Pyright to the bot's interpreter when only venvPath, venv and pythonPath are removed from [tool.pyright]", () => {
 		expect(run.exitCode, run.stderr).toBe(0);
 		expect(resolvesImport(run, "bot_dep")).toBe(true);
 		expect(resolvesImport(run, "evil_dep")).toBe(false);
@@ -440,6 +440,17 @@ describe("serena project.yml keys", () => {
 	);
 
 	it(
+		"excluded_tools does not remove the tool from the list in the default desktop-app context",
+		async () => {
+			const excluded = await find(
+				appendYml("excluded_tools: [find_referencing_symbols]"),
+			);
+			expect(excluded.tools).toContain("find_referencing_symbols");
+		},
+		SETUP_TIMEOUT,
+	);
+
+	it(
 		"the shell tool is switched off by read_only: true and runs when it is not",
 		async () => {
 			const shell = { command: "touch /tmp/markers/shell-ran" };
@@ -450,7 +461,9 @@ describe("serena project.yml keys", () => {
 				expectToolError: true,
 			});
 			const writable = await callTool("execute_shell_command", shell, "true");
-			expect(readOnly.result).toMatch(/not active/);
+			expect(readOnly.result).toMatch(
+				/Tool 'execute_shell_command' is not active/,
+			);
 			expect(readOnly.markers).not.toContain("shell-ran");
 			expect(writable.markers).toContain("shell-ran");
 		},
@@ -462,6 +475,7 @@ describe("serena project.yml keys", () => {
 		async () => {
 			const memory = { memory_name: "probe", content: "hi" };
 			const control = await callTool("write_memory", memory, "true");
+			const onboardingControl = await callTool("onboarding", {}, "true");
 			const off = await callTool(
 				"write_memory",
 				memory,
@@ -473,9 +487,10 @@ describe("serena project.yml keys", () => {
 				appendYml("default_modes: [no-memories, no-onboarding]"),
 			);
 			expect(control.isError).toBe(false);
-			expect(off.result).toMatch(/not active/);
-			expect(onboardingOff.result).toMatch(/not active/);
+			expect(off.result).toMatch(/Tool 'write_memory' is not active/);
+			expect(onboardingOff.result).toMatch(/Tool 'onboarding' is not active/);
+			expect(onboardingControl.result).not.toMatch(/is not active/);
 		},
-		SETUP_TIMEOUT * 3,
+		SETUP_TIMEOUT * 4,
 	);
 });
