@@ -2,7 +2,7 @@
 
 Each skill file is loaded by `buildAgentSystemPrompt(skillPath, ...)` in `src/prompt.ts`. YAML frontmatter is stripped at load time.
 
-**Tier 1** (always run on every PR):
+**Tier 1** (run on every PR unless disabled by configuration):
 
 | Skill file | Framework | Focus |
 | --- | --- | --- |
@@ -16,9 +16,9 @@ Each skill file is loaded by `buildAgentSystemPrompt(skillPath, ...)` in `src/pr
 
 | Skill file | Trigger |
 | --- | --- |
-| `skills/type-design-analyzer.md` | PR changes typed files (`.ts`/`.tsx`/`.py`) with type definitions |
-| `skills/comment-analyzer.md` | PR changes doc files or adds ≥5 comment lines |
-| `skills/security-auditor.md` | PR touches security-sensitive paths or keywords |
-| `skills/architect-review.md` | PR modifies architectural boundaries, or ≥300 lines across ≥10 files |
+| `skills/type-design-analyzer.md` | PR changes typed files (`.ts`/`.tsx`/`.py`/`.pyi`) with type definitions |
+| `skills/comment-analyzer.md` | PR changes doc files, adds ≥5 comment lines, or has inline documentation changes in a diff under 200 lines |
+| `skills/security-auditor.md` | PR touches security-sensitive paths, the title or body mentions at least 2 security keywords, or the patch contains crypto, token or secrets code |
+| `skills/architect-review.md` | PR has an `architecture` or `breaking-change` label, changes at least 3 architectural boundary files, or has ≥300 lines across ≥10 files |
 
 `skills/code-review-excellence/SKILL.md` is not used at runtime — it was the source document for the review mindset philosophy embedded in the skill files above.

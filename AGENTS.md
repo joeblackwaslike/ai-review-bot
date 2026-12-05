@@ -33,7 +33,7 @@ Detail for each stage is in `docs/architecture/review-pipeline.md`. Module map: 
 - **Prompt caching depends on call order.** In `runAgent()` the first block of each agent's user message is the shared PR metadata and diff, marked `cacheControl: { type: "ephemeral" }` (Anthropic), and the per-skill text follows. The first agent runs alone (`serialFirst`) so its cache write is readable by the rest, which then run up to `AGENT_CONCURRENCY` at a time.
 - **Advisory skills never block.** Findings from `code-review-and-quality.md` and `architect-review.md` are capped to P2 and render under "Quality and architecture notes" (`src/advisory.ts`).
 - **These four reviewer tuning switches are off by default.** `REVIEWER_TUNING` in `src/reviewer-tuning.ts` gates `diffModel`, `adaptiveLimits`, `dropRetractions` and `toolLoop`. Check the switch before assuming a feature runs in production.
-- **Migrations before switches.** `ADAPTIVE_LIMIT` discards need migration `0004_tired_sage.sql` applied before both `IMPROVE_ENABLED` and `REVIEWER_TUNING.adaptiveLimits` are on.
+- **Migrations before switches.** `ADAPTIVE_LIMIT` discards need migration `0004_tired_sage.sql` applied before both `IMPROVE_ENABLED` and `REVIEWER_TUNING.adaptiveLimits` are on. `0005_reviewer_expand.sql` adds the `reviewer` column that every corpus write uses, so it must be applied before `IMPROVE_ENABLED` is on.
 
 ## Conventions
 
@@ -46,12 +46,12 @@ Detail for each stage is in `docs/architecture/review-pipeline.md`. Module map: 
 
 Each skill file in `skills/` is loaded by `buildAgentSystemPrompt(skillPath, ...)` in `src/prompt.ts`, with frontmatter stripped. The skill list and triggers are in `docs/architecture/review-skills.md`.
 
-- **Tier 1:** add or update the `.md` file, add its path to `TIER1_SKILLS` in `src/review.ts`, run `pnpm test`. No test changes are needed unless the output schema changes.
-- **Tier 2:** add the `.md` file, add a `shouldRunXxx(ctx) → string | null` detector in `src/tier2.ts`, register it in `TIER2_DETECTORS`, add tests in `src/tier2.test.ts`.
+- **Tier 1:** add or update the `.md` file, add its path to `TIER1_SKILL_FILES` in `src/skill-names.ts` (`TIER1_SKILLS` in `src/review.ts` is derived from it), run `pnpm test`. No test changes are needed unless the output schema changes.
+- **Tier 2:** add the `.md` file, add its path to `TIER2_SKILL_FILES` in `src/skill-names.ts`, add a `shouldRunXxx(ctx) → string | null` detector in `src/tier2.ts`, register it in `TIER2_DETECTORS`, add tests in `src/tier2.test.ts`.
 
 ## Configuration
 
-Behavior settings live in `.ai-review.yaml`; the schema is `src/config/schema.ts` and `pnpm config:check` validates it. An env var overrides a YAML leaf when named `AI_REVIEW_` plus the path in upper snake case with `__` between segments (`review.delaySeconds` is `AI_REVIEW_REVIEW__DELAY_SECONDS`). An unknown `AI_REVIEW_*` variable is a hard error. Old names such as `REVIEW_DELAY_SECONDS` still work as deprecated aliases and log a warning. Secrets and the full variable groups (Edge Config, KV, QStash, improvement corpus) are in `docs/architecture/environment-variables.md` and `.env.example`.
+Behavior settings live in `.ai-review.yaml`; the schema is `src/config/schema.ts` and `pnpm config:check` validates it. An env var overrides a YAML leaf when named `AI_REVIEW_` plus the path in upper snake case with `__` between segments (`review.delaySeconds` is `AI_REVIEW_REVIEW__DELAY_SECONDS`); `version` and everything under `models` have no env var. An unknown `AI_REVIEW_*` variable is a hard error. Old names such as `REVIEW_DELAY_SECONDS` still work as deprecated aliases and log a warning. Secrets and the full variable groups (Edge Config, KV, QStash, improvement corpus) are in `docs/architecture/environment-variables.md` and `.env.example`.
 
 ## Local CLI
 
