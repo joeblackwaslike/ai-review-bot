@@ -33,6 +33,7 @@ import {
 	type ModelReview,
 	mergeReviews,
 	runAgent,
+	severityBadge,
 	TIER1_SKILLS,
 } from "./review.js";
 import { type LegacyProvider, reviewerFromLegacy } from "./reviewer-id.js";
@@ -125,6 +126,8 @@ export async function runAuditPass(opts: {
 	 * an `agentsSucceeded === 0` failure check on this being nonzero first,
 	 * or an empty-but-valid pass misreports as "every agent failed". */
 	agentsAttempted: number;
+	/** Paths in batches where every agent failed. They got no review coverage even when other batches succeeded. */
+	failedFiles: string[];
 	agentReviews: { skill: string; review: ModelReview }[];
 	/** Tokens per skill (same names as `agentReviews`); values sum to `usage`. */
 	usageBySkill: Record<string, PassUsage>;
@@ -156,6 +159,7 @@ export async function runAuditPass(opts: {
 	};
 	let agentsSucceeded = 0;
 	let agentsAttempted = 0;
+	const failedFiles: string[] = [];
 
 	const batches = batchFiles(files);
 	const deadline = tools ? { atMs: Date.now() + AGENT_DEADLINE_MS } : undefined;
@@ -239,6 +243,7 @@ export async function runAuditPass(opts: {
 		}
 		agentsSucceeded += batchSucceeded;
 		if (batchSucceeded === 0) {
+			failedFiles.push(...batch.map((f) => f.path));
 			console.error(
 				`  Batch ${batchIdx + 1}/${batches.length}: every agent failed (0/${outcomes.length} succeeded) — its ${batch.length} file(s) got no real review coverage this batch.`,
 			);
@@ -258,10 +263,23 @@ export async function runAuditPass(opts: {
 		usage,
 		agentsSucceeded,
 		agentsAttempted,
+		failedFiles,
 		agentReviews,
 		usageBySkill,
 		agentRuns,
 	};
+}
+
+const PATH_LIST_CAP = 50;
+
+function cleanPath(p: string): string {
+	return p.replace(/[`\p{Cc}]/gu, "");
+}
+
+function listPaths(paths: string[]): string {
+	const shown = paths.slice(0, PATH_LIST_CAP).map(cleanPath).join(", ");
+	const more = paths.length - PATH_LIST_CAP;
+	return more > 0 ? `${shown} and ${more} more` : shown;
 }
 
 export async function auditRepo({
@@ -313,6 +331,9 @@ export async function auditRepo({
 	// Fetch file contents in parallel batches of 20
 	const FETCH_BATCH_SIZE = 20;
 	const files: AuditFile[] = [];
+	const unfetched: string[] = [];
+	const skipped: string[] = [];
+	let firstFetchError: string | undefined;
 
 	for (let i = 0; i < blobPaths.length; i += FETCH_BATCH_SIZE) {
 		const slice = blobPaths.slice(i, i + FETCH_BATCH_SIZE);
@@ -335,12 +356,32 @@ export async function auditRepo({
 				return null;
 			}),
 		);
-		for (const r of results) {
-			if (r.status === "fulfilled" && r.value) files.push(r.value);
+		for (const [j, r] of results.entries()) {
+			if (r.status === "rejected") {
+				unfetched.push(slice[j]);
+				firstFetchError ??=
+					r.reason instanceof Error ? r.reason.message : String(r.reason);
+			} else if (r.value) files.push(r.value);
+			else skipped.push(slice[j]);
 		}
 	}
 
 	console.log(`Fetched ${files.length} files`);
+	if (skipped.length > 0) {
+		console.warn(
+			`${skipped.length} file(s) skipped (empty or too large): ${listPaths(skipped)}`,
+		);
+	}
+	if (unfetched.length > 0) {
+		console.warn(
+			`Could not fetch ${unfetched.length} file(s), they were not audited (first error: ${firstFetchError}): ${listPaths(unfetched)}`,
+		);
+	}
+	if (files.length === 0 && unfetched.length > 0) {
+		throw new Error(
+			`Could not fetch any of the ${blobPaths.length} code file(s) in ${owner}/${repo}@${ref} (first error: ${firstFetchError}) — refusing to report this as a clean audit.`,
+		);
+	}
 
 	const selection = routeModel(
 		{ additions: 0, deletions: 0, filePaths: blobPaths, labels: [] },
@@ -353,6 +394,7 @@ export async function auditRepo({
 		review: merged,
 		agentsSucceeded,
 		agentsAttempted,
+		failedFiles,
 	} = await runAuditPass({
 		files,
 		selection,
@@ -364,11 +406,21 @@ export async function auditRepo({
 			`No review agent completed successfully (0/${agentsAttempted}) — refusing to report this as a clean audit. Check provider credentials/logs and retry.`,
 		);
 	}
+	if (failedFiles.length > 0) {
+		console.warn(
+			`${failedFiles.length} file(s) got no review because every agent failed on their batch: ${listPaths(failedFiles)}`,
+		);
+	}
+	const notAudited = [...unfetched, ...failedFiles];
 	if (
 		merged.general_findings.length === 0 &&
 		merged.inline_comments.length === 0
 	) {
-		console.log("No findings.");
+		console.log(
+			notAudited.length > 0
+				? `No findings in the audited files; ${notAudited.length} file(s) were not audited: ${listPaths(notAudited)}`
+				: "No findings.",
+		);
 		return;
 	}
 
@@ -379,7 +431,9 @@ export async function auditRepo({
 		repo,
 		ref,
 		date,
-		fileCount: files.length,
+		fileCount: files.length - failedFiles.length,
+		notAudited,
+		skipped,
 	});
 
 	if (dryRun) {
@@ -404,6 +458,8 @@ function formatAuditIssue({
 	ref,
 	date,
 	fileCount,
+	notAudited = [],
+	skipped = [],
 }: {
 	merged: ModelReview;
 	owner: string;
@@ -411,6 +467,8 @@ function formatAuditIssue({
 	ref: string;
 	date: string;
 	fileCount: number;
+	notAudited?: string[];
+	skipped?: string[];
 }): string {
 	const lines: string[] = [
 		"## Code Audit Report",
@@ -420,15 +478,10 @@ function formatAuditIssue({
 
 	if (merged.general_findings.length > 0) {
 		lines.push("", "### Findings");
-		const emoji: Record<string, string> = {
-			high: "🔴",
-			medium: "🟡",
-			low: "🟢",
-		};
 		for (const [i, f] of merged.general_findings.entries()) {
 			lines.push(
 				"",
-				`${i + 1}. **${emoji[f.severity] ?? ""} [${f.severity.toUpperCase()}] ${f.title}**`,
+				`${i + 1}. ${severityBadge(f.severity)} **${f.title}**`,
 				"",
 				`   ${f.body}`,
 			);
@@ -449,6 +502,26 @@ function formatAuditIssue({
 				`| \`${c.path}\` | ${c.line} | **${c.title}**: ${truncated} |`,
 			);
 		}
+	}
+
+	if (notAudited.length > 0 || skipped.length > 0) {
+		lines.push("", "### Not audited");
+		const section = (label: string, paths: string[]) => {
+			if (paths.length === 0) return;
+			const more = paths.length - PATH_LIST_CAP;
+			lines.push(
+				"",
+				`${label} (${paths.length}):`,
+				"",
+				...paths.slice(0, PATH_LIST_CAP).map((p) => `- \`${cleanPath(p)}\``),
+				...(more > 0 ? [`- and ${more} more`] : []),
+			);
+		};
+		section(
+			"Fetch failed or every review agent failed on their batch",
+			notAudited,
+		);
+		section("Skipped (empty or too large)", skipped);
 	}
 
 	lines.push(
@@ -536,13 +609,19 @@ export async function runLocalAudit(opts: {
 	const perProvider: Array<{ review: ModelReview; meta: AuditMeta }> = [];
 	let totalAgentsSucceeded = 0;
 	let totalAgentsAttempted = 0;
+	const failedPerPass: Array<Set<string>> = [];
 
 	for (const provider of PROVIDERS) {
 		const selection = routeModel(
 			{ additions: 0, deletions: 0, filePaths, labels: [] },
 			provider,
 		);
-		const { review, agentsSucceeded, agentsAttempted } = await runAuditPass({
+		const {
+			review,
+			agentsSucceeded,
+			agentsAttempted,
+			failedFiles: providerFailed,
+		} = await runAuditPass({
 			files,
 			selection,
 			extraInstructions,
@@ -550,6 +629,7 @@ export async function runLocalAudit(opts: {
 		});
 		totalAgentsSucceeded += agentsSucceeded;
 		totalAgentsAttempted += agentsAttempted;
+		failedPerPass.push(new Set(providerFailed));
 		providers.push({ provider, review });
 		perProvider.push({
 			review,
@@ -572,6 +652,17 @@ export async function runLocalAudit(opts: {
 		);
 	}
 
+	const failedFiles = new Set(
+		[...(failedPerPass[0] ?? [])].filter((f) =>
+			failedPerPass.every((pass) => pass.has(f)),
+		),
+	);
+	if (failedFiles.size > 0) {
+		console.warn(
+			`${failedFiles.size} file(s) got no review because every agent failed on their batch: ${listPaths([...failedFiles])}`,
+		);
+	}
+
 	const combined = mergeReviews(providers.map((p) => p.review));
 	const markdown = formatAuditIssue({
 		merged: combined,
@@ -579,7 +670,8 @@ export async function runLocalAudit(opts: {
 		repo: meta.repo,
 		ref: meta.ref,
 		date: new Date().toISOString().slice(0, 10),
-		fileCount: files.length,
+		fileCount: files.length - failedFiles.size,
+		notAudited: [...failedFiles],
 	});
 	const artifacts = await writeArtifacts({
 		outDir: opts.outDir,
@@ -640,8 +732,10 @@ export async function runLocalAudit(opts: {
 					repo: ctx.repo,
 					body: markdown,
 				});
-			} catch {
-				// best-effort: artifacts are already written regardless
+			} catch (issueErr) {
+				console.warn(
+					`Issue fallback failed for ${ctx.owner}/${ctx.repo} (artifacts in ${opts.outDir}): ${issueErr instanceof Error ? issueErr.message : String(issueErr)}`,
+				);
 			}
 			return { providers, artifacts };
 		}

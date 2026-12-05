@@ -1318,3 +1318,397 @@ describe("runAuditPass tool deadline", () => {
 		errSpy.mockRestore();
 	});
 });
+
+const okAgent = (severity: "P0" | "P1" | "P2" | "P3" = "P1") => ({
+	status: "ok" as const,
+	review: buildModelReview({
+		event: "COMMENT",
+		general_findings: [
+			{
+				title: "F",
+				body: "b",
+				severity,
+				category: "style",
+				confidence: 0.8,
+				evidence: "See diff.",
+				suppressible: true,
+			},
+		],
+		inline_comments: [],
+	}),
+	usage: { promptTokens: 1, completionTokens: 1 },
+});
+
+const failedAgent = {
+	status: "error" as const,
+	failure: { class: "unknown", retryable: false, errorName: "Error" },
+	durationMs: 1,
+};
+
+describe("audit severity badges", () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+	});
+
+	it.each([
+		["P0", "🔴"],
+		["P1", "🟠"],
+		["P2", "🟡"],
+		["P3", "🟢"],
+	] as const)("renders the %s badge for a general finding in the audit markdown", async (severity, emoji) => {
+		const { collectFilesFromLocal } = await import("./sources.js");
+		(collectFilesFromLocal as ReturnType<typeof vi.fn>).mockResolvedValue([
+			{ path: "a.ts", content: "x" },
+		]);
+		(runAgent as ReturnType<typeof vi.fn>).mockResolvedValue(okAgent(severity));
+		const fs = await import("node:fs/promises");
+		const writeSpy = fs.writeFile as ReturnType<typeof vi.fn>;
+		writeSpy.mockResolvedValue(undefined);
+
+		const { runLocalAudit } = await import("./audit.js");
+		await runLocalAudit({
+			cwd: "/repo",
+			mode: "changed",
+			outDir: ".ai-review",
+			dryRun: true,
+		});
+
+		const markdown = writeSpy.mock.calls
+			.filter(([file]) => String(file).endsWith("audit.md"))
+			.map(([, body]) => String(body))[0];
+		expect(markdown).toContain(`${emoji} **${severity}**`);
+		expect(markdown).not.toContain(`[${severity}]`);
+	});
+});
+
+describe("runAuditPass partially failed batches", () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+	});
+
+	it("returns the paths of batches where every agent failed", async () => {
+		vi.spyOn(console, "error").mockImplementation(() => {});
+		let call = 0;
+		(runAgent as ReturnType<typeof vi.fn>).mockImplementation(async () =>
+			call++ < TIER1_SKILLS.length ? okAgent() : failedAgent,
+		);
+		const big = "x".repeat(100 * 1024);
+		const result = await runAuditPass({
+			files: [
+				{ path: "a.ts", content: big },
+				{ path: "b.ts", content: big },
+			],
+			selection,
+			extraInstructions: "",
+			meta: { owner: "o", repo: "r", ref: "local" },
+		});
+		expect(result.agentsSucceeded).toBeGreaterThan(0);
+		expect(result.failedFiles).toEqual(["b.ts"]);
+	});
+});
+
+describe("runLocalAudit partially failed batches", () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+	});
+
+	it("keeps the report and lists the failed batch under Not audited", async () => {
+		vi.spyOn(console, "error").mockImplementation(() => {});
+		const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const { collectFilesFromLocal } = await import("./sources.js");
+		const big = "x".repeat(100 * 1024);
+		(collectFilesFromLocal as ReturnType<typeof vi.fn>).mockResolvedValue([
+			{ path: "a.ts", content: big },
+			{ path: "b.ts", content: big },
+		]);
+		let call = 0;
+		(runAgent as ReturnType<typeof vi.fn>).mockImplementation(async () =>
+			call++ % (TIER1_SKILLS.length * 2) < TIER1_SKILLS.length
+				? okAgent()
+				: failedAgent,
+		);
+		const fs = await import("node:fs/promises");
+		const writeSpy = fs.writeFile as ReturnType<typeof vi.fn>;
+		writeSpy.mockResolvedValue(undefined);
+
+		const { runLocalAudit } = await import("./audit.js");
+		const result = await runLocalAudit({
+			cwd: "/repo",
+			mode: "changed",
+			outDir: ".ai-review",
+			dryRun: true,
+		});
+
+		expect(result.providers).toHaveLength(2);
+		const markdown = writeSpy.mock.calls
+			.filter(([file]) => String(file).endsWith("audit.md"))
+			.map(([, body]) => String(body))[0];
+		expect(markdown).toContain("### Not audited");
+		expect(markdown).toContain("`b.ts`");
+		expect(markdown).not.toContain("`a.ts`");
+		expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining("b.ts"));
+	});
+});
+
+describe("runLocalAudit coverage across providers", () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+	});
+
+	it("does not list a file as not audited when the other provider reviewed it", async () => {
+		vi.spyOn(console, "error").mockImplementation(() => {});
+		const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const { collectFilesFromLocal } = await import("./sources.js");
+		const big = "x".repeat(100 * 1024);
+		(collectFilesFromLocal as ReturnType<typeof vi.fn>).mockResolvedValue([
+			{ path: "a.ts", content: big },
+			{ path: "b.ts", content: big },
+		]);
+		let call = 0;
+		(runAgent as ReturnType<typeof vi.fn>).mockImplementation(async () => {
+			const n = call++;
+			const firstProviderSecondBatch =
+				n >= TIER1_SKILLS.length && n < TIER1_SKILLS.length * 2;
+			return firstProviderSecondBatch ? failedAgent : okAgent();
+		});
+		const fs = await import("node:fs/promises");
+		const writeSpy = fs.writeFile as ReturnType<typeof vi.fn>;
+		writeSpy.mockResolvedValue(undefined);
+
+		const { runLocalAudit } = await import("./audit.js");
+		await runLocalAudit({
+			cwd: "/repo",
+			mode: "changed",
+			outDir: ".ai-review",
+			dryRun: true,
+		});
+
+		const markdown = writeSpy.mock.calls
+			.filter(([file]) => String(file).endsWith("audit.md"))
+			.map(([, body]) => String(body))[0];
+		expect(markdown).not.toContain("### Not audited");
+		expect(warnSpy).not.toHaveBeenCalledWith(expect.stringContaining("b.ts"));
+	});
+});
+
+describe("runLocalAudit issue fallback", () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+	});
+
+	it("warns with the error when the issue fallback fails after a 403", async () => {
+		const auditPr = await import("./audit-pr.js");
+		(
+			auditPr.createHeadBranch as ReturnType<typeof vi.fn>
+		).mockRejectedValueOnce(
+			Object.assign(new Error("no perms"), { status: 403 }),
+		);
+		const { collectFilesFromLocal } = await import("./sources.js");
+		(collectFilesFromLocal as ReturnType<typeof vi.fn>).mockResolvedValue([
+			{ path: "a.ts", content: "x" },
+		]);
+		(runAgent as ReturnType<typeof vi.fn>).mockResolvedValue(okAgent());
+		const fs = await import("node:fs/promises");
+		(fs.writeFile as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
+		const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const octokit = {
+			request: vi.fn(async () => {
+				throw new Error("issues rate limited");
+			}),
+		};
+
+		const { runLocalAudit } = await import("./audit.js");
+		const result = await runLocalAudit({
+			cwd: "/repo",
+			mode: "changed",
+			outDir: ".ai-review",
+			dryRun: false,
+			resolvePr: async () => ({
+				octokit: octokit as never,
+				owner: "o",
+				repo: "r",
+				baseBranch: "main",
+				postAs: [],
+			}),
+		});
+
+		expect(result.pr).toBeUndefined();
+		expect(warnSpy).toHaveBeenCalledWith(
+			expect.stringContaining("issues rate limited"),
+		);
+		expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining("o/r"));
+	});
+});
+
+type FetchOutcome = { data: unknown } | Error;
+
+const b64 = (text: string) => ({
+	data: { encoding: "base64", content: Buffer.from(text).toString("base64") },
+});
+
+const makeRepoApp = (
+	paths: string[],
+	fetchFor: (path: string) => FetchOutcome,
+) => {
+	const request = vi.fn(
+		async (route: string, params: { path?: string } = {}) => {
+			if (route.startsWith("GET /repos/{owner}/{repo}/installation"))
+				return { data: { id: 1 } };
+			if (route.includes("/git/trees/"))
+				return {
+					data: {
+						truncated: false,
+						tree: paths.map((path) => ({ type: "blob", path })),
+					},
+				};
+			if (route.includes("/contents/")) {
+				const outcome = fetchFor(params.path as string);
+				if (outcome instanceof Error) throw outcome;
+				return outcome;
+			}
+			throw new Error(`unexpected ${route}`);
+		},
+	);
+	return {
+		octokit: { request },
+		getInstallationOctokit: async () => ({ request }),
+	};
+};
+
+const cleanAgent = {
+	status: "ok" as const,
+	review: buildModelReview({
+		event: "COMMENT",
+		general_findings: [],
+		inline_comments: [],
+	}),
+	usage: { promptTokens: 1, completionTokens: 1 },
+};
+
+describe("auditRepo file fetch failures", () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+		vi.spyOn(console, "error").mockImplementation(() => {});
+	});
+
+	const run = async (app: unknown, dryRun = false) => {
+		const { auditRepo } = await import("./audit.js");
+		return auditRepo({
+			app: app as never,
+			owner: "o",
+			repo: "r",
+			ref: "main",
+			dryRun,
+		});
+	};
+
+	it("throws with the first rejection reason when every content fetch fails", async () => {
+		const app = makeRepoApp(["a.ts", "b.ts"], () => new Error("rate limited"));
+		const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+		vi.spyOn(console, "warn").mockImplementation(() => {});
+
+		await expect(run(app)).rejects.toThrow(/Could not fetch any.*rate limited/);
+		expect(logSpy).not.toHaveBeenCalledWith("No findings.");
+	});
+
+	it("does not claim a clean audit when only some content fetches fail", async () => {
+		const app = makeRepoApp(["a.ts", "b.ts"], (path) =>
+			path === "a.ts" ? new Error("boom") : b64("x"),
+		);
+		(runAgent as ReturnType<typeof vi.fn>).mockResolvedValue(cleanAgent);
+		const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+		const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+		await run(app);
+
+		expect(logSpy).not.toHaveBeenCalledWith("No findings.");
+		const output = [...logSpy.mock.calls, ...warnSpy.mock.calls]
+			.flat()
+			.join("\n");
+		expect(output).toContain("a.ts");
+		expect(output).toContain("boom");
+	});
+
+	it("puts Not audited and the unfetched path in the dry-run report", async () => {
+		const app = makeRepoApp(["a.ts", "b.ts"], (path) =>
+			path === "a.ts" ? new Error("boom") : b64("x"),
+		);
+		(runAgent as ReturnType<typeof vi.fn>).mockResolvedValue(okAgent());
+		const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+		vi.spyOn(console, "warn").mockImplementation(() => {});
+
+		await run(app, true);
+
+		const output = logSpy.mock.calls.flat().join("\n");
+		expect(output).toContain("### Not audited");
+		expect(output).toContain("`a.ts`");
+	});
+
+	it("keeps the report and lists the files of a batch where every agent failed", async () => {
+		const big = "x".repeat(100 * 1024);
+		const app = makeRepoApp(["a.ts", "b.ts"], () => b64(big));
+		let call = 0;
+		(runAgent as ReturnType<typeof vi.fn>).mockImplementation(async () =>
+			call++ < TIER1_SKILLS.length ? okAgent() : failedAgent,
+		);
+		const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+		vi.spyOn(console, "warn").mockImplementation(() => {});
+
+		await run(app, true);
+
+		const output = logSpy.mock.calls.flat().join("\n");
+		expect(output).toContain("### Findings");
+		expect(output).toContain("### Not audited");
+		expect(output).toContain("`b.ts`");
+		expect(output).not.toContain("- `a.ts`");
+	});
+
+	it("reports empty and oversized files as skipped, not as fetch failures", async () => {
+		const app = makeRepoApp(["empty.ts", "huge.ts"], (path) =>
+			path === "empty.ts"
+				? { data: { encoding: "base64", content: "" } }
+				: { data: { encoding: "none", content: "" } },
+		);
+		(runAgent as ReturnType<typeof vi.fn>).mockResolvedValue(cleanAgent);
+		const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+		const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+		await expect(run(app)).resolves.toBeUndefined();
+
+		const output = [...logSpy.mock.calls, ...warnSpy.mock.calls]
+			.flat()
+			.join("\n");
+		expect(output).toContain("skipped (empty or too large)");
+		expect(output).toContain("huge.ts");
+		expect(output).not.toContain("Could not fetch");
+	});
+
+	it("strips backticks and newlines from hostile paths in the report", async () => {
+		const hostile = "evil`\n## injected.ts";
+		const app = makeRepoApp([hostile, "b.ts"], (path) =>
+			path === hostile ? new Error("boom") : b64("x"),
+		);
+		(runAgent as ReturnType<typeof vi.fn>).mockResolvedValue(okAgent());
+		const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+		vi.spyOn(console, "warn").mockImplementation(() => {});
+
+		await run(app, true);
+
+		const output = logSpy.mock.calls.flat().join("\n");
+		expect(output).toContain("- `evil## injected.ts`");
+		expect(output).not.toContain("\n## injected.ts");
+	});
+
+	it("caps long path lists at 50 entries", async () => {
+		const paths = Array.from({ length: 60 }, (_, i) => `f${i}.ts`);
+		const app = makeRepoApp(paths, () => new Error("boom"));
+		const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+		vi.spyOn(console, "log").mockImplementation(() => {});
+
+		await expect(run(app)).rejects.toThrow();
+
+		const output = warnSpy.mock.calls.flat().join("\n");
+		expect(output).toContain("and 10 more");
+		expect(output).not.toContain("f59.ts");
+	});
+});
