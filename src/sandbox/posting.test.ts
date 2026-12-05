@@ -73,13 +73,16 @@ function fakeGithub(
 			return state.emit?.(event);
 		},
 		scheduleRescan: (runId, at) => {
-			if (state.rescanFails) throw new Error("qstash down");
+			if (state.rescanFails)
+				throw Object.assign(new Error("qstash down secret"), { status: 503 });
 			rescans.push([runId, at]);
 		},
 		listReviewsWithMarker: async (headSha, marker) => {
 			lookups.push([headSha, marker]);
 			if (state.failAllLookups || state.failLookupAt === lookups.length)
-				throw new Error("lookup inconclusive");
+				throw Object.assign(new Error("lookup inconclusive"), {
+					code: "EBUSY",
+				});
 			return reviews
 				.filter((r) => r.headSha === headSha && r.body.includes(marker))
 				.map((r) => ({ id: r.id }));
@@ -178,9 +181,12 @@ describe("postWithState", () => {
 		const result = await step(gh, store, lease, T0);
 		expect(result).toEqual({ status: "posted", reviewId: 100 });
 		expect(gh.created).toEqual([submission()]);
+		expect(spy).toHaveBeenCalledTimes(1);
 		expect(spy).toHaveBeenCalledWith(30_000);
+		const created = spy.mock.results[0]?.value;
 		spy.mockRestore();
-		expect(gh.options[0]?.signal).toBeInstanceOf(AbortSignal);
+		expect(created).toBeInstanceOf(AbortSignal);
+		expect(gh.options[0]?.signal).toBe(created);
 		const record = await store.get(RUN);
 		expect(record?.state).toBe("posted");
 		expect(record?.postedReviewId).toBe(100);
@@ -353,12 +359,11 @@ describe("postWithState", () => {
 		await step(gh, store, lease, T0 + 1_200_000);
 		expect((await store.get(RUN))?.state).toBe("unresolved");
 		const id = gh.land();
-		gh.rescans.length = 0;
 		expect(await step(gh, store, lease, T0 + 1_300_000)).toEqual({
 			status: "posted",
 			reviewId: id,
 		});
-		expect(gh.rescans).toEqual([[RUN, T0 + 1_300_000 + 900_000]]);
+		expect(gh.rescans).toEqual([[RUN, T0 + 900_000]]);
 		expect((await store.get(RUN))?.state).toBe("posted");
 		expect(gh.calls()).toBe(2);
 	});
@@ -374,18 +379,114 @@ describe("postWithState", () => {
 		expect(gh.events).toContainEqual({
 			type: "rescan_schedule_failed",
 			runId: RUN,
+			errorName: "Error",
+			errorStatus: 503,
 		});
+		expect(JSON.stringify(gh.events)).not.toContain("secret");
 		expect((await store.get(RUN))?.state).toBe("posted");
+		expect((await store.get(RUN))?.rescanScheduled).toBe(false);
 	});
 
-	it("treats a lookup that throws after a definitive error as inconclusive and opens a window", async () => {
+	it("retries a failed re-scan scheduling on the next re-entry and then stops", async () => {
+		const gh = fakeGithub();
+		gh.state.rescanFails = true;
+		const { store, lease } = await setup(gh);
+		await step(gh, store, lease, T0);
+		expect(gh.rescans).toEqual([]);
+		gh.state.rescanFails = false;
+		expect(await step(gh, store, lease, T0 + 5_000)).toEqual({
+			status: "posted",
+			reviewId: 100,
+		});
+		expect(gh.rescans).toEqual([[RUN, T0 + 5_000 + 900_000]]);
+		expect((await store.get(RUN))?.rescanScheduled).toBe(true);
+		await step(gh, store, lease, T0 + 10_000);
+		expect(gh.rescans).toHaveLength(1);
+	});
+
+	it("keeps retrying the re-scan while scheduling keeps failing", async () => {
+		const gh = fakeGithub();
+		gh.state.rescanFails = true;
+		const { store, lease } = await setup(gh);
+		await step(gh, store, lease, T0);
+		await step(gh, store, lease, T0 + 1);
+		expect(
+			gh.events.filter((e) => e.type === "rescan_schedule_failed"),
+		).toHaveLength(3);
+		expect((await store.get(RUN))?.rescanScheduled).toBe(false);
+	});
+
+	it("binds both errors when the lookup after a definitive rejection throws, and opens a window without claiming the POST was ambiguous", async () => {
 		const gh = fakeGithub(() => ({ land: false, error: withStatus(422) }));
 		gh.state.failLookupAt = 2;
 		const { store, lease } = await setup(gh);
 		const result = await step(gh, store, lease, T0);
 		expect(result.status).toBe("pending");
-		expect((await store.get(RUN))?.state).toBe("posting_unknown");
+		expect(gh.events).toEqual([
+			{ type: "review_post_attempt", runId: RUN },
+			{
+				type: "review_post_lookup_failed",
+				runId: RUN,
+				postStatus: 422,
+				postErrorName: "Error",
+				lookupErrorName: "Error",
+			},
+		]);
+		const record = await store.get(RUN);
+		expect(record?.state).toBe("posting_unknown");
+		expect(record?.rejectedStatus).toBe(422);
 		expect(gh.calls()).toBe(1);
+	});
+
+	it("fails instead of reposting a payload GitHub already refused when the window closes empty", async () => {
+		const error = withStatus(422);
+		const gh = fakeGithub(() => ({ land: false, error }));
+		gh.state.failLookupAt = 2;
+		const { store, lease } = await setup(gh);
+		await step(gh, store, lease, T0);
+		expect((await step(gh, store, lease, T0 + 15_000)).status).toBe("pending");
+		const failure = await step(gh, store, lease, T0 + 600_000).catch(
+			(e: unknown) => e,
+		);
+		expect(failure).toBeInstanceOf(PostingError);
+		expect(failure).toMatchObject({ kind: "rejected" });
+		expect((failure as PostingError).cause).toMatchObject({ status: 422 });
+		expect((await store.get(RUN))?.state).toBe("failed");
+		expect(gh.calls()).toBe(1);
+		expect(await step(gh, store, lease, T0 + 700_000)).toEqual({
+			status: "failed",
+		});
+	});
+
+	it("records posted when the refused payload turns out to have landed during the window", async () => {
+		const gh = fakeGithub(() => ({ land: false, error: withStatus(422) }));
+		gh.state.failLookupAt = 2;
+		const { store, lease } = await setup(gh);
+		await step(gh, store, lease, T0);
+		const id = gh.land();
+		expect(await step(gh, store, lease, T0 + 15_000)).toEqual({
+			status: "posted",
+			reviewId: id,
+		});
+		expect(gh.calls()).toBe(1);
+	});
+
+	it("keeps the normal ambiguous path, with a second POST allowed, for a rate-limited 403", async () => {
+		const gh = fakeGithub((call) =>
+			call === 1
+				? { land: false, error: withStatus(403, rateHeaders) }
+				: { land: true },
+		);
+		gh.state.failLookupAt = null;
+		const { store, lease } = await setup(gh);
+		expect((await step(gh, store, lease, T0)).status).toBe("pending");
+		expect(gh.events.map((e) => e.type)).toEqual([
+			"review_post_attempt",
+			"review_post_ambiguous",
+		]);
+		expect((await store.get(RUN))?.rejectedStatus).toBeUndefined();
+		expect((await step(gh, store, lease, T0 + 600_000)).status).toBe("posted");
+		expect(gh.calls()).toBe(2);
 	});
 
 	it("a stale posting state is treated as ambiguous", async () => {
@@ -588,7 +689,10 @@ describe("postWithState", () => {
 		expect(gh.events).toContainEqual({
 			type: "duplicate_scan_failed",
 			runId: RUN,
+			errorName: "Error",
+			errorCode: "EBUSY",
 		});
+		expect(JSON.stringify(gh.events)).not.toContain("inconclusive");
 		expect((await store.get(RUN))?.state).toBe("posted");
 		expect(gh.rescans).toHaveLength(1);
 	});
@@ -623,15 +727,107 @@ describe("postWithState", () => {
 		expect(gh.calls()).toBe(2);
 	});
 
-	it("schedules the duplicate re-scan 15 minutes after the POST resolves", async () => {
+	it("schedules the duplicate re-scan once, 15 minutes after the first POST attempt starts", async () => {
 		const gh = fakeGithub(() => ({ land: true, advanceMs: 20_000 }));
 		const { store, lease } = await setup(gh);
 		await step(gh, store, lease, T0);
-		expect(gh.rescans).toEqual([[RUN, T0 + 20_000 + 900_000]]);
-		const plain = fakeGithub();
-		const other = await setup(plain);
-		await step(plain, other.store, other.lease, T0);
-		expect(plain.rescans).toEqual([[RUN, T0 + 900_000]]);
+		expect(gh.rescans).toEqual([[RUN, T0 + 900_000]]);
+		expect((await store.get(RUN))?.rescanScheduled).toBe(true);
+		await step(gh, store, lease, T0 + 50_000);
+		expect(gh.rescans).toHaveLength(1);
+	});
+
+	it("a run whose POSTs were ambiguous twice and ended unresolved still has exactly one re-scan scheduled", async () => {
+		const gh = fakeGithub(() => ambiguous);
+		const { store, lease } = await setup(gh);
+		await step(gh, store, lease, T0);
+		await step(gh, store, lease, T0 + 600_000);
+		await step(gh, store, lease, T0 + 1_200_000);
+		expect((await store.get(RUN))?.state).toBe("unresolved");
+		expect(gh.rescans).toEqual([[RUN, T0 + 900_000]]);
+	});
+
+	it("reports a duplicate that is only visible at re-scan time after an unresolved run, and records a single late review", async () => {
+		const gh = fakeGithub(() => ambiguous);
+		const { store, lease } = await setup(gh);
+		await step(gh, store, lease, T0);
+		await step(gh, store, lease, T0 + 600_000);
+		await step(gh, store, lease, T0 + 1_200_000);
+		const first = gh.land();
+		const second = gh.land();
+		await scanForDuplicates(gh.deps, RUN, "abc");
+		expect(gh.events).toContainEqual({
+			type: "duplicate_review",
+			runId: RUN,
+			reviewIds: [first, second],
+		});
+		expect(await step(gh, store, lease, T0 + 1_300_000)).toEqual({
+			status: "posted",
+			reviewId: first,
+		});
+		expect(gh.calls()).toBe(2);
+	});
+
+	it("retries a failed re-scan scheduling when an unresolved run is re-entered", async () => {
+		const gh = fakeGithub(() => ambiguous);
+		gh.state.rescanFails = true;
+		const { store, lease } = await setup(gh);
+		await step(gh, store, lease, T0);
+		await step(gh, store, lease, T0 + 600_000);
+		await step(gh, store, lease, T0 + 1_200_000);
+		expect((await store.get(RUN))?.rescanScheduled).toBe(false);
+		gh.state.rescanFails = false;
+		await step(gh, store, lease, T0 + 1_300_000);
+		expect(gh.rescans).toEqual([[RUN, T0 + 1_300_000 + 900_000]]);
+		expect((await store.get(RUN))?.rescanScheduled).toBe(true);
+		await step(gh, store, lease, T0 + 1_400_000);
+		expect(gh.rescans).toHaveLength(1);
+	});
+
+	it("aborts without POSTing when the lease can no longer be renewed", async () => {
+		const gh = fakeGithub();
+		const inner = createMemoryRunStore();
+		const store: RunStore = { ...inner, renewLease: async () => false };
+		const { lease } = await setup(gh, store);
+		await expect(step(gh, store, lease, T0)).rejects.toThrow(/lease lost/);
+		expect(gh.calls()).toBe(0);
+		expect((await store.get(RUN))?.state).toBe("posting");
+	});
+
+	it("renews the lease right before the POST and then posts", async () => {
+		const gh = fakeGithub();
+		const inner = createMemoryRunStore();
+		const order: string[] = [];
+		const store: RunStore = {
+			...inner,
+			renewLease: async (lease) => {
+				order.push("renew");
+				return inner.renewLease(lease);
+			},
+		};
+		const original = gh.deps.createReview;
+		gh.deps.createReview = (sub, options) => {
+			order.push("post");
+			return original(sub, options);
+		};
+		const { lease } = await setup(gh, store);
+		await step(gh, store, lease, T0);
+		expect(order).toEqual(["renew", "post"]);
+	});
+
+	it("treats a posting record with no attempt count as one POST already sent", async () => {
+		const gh = fakeGithub(() => ambiguous);
+		const { store, lease } = await setup(gh);
+		const base = await store.get(RUN);
+		if (!base) throw new Error("record expected");
+		await store.put(RUN, { ...base, state: "posting" }, lease);
+		expect((await step(gh, store, lease, T0)).status).toBe("pending");
+		expect((await step(gh, store, lease, T0 + 600_000)).status).toBe("pending");
+		expect(gh.calls()).toBe(1);
+		expect(await step(gh, store, lease, T0 + 1_200_001)).toEqual({
+			status: "unresolved",
+		});
+		expect(gh.calls()).toBe(1);
 	});
 
 	it.each([
@@ -687,6 +883,8 @@ describe("postWithState", () => {
 		await step(gh, store, lease, T0 + 15_000);
 		await step(gh, store, lease, T0 + 600_000);
 		expect(JSON.stringify((await store.get(RUN))?.submission)).toBe(before);
+		expect(gh.calls()).toBeGreaterThanOrEqual(1);
+		expect(gh.created).toHaveLength(gh.calls());
 		for (const sent of gh.created) expect(JSON.stringify(sent)).toBe(before);
 	});
 

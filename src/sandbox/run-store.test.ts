@@ -192,6 +192,20 @@ describe("RunStore", () => {
 		);
 	});
 
+	it.each([
+		"posting",
+		"posting_unknown",
+		"failed",
+		"unresolved",
+	])("throws CorruptRunRecordError for %s without a stored submission", async (state) => {
+		const kv = createFakeKv();
+		const extra = state === "posting_unknown" ? ',"lookupDeadline":1' : "";
+		await kv.set("run:run-1", `{"state":"${state}","updatedAt":1${extra}}`);
+		await expect(createKvRunStore(kv).get("run-1")).rejects.toBeInstanceOf(
+			CorruptRunRecordError,
+		);
+	});
+
 	it("round-trips the posting fields", async () => {
 		const store = createMemoryRunStore();
 		const lease = await store.acquireLease("run-1", "a", 5000);
@@ -218,7 +232,11 @@ describe("RunStore", () => {
 		const posted = { ...record, state: "posted" as const, postedReviewId: 7 };
 		await store.put("run-1", posted, lease);
 		expect(await store.get("run-1")).toEqual(posted);
-		await store.put("run-1", { state: "unresolved", updatedAt: 2 }, lease);
+		await store.put(
+			"run-1",
+			{ state: "unresolved", updatedAt: 2, submission: record.submission },
+			lease,
+		);
 		expect((await store.get("run-1"))?.state).toBe("unresolved");
 	});
 

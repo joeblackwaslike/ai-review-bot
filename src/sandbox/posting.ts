@@ -10,14 +10,28 @@ export const LOOKUP_POLL_MS = 15_000;
 export const RESCAN_DELAY_MS = 15 * 60_000;
 const MAX_POSTS = 2;
 
+/** Name and status or code only, never the message, which can carry payload. */
+interface ErrorInfo {
+	errorName: string;
+	errorStatus?: number;
+	errorCode?: string;
+}
+
 export type PostEvent =
 	| { type: "review_post_attempt"; runId: string }
 	| { type: "review_post_ambiguous"; runId: string; lookupDeadline: number }
 	| { type: "review_post_unresolved"; runId: string }
 	| { type: "review_found_by_marker"; runId: string; reviewId: number }
 	| { type: "duplicate_review"; runId: string; reviewIds: number[] }
-	| { type: "duplicate_scan_failed"; runId: string }
-	| { type: "rescan_schedule_failed"; runId: string }
+	| ({ type: "duplicate_scan_failed"; runId: string } & ErrorInfo)
+	| ({ type: "rescan_schedule_failed"; runId: string } & ErrorInfo)
+	| {
+			type: "review_post_lookup_failed";
+			runId: string;
+			postStatus?: number;
+			postErrorName: string;
+			lookupErrorName: string;
+	  }
 	| { type: "submission_differs"; runId: string };
 
 export interface PostDeps {
@@ -38,7 +52,11 @@ export interface PostDeps {
 	clock(): number;
 	/** Observability only. A throw or rejection is swallowed and never alters a step. */
 	emit(event: PostEvent): void | Promise<void>;
-	/** Schedules the delayed duplicate re-scan. Must be idempotent by `runId`. */
+	/** Schedules the delayed duplicate re-scan, once per run, when its first POST
+	 * attempt starts. Must be idempotent by `runId`. The handler must list marked
+	 * reviews whatever the run state (including `unresolved` and `failed`) with
+	 * `scanForDuplicates`, and may re-enter `postWithState` to record a late
+	 * review of an unresolved run. It never posts. */
 	scheduleRescan(runId: string, atMs: number): Promise<void> | void;
 }
 
@@ -121,11 +139,41 @@ function classify(error: unknown): "ambiguous" | "definitive" | "unknown" {
 	return status >= 400 && status < 500 ? "definitive" : "unknown";
 }
 
+const nameOf = (error: unknown): string =>
+	error instanceof Error ? error.name : typeof error;
+
+function describeError(error: unknown): ErrorInfo {
+	const status = statusOf(error);
+	const code = (error as ErrorShape | null)?.code;
+	return {
+		errorName: nameOf(error),
+		...(status !== undefined && { errorStatus: status }),
+		...(typeof code === "string" && { errorCode: code }),
+	};
+}
+
 function safeEmit(deps: Pick<PostDeps, "emit">, event: PostEvent): void {
 	try {
 		void Promise.resolve(deps.emit(event)).catch(() => undefined);
 	} catch {
 		return;
+	}
+}
+
+async function scheduleRescanSafely(
+	deps: PostDeps,
+	runId: string,
+): Promise<boolean> {
+	try {
+		await deps.scheduleRescan(runId, deps.clock() + RESCAN_DELAY_MS);
+		return true;
+	} catch (error) {
+		safeEmit(deps, {
+			type: "rescan_schedule_failed",
+			runId,
+			...describeError(error),
+		});
+		return false;
 	}
 }
 
@@ -182,7 +230,9 @@ export async function scanForDuplicates(
 		safeEmit(deps, { type: "duplicate_review", runId, reviewIds: ids });
 }
 
-/** One re-entrant step of the posting state machine. Reads the stored
+/** One re-entrant step of the posting state machine. The caller holds the run's
+ * lease and runs one step at a time; two concurrent steps on the same lease
+ * are outside the contract. Reads the stored
  * submission, looks up the run marker before any POST, and posts the stored
  * payload at most twice in total: once, and once more only after a lookup
  * window closed with no marked review. A second ambiguous outcome is
@@ -196,8 +246,18 @@ export async function postWithState(
 ): Promise<PostResult> {
 	const record = await store.get(runId);
 	if (!record) throw new PostingError(runId, "missing_record", "no record");
-	if (record.state === "posted" && record.postedReviewId !== undefined)
+	if (record.state === "posted" && record.postedReviewId !== undefined) {
+		if (
+			record.rescanScheduled === false &&
+			(await scheduleRescanSafely(deps, runId))
+		)
+			await store.put(
+				runId,
+				{ ...record, rescanScheduled: true, updatedAt: deps.clock() },
+				lease,
+			);
 		return { status: "posted", reviewId: record.postedReviewId };
+	}
 	if (record.state === "failed") return { status: "failed" };
 	if (
 		record.state !== "collected" &&
@@ -209,7 +269,10 @@ export async function postWithState(
 	const { submission } = record;
 	if (!submission) throw new PostingError(runId, "no_submission", record.state);
 
-	let current: RunRecord = record;
+	let current: RunRecord =
+		record.state === "posting" && record.attempts === undefined
+			? { ...record, attempts: 1 }
+			: record;
 	const write = async (patch: Partial<RunRecord>) => {
 		const next = { ...current, ...patch, updatedAt: deps.clock() };
 		await store.put(runId, next, lease);
@@ -226,27 +289,32 @@ export async function postWithState(
 		reason: "lookup_window",
 	});
 	const recordPosted = async (reviewId: number): Promise<PostResult> => {
-		try {
-			await deps.scheduleRescan(runId, deps.clock() + RESCAN_DELAY_MS);
-		} catch {
-			emit({ type: "rescan_schedule_failed", runId });
-		}
+		const rescanScheduled =
+			current.rescanScheduled === true ||
+			(await scheduleRescanSafely(deps, runId));
 		await write({
 			state: "posted",
 			postedReviewId: reviewId,
 			lookupDeadline: undefined,
+			rejectedStatus: undefined,
+			rescanScheduled,
 		});
 		try {
 			await scanForDuplicates(deps, runId, submission.headSha);
-		} catch {
-			emit({ type: "duplicate_scan_failed", runId });
+		} catch (error) {
+			emit({ type: "duplicate_scan_failed", runId, ...describeError(error) });
 		}
 		return { status: "posted", reviewId };
 	};
-	const openWindow = async (): Promise<PostResult> => {
+	const openWindow = async (rejectedStatus?: number): Promise<PostResult> => {
 		const deadline = deps.clock() + LOOKUP_WINDOW_MS;
-		await write({ state: "posting_unknown", lookupDeadline: deadline });
-		emit({ type: "review_post_ambiguous", runId, lookupDeadline: deadline });
+		await write({
+			state: "posting_unknown",
+			lookupDeadline: deadline,
+			rejectedStatus: rejectedStatus ?? current.rejectedStatus,
+		});
+		if (rejectedStatus === undefined)
+			emit({ type: "review_post_ambiguous", runId, lookupDeadline: deadline });
 		return pending(deadline);
 	};
 	const giveUp = async (): Promise<PostResult> => {
@@ -261,7 +329,14 @@ export async function postWithState(
 		return recordPosted(existing);
 	}
 
-	if (current.state === "unresolved") return { status: "unresolved" };
+	if (current.state === "unresolved") {
+		if (
+			current.rescanScheduled === false &&
+			(await scheduleRescanSafely(deps, runId))
+		)
+			await write({ rescanScheduled: true });
+		return { status: "unresolved" };
+	}
 	if (current.state === "posting") return openWindow();
 	if (current.state === "posting_unknown") {
 		const deadline = current.lookupDeadline;
@@ -269,13 +344,29 @@ export async function postWithState(
 		if (deps.clock() < deadline) return pending(deadline);
 	}
 
+	if (current.rejectedStatus !== undefined) {
+		const status = current.rejectedStatus;
+		await write({ state: "failed", lookupDeadline: undefined });
+		throw new PostingError(runId, "rejected", `status ${status}`, {
+			cause: Object.assign(new Error("GitHub refused the stored review"), {
+				status,
+			}),
+		});
+	}
+
 	const posts = current.attempts ?? 0;
 	if (posts >= MAX_POSTS) return giveUp();
+	const rescanScheduled =
+		current.rescanScheduled === true ||
+		(await scheduleRescanSafely(deps, runId));
 	await write({
 		state: "posting",
 		attempts: posts + 1,
 		lookupDeadline: undefined,
+		rescanScheduled,
 	});
+	if (!(await store.renewLease(lease)))
+		throw new Error(`lease lost for run ${runId}`);
 	emit({ type: "review_post_attempt", runId });
 
 	let created: unknown;
@@ -287,17 +378,21 @@ export async function postWithState(
 		const kind = classify(error);
 		if (kind === "ambiguous") return openWindow();
 		if (kind === "unknown")
-			throw new PostingError(
-				runId,
-				"unclassified",
-				error instanceof Error ? error.name : typeof error,
-				{ cause: error },
-			);
+			throw new PostingError(runId, "unclassified", nameOf(error), {
+				cause: error,
+			});
 		let landed: number | undefined;
 		try {
 			[landed] = await marked();
-		} catch {
-			return openWindow();
+		} catch (lookupError) {
+			emit({
+				type: "review_post_lookup_failed",
+				runId,
+				postStatus: statusOf(error),
+				postErrorName: nameOf(error),
+				lookupErrorName: nameOf(lookupError),
+			});
+			return openWindow(statusOf(error));
 		}
 		if (landed !== undefined) {
 			emit({ type: "review_found_by_marker", runId, reviewId: landed });

@@ -8,6 +8,13 @@ import {
 import { newRunId } from "./run-id.js";
 import { storedSubmissionSchema } from "./submission.js";
 
+const NEEDS_SUBMISSION = new Set([
+	"posting",
+	"posting_unknown",
+	"failed",
+	"unresolved",
+]);
+
 const recordSchema = z
 	.object({
 		state: z.enum([
@@ -27,6 +34,8 @@ const recordSchema = z
 		attempts: z.number().int().min(0).optional(),
 		lookupDeadline: z.number().optional(),
 		postedReviewId: z.number().int().optional(),
+		rejectedStatus: z.number().int().optional(),
+		rescanScheduled: z.boolean().optional(),
 	})
 	.superRefine((record, ctx) => {
 		if (
@@ -36,6 +45,12 @@ const recordSchema = z
 			ctx.addIssue({
 				code: "custom",
 				path: ["lookupDeadline"],
+				message: "required",
+			});
+		if (NEEDS_SUBMISSION.has(record.state) && record.submission === undefined)
+			ctx.addIssue({
+				code: "custom",
+				path: ["submission"],
 				message: "required",
 			});
 		if (record.state === "posted" && record.postedReviewId === undefined)
