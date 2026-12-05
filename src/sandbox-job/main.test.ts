@@ -4,6 +4,7 @@ import {
 	readdir,
 	readFile,
 	rm,
+	symlink,
 	writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -14,6 +15,36 @@ import type { AgentStageContext, AgentStageResult } from "../review.js";
 import type { ToolSession } from "../reviewer-tools/checkout-env.js";
 import { main } from "./main.js";
 import { FindingsFileSchema, JobStatusSchema } from "./protocol.js";
+
+const writes = vi.hoisted(() => ({
+	order: [] as string[],
+	findingsAtDone: false,
+}));
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+	const real = await importOriginal<typeof import("node:fs/promises")>();
+	const { existsSync: exists, readFileSync: read } = await import("node:fs");
+	const {
+		basename: base,
+		dirname: dir,
+		join: joined,
+	} = await import("node:path");
+	return {
+		...real,
+		rename: async (from: string, to: string) => {
+			const name = base(to);
+			const state =
+				name === "status.json"
+					? `:${(JSON.parse(read(from, "utf8")) as { state: string }).state}`
+					: "";
+			writes.order.push(`${name}${state}`);
+			if (state === ":done") {
+				writes.findingsAtDone = exists(joined(dir(to), "findings.json"));
+			}
+			return real.rename(from, to);
+		},
+	};
+});
 
 const reviewed = {
 	kind: "reviewed",
@@ -73,6 +104,8 @@ const readJson = async (name: string) =>
 
 beforeEach(async () => {
 	root = await mkdtemp(join(tmpdir(), "job-main-"));
+	writes.order.length = 0;
+	writes.findingsAtDone = false;
 	jobDir = join(root, "jobs", "run1");
 	await mkdir(jobDir, { recursive: true });
 });
@@ -82,7 +115,7 @@ afterEach(async () => {
 });
 
 describe("main", () => {
-	it("writes findings.json and status.json into the job dir, outside any worktree", async () => {
+	it("writes findings.json and status.json into the job dir", async () => {
 		await writeInput(input());
 
 		await main(jobDir, { runStage: async () => reviewed });
@@ -105,7 +138,45 @@ describe("main", () => {
 			"input.json",
 			"status.json",
 		]);
-		expect(await readdir(root)).not.toContain("wt");
+	});
+
+	it("publishes findings.json before status.json reports done", async () => {
+		await writeInput(input());
+
+		await main(jobDir, { runStage: async () => reviewed });
+
+		expect(writes.order).toEqual([
+			"status.json:running",
+			"findings.json",
+			"status.json:done",
+		]);
+		expect(writes.findingsAtDone).toBe(true);
+	});
+
+	it("refuses a job dir inside the checkout root and writes nothing there", async () => {
+		const inside = join(root, "wt", "1", "wt-1", "planted");
+		await mkdir(inside, { recursive: true });
+		await writeFile(join(inside, "input.json"), JSON.stringify(input()));
+		const runStage = vi.fn(async () => reviewed);
+
+		await expect(main(inside, { runStage })).rejects.toThrow(/checkout/);
+
+		expect(runStage).not.toHaveBeenCalled();
+		expect(await readdir(inside)).toEqual(["input.json"]);
+	});
+
+	it("refuses a job dir that reaches the checkout root through a symlink", async () => {
+		const target = join(root, "wt", "1", "wt-1");
+		await mkdir(target, { recursive: true });
+		const link = join(root, "jobs", "link");
+		await symlink(target, link);
+		await writeFile(join(target, "input.json"), JSON.stringify(input()));
+
+		await expect(
+			main(link, { runStage: async () => reviewed }),
+		).rejects.toThrow(/checkout/);
+
+		expect(await readdir(target)).toEqual(["input.json"]);
 	});
 
 	it("reports running while the stage works", async () => {

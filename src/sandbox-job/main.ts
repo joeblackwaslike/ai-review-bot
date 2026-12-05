@@ -1,5 +1,5 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { mkdir, readFile, realpath, rename, writeFile } from "node:fs/promises";
+import { dirname, isAbsolute, join, relative } from "node:path";
 import type { CacheContext } from "../materialize/cache.js";
 import { buildEnv } from "../materialize/env.js";
 import { botGitconfig } from "../materialize/local-backend.js";
@@ -42,6 +42,24 @@ async function writeAtomic(
 async function readInput(jobDir: string): Promise<JobInput> {
 	const raw = await readFile(join(jobDir, "input.json"), "utf8");
 	return JobInputSchema.parse(JSON.parse(raw));
+}
+
+class JobDirRefused extends Error {}
+
+async function assertOutsideCheckouts(
+	jobDir: string,
+	root: string,
+): Promise<void> {
+	const real = await realpath(jobDir);
+	const realRoot = await realpath(root);
+	for (const forbidden of ["wt", "git"]) {
+		const rel = relative(join(realRoot, forbidden), real);
+		if (rel === "" || (!rel.startsWith("..") && !isAbsolute(rel))) {
+			throw new JobDirRefused(
+				`job dir ${jobDir} is inside the checkout area ${forbidden}/`,
+			);
+		}
+	}
 }
 
 async function cacheContextFor(input: JobInput): Promise<CacheContext> {
@@ -131,8 +149,9 @@ async function runJob(
 /**
  * Runs one review job. Reads `input.json` from `jobDir`, runs only the agent
  * stage with tools bound to a checkout of the PR, and writes `findings.json`
- * then `status.json`, each by atomic rename, into `jobDir`. `jobDir` sits
- * outside the worktree so the PR cannot plant either file. Any failure is
+ * then `status.json`, each by atomic rename, into `jobDir`. `jobDir` must sit
+ * outside the checkout area (`<root>/wt`, `<root>/git`, symlinks resolved) so
+ * the PR cannot plant either file; otherwise main throws before writing. Any failure is
  * written to `status.json` as `failed` and then rethrown. The job holds no
  * GitHub client and posts nothing.
  */
@@ -146,11 +165,13 @@ export async function main(jobDir: string, deps: JobDeps = {}): Promise<void> {
 	});
 	try {
 		const input = await readInput(jobDir);
+		await assertOutsideCheckouts(jobDir, input.toolEnv.root);
 		await writeAtomic(jobDir, "status.json", status("running"));
 		const findings = await runJob(input, deps.runStage ?? runReviewAgents);
 		await writeAtomic(jobDir, "findings.json", findings);
 		await writeAtomic(jobDir, "status.json", status("done"));
 	} catch (error) {
+		if (error instanceof JobDirRefused) throw error;
 		const message = error instanceof Error ? error.message : String(error);
 		await writeAtomic(
 			jobDir,
