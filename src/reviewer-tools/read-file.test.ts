@@ -782,6 +782,18 @@ describe("readFile sensitive paths", () => {
 		});
 	});
 
+	it("returns no text for a BOM-marked UTF-16 file holding a private key", async () => {
+		const pem = "-----BEGIN RSA PRIVATE KEY-----\nAAAA\n";
+		const { env } = await setup({
+			"config.txt": Buffer.concat([
+				Buffer.from([0xff, 0xfe]),
+				Buffer.from(pem, "utf16le"),
+			]),
+		});
+		const result = await readFile(env, { path: "config.txt", ref: "head" });
+		expect("error" in result && result.error).toBe("binary");
+	});
+
 	it("refuses ref base for a sensitive path", async () => {
 		const { env } = await setup({ id_rsa: "KEY\n" });
 		const result = await readFile(env, { path: "id_rsa", ref: "base" });

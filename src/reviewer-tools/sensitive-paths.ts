@@ -136,6 +136,28 @@ export function isSensitivePath(path: string): boolean {
 export const containsSecret = (text: string): boolean =>
 	SECRET_CONTENT.test(text);
 
+function decodeUtf16(bytes: Buffer): string | undefined {
+	if (bytes.length < 2) return undefined;
+	if (bytes[0] === 0xff && bytes[1] === 0xfe) {
+		return bytes.subarray(2).toString("utf16le");
+	}
+	if (bytes[0] === 0xfe && bytes[1] === 0xff) {
+		const body = Buffer.from(bytes.subarray(2));
+		return body
+			.subarray(0, body.length - (body.length % 2))
+			.swap16()
+			.toString("utf16le");
+	}
+	return undefined;
+}
+
+/** True when file bytes hold a secret as UTF-8 or, for a BOM-marked file, as the UTF-16 text ripgrep would search. */
+export function bytesHoldSecret(bytes: Buffer): boolean {
+	if (containsSecret(bytes.toString("utf8"))) return true;
+	const decoded = decodeUtf16(bytes);
+	return decoded !== undefined && containsSecret(decoded);
+}
+
 /** Wraps a BlobReader so a sensitive path reads as missing and never reaches the inner reader. */
 export function withoutSensitive(blobs: BlobReader): BlobReader {
 	return {

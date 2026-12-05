@@ -4,7 +4,11 @@ import { join } from "node:path";
 import { isolatedEnv } from "./git-env.js";
 import { paginate } from "./paging.js";
 import { safeGlob } from "./paths.js";
-import { containsSecret, isSensitivePath } from "./sensitive-paths.js";
+import {
+	bytesHoldSecret,
+	containsSecret,
+	isSensitivePath,
+} from "./sensitive-paths.js";
 import type { Page, Ref, Site, ToolError, Workspace } from "./types.js";
 
 const DEFAULT_LIMIT = 25;
@@ -140,8 +144,7 @@ function scanFile(
 	try {
 		const full = join(cwd, path);
 		if (statSync(full).size > MAX_SCAN_BYTES) verdict = "large";
-		else
-			verdict = containsSecret(readFileSync(full, "utf8")) ? "secret" : "clean";
+		else verdict = bytesHoldSecret(readFileSync(full)) ? "secret" : "clean";
 	} catch (err) {
 		const code = (err as NodeJS.ErrnoException).code ?? "UNKNOWN";
 		verdict = code === "ENOENT" ? "clean" : { failed: code };

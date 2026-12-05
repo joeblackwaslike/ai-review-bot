@@ -183,6 +183,45 @@ describe("search", () => {
 		expect(page.notes.some((n) => n.includes("skipped"))).toBe(false);
 	});
 
+	describe("UTF-16 files", () => {
+		const body = "A".repeat(64);
+		const pem = `-----BEGIN RSA PRIVATE KEY-----\n${body}\n-----END RSA PRIVATE KEY-----\n`;
+		const le = (text: string) =>
+			Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, "utf16le")]);
+		const be = (text: string) => {
+			const swapped = Buffer.from(text, "utf16le").swap16();
+			return Buffer.concat([Buffer.from([0xfe, 0xff]), swapped]);
+		};
+
+		for (const [label, encode] of [
+			["LE", le],
+			["BE", be],
+		] as const) {
+			it(`drops matches from a BOM-marked UTF-16${label} file holding a private key`, async () => {
+				const repo = await makeFixtureRepo({
+					"config.txt": encode(pem),
+					"ok.txt": `${"B".repeat(64)}\n`,
+				});
+				dirs.push(repo.dir);
+				const { env } = await setup({}, { headRoot: repo.dir });
+				for (const pattern of ["^[A-Za-z0-9+/=]{64}$", "."]) {
+					const page = await ok(search(env, { pattern, ref: "head" }));
+					expect(page.items.map((i) => i.path)).toEqual(["ok.txt"]);
+				}
+			});
+
+			it(`still returns matches from a UTF-16${label} file with no secret`, async () => {
+				const repo = await makeFixtureRepo({
+					"plain.txt": encode("needle in utf16\n"),
+				});
+				dirs.push(repo.dir);
+				const { env } = await setup({}, { headRoot: repo.dir });
+				const page = await ok(search(env, { pattern: "needle", ref: "head" }));
+				expect(page.items.map((i) => i.path)).toEqual(["plain.txt"]);
+			});
+		}
+	});
+
 	it("finds a tracked file that a .gitignore lists", async () => {
 		const { env } = await setup({
 			".gitignore": "hidden.txt\n",
