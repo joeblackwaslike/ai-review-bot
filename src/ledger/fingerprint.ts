@@ -158,15 +158,12 @@ export function stripFpMarkers(text: string): string {
 	return splitTrailingMarkers(text).body;
 }
 
-/** Removes anything shaped like an fp/sfp/advisory marker from model-written text, so it
+/** Removes anything shaped like an `ai-review:` marker from model-written text, so it
  * cannot stand in for the markers the bot writes itself. */
-export function stripForgedFpMarkers(text: string): string {
+export function stripForgedMarkers(text: string): string {
 	let current = text;
 	for (;;) {
-		const next = current.replace(
-			/<!--\s*ai-review:(?:s?fp=.*?|advisory\s*)-->/gs,
-			"",
-		);
+		const next = current.replace(/<!--\s*ai-review:[\w-]+.*?-->/gs, "");
 		if (next === current) return current;
 		current = next;
 	}

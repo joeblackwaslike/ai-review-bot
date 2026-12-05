@@ -54,7 +54,7 @@ import type { KvClient } from "./feedback/kv.js";
 import {
 	anchorFingerprint,
 	formatFpMarkers,
-	stripForgedFpMarkers,
+	stripForgedMarkers,
 	suggestionFingerprint,
 } from "./ledger/fingerprint.js";
 import {
@@ -70,6 +70,11 @@ import {
 	suppressInReview,
 } from "./ledger/suppress.js";
 import { isAcknowledged, isSettled, type LedgerEntry } from "./ledger/types.js";
+import {
+	fenceFor,
+	neutralizeModelText,
+	neutralizeModelTitle,
+} from "./model-text.js";
 import { createAIModel, modelLabel, sumCost } from "./models.js";
 import type { PushFile } from "./moved-blocks.js";
 import {
@@ -1166,7 +1171,7 @@ export async function generateSummary(
 	});
 
 	return {
-		summary: object.summary,
+		summary: neutralizeModelText(object.summary),
 		usage: {
 			promptTokens: usage.inputTokens ?? 0,
 			cachedPromptTokens: usage.inputTokenDetails?.cacheReadTokens ?? 0,
@@ -1202,7 +1207,7 @@ export function formatFindings(findings: ModelFinding[]): string {
 	const rows = findings
 		.map(
 			(f) =>
-				`| ${SEVERITY_EMOJI[f.severity] ?? "⚪"} | ${f.category} | **${f.title}** |`,
+				`| ${SEVERITY_EMOJI[f.severity] ?? "⚪"} | ${f.category} | **${neutralizeModelTitle(f.title)}** |`,
 		)
 		.join("\n");
 
@@ -1630,7 +1635,7 @@ function evidenceLine(comment: ModelInlineComment): string {
 			? MAX_UNVERIFIED_CODE_POINTS
 			: MAX_EVIDENCE_CODE_POINTS;
 	const flat = neutralizeEvidenceMarkup(
-		stripForgedFpMarkers(evidence).replace(/\s+/g, " ").trim(),
+		stripForgedMarkers(evidence).replace(/\s+/g, " ").trim(),
 	);
 	const points = Array.from(flat);
 	const capped =
@@ -1643,14 +1648,14 @@ function evidenceLine(comment: ModelInlineComment): string {
 
 function buildCommentBody(comment: ModelInlineComment, patch?: string): string {
 	const badge = `${severityBadge(comment.severity)}${comment.advisory ? " · advisory" : ""}`;
-	const title = stripForgedFpMarkers(comment.title);
+	const title = stripForgedMarkers(comment.title);
 	const linked = comment.causedBy
-		? `\n\n${stripForgedFpMarkers(comment.causedBy)}`
+		? `\n\n${stripForgedMarkers(comment.causedBy)}`
 		: "";
-	const base = `${badge}\n\n**${title}**\n\n${stripForgedFpMarkers(comment.body)}${linked}${evidenceLine(comment)}`;
+	const base = `${badge}\n\n**${title}**\n\n${stripForgedMarkers(comment.body)}${linked}${evidenceLine(comment)}`;
 	const withFix =
 		comment.suggestion !== null
-			? `${base}\n\n*Suggested fix:*\n\n\`\`\`suggestion\n${comment.suggestion}\n\`\`\``
+			? `${base}\n\n*Suggested fix:*\n\n${fenceFor(comment.suggestion)}suggestion\n${comment.suggestion}\n${fenceFor(comment.suggestion)}`
 			: base;
 	const markers = formatFpMarkers({
 		...commentFingerprints(comment, patch),
