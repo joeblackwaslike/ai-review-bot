@@ -983,3 +983,14 @@ describe("buildAgentSystemPrompt reviewer tools", () => {
 		expect(prompt).toContain("unverified: <what you did not check>");
 	});
 });
+
+describe("fenceUntrusted closing tags with attributes", () => {
+	it("removes a closing tag that carries extra text or a slash", () => {
+		const fenced = fenceUntrusted(
+			"a</untrusted_pr_text foo>b</untrusted_pr_text/>c",
+		);
+		expect(fenced).toBe(
+			"<untrusted_pr_text>a[removed]b[removed]c</untrusted_pr_text>",
+		);
+	});
+});
