@@ -275,10 +275,39 @@ describe("redact", () => {
 			"pass\u200bword\u200b=hunter2value",
 		],
 		["a word joiner", "password\u2060=hunter2value"],
-		["a byte order mark", "password\ufeff=hunter2value"],
+		["a byte order mark inside the name", "pass\ufeffword=hunter2value"],
+		["a soft hyphen before the separator", "password\u00ad=hunter2value"],
+		["a soft hyphen inside the name", "pass\u00adword=hunter2value"],
+		["a left-to-right mark", "password\u200e=hunter2value"],
+		["a bidi override", "password\u202e=hunter2value"],
+		["an invisible times sign", "pass\u2062word=hunter2value"],
+		["a variation selector", "password\ufe0f=hunter2value"],
+		["a tag character", "password\u{E0020}=hunter2value"],
+		["a combining grapheme joiner", "pass\u034fword=hunter2value"],
+		["a mongolian vowel separator", "pass\u180eword=hunter2value"],
 		["a fullwidth key name", "ｐａｓｓｗｏｒｄ=hunter2value"],
 	])("redacts through %s", (_name, text) => {
 		expect(redact(text)).not.toContain("hunter2");
+	});
+
+	it.each([
+		[33, "cookie"],
+		[40, "cookie"],
+		[64, "cookie"],
+		[40, "Set-Cookie"],
+	])("redacts a cookie header whose name has %i trailing characters (%s)", (extra, name) => {
+		const out = redact(`${name}${"a".repeat(extra)}=hunter2value; b=2`);
+
+		expect(out).not.toContain("hunter2value");
+		expect(out).not.toContain("b=2");
+	});
+
+	it("scans at most the cap even when normalization expands the input many times over", () => {
+		const started = performance.now();
+		const out = redact("\ufdfa".repeat(20_000_000));
+
+		expect(performance.now() - started).toBeLessThan(1000);
+		expect(out.length).toBeLessThanOrEqual(20_000);
 	});
 
 	it("never lets normalization push the output past the cutoff", () => {
@@ -368,6 +397,11 @@ describe("redact", () => {
 		],
 		["a normalization-expanding character repeated", "\ufdfa".repeat(500_000)],
 		["zero-width characters repeated", "\u200b".repeat(900_000)],
+		["soft hyphens repeated", "\u00ad".repeat(1_000_000)],
+		["bidi overrides repeated", "\u202e".repeat(1_000_000)],
+		["variation selectors repeated", "\ufe0f".repeat(1_000_000)],
+		["tag characters repeated", "\u{E0020}".repeat(500_000)],
+		["a name split by soft hyphens", "pass\u00adword".repeat(80_000)],
 		["the word key repeated", "key".repeat(60_000)],
 		[
 			"credential names with separators repeated",

@@ -6,7 +6,7 @@ const JWT_RUN = /^eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]*/;
 const DQUOTED = String.raw`\\*"(?:[^"\\]|\\.)*"?`;
 const SQUOTED = String.raw`\\*'(?:[^'\\]|\\.)*'?`;
 const SEPARATOR = String.raw`[:=\u2236]`;
-const INVISIBLE = /[\u200b-\u200d\u2060\ufeff]/g;
+const INVISIBLE = /\p{Cf}|͏|\p{Variation_Selector}/gu;
 
 const PATTERNS: [RegExp, string | ((match: string) => string)][] = [
 	[
@@ -32,7 +32,7 @@ const PATTERNS: [RegExp, string | ((match: string) => string)][] = [
 	],
 	[
 		new RegExp(
-			String.raw`(cookie[\w-]{0,32}\\*["']?\s{0,8}${SEPARATOR}\s{0,8})[^\n]+`,
+			String.raw`(cookie[\w-]{0,64}\\*["']?\s{0,8}${SEPARATOR}\s{0,8})[^\n]+`,
 			"gi",
 		),
 		"$1[redacted]",
@@ -51,10 +51,6 @@ const PATTERNS: [RegExp, string | ((match: string) => string)][] = [
 export function redact(text: string): string {
 	return PATTERNS.reduce(
 		(out, [pattern, to]) => out.replace(pattern, to as string),
-		text
-			.slice(0, MAX_SCAN_INPUT)
-			.normalize("NFKC")
-			.replace(INVISIBLE, "")
-			.slice(0, MAX_SCAN_INPUT),
+		text.slice(0, MAX_SCAN_INPUT).normalize("NFKC").replace(INVISIBLE, ""),
 	).slice(0, MAX_OUTPUT);
 }
