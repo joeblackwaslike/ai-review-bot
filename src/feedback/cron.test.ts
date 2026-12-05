@@ -103,3 +103,42 @@ describe("pollFeedbackRequest", () => {
 		}
 	});
 });
+
+describe("pollFeedbackRequest budget", () => {
+	it("defers every comment when the budget is already spent", async () => {
+		const { recordPostedComment } = await import("./store.js");
+		const kv = createFakeKv();
+		await recordPostedComment(
+			kv,
+			{
+				commentId: 1,
+				provider: "anthropic",
+				reviewer: "claude",
+				installationId: 5,
+				owner: "o",
+				repo: "r",
+				pr: 7,
+				headSha: "sha",
+				path: "a.ts",
+				line: 1,
+				skills: [],
+				title: "t",
+				body: "b",
+				postedAtMs: 1_000_000,
+				expiresAtMs: 2_000_000,
+				lastSeenReactions: {},
+			},
+			1_000_000,
+		);
+		const getOctokit = vi.fn();
+		const out = await pollFeedbackRequest({
+			authorization: "Bearer s3cret",
+			secret: "s3cret",
+			feedbackEnabled: true,
+			budgetMs: -1,
+			buildDeps: () => ({ kv, getOctokit, nowMs: 1_000_000 }),
+		});
+		expect(out.body).toMatchObject({ polled: 0, deferred: 1 });
+		expect(getOctokit).not.toHaveBeenCalled();
+	});
+});

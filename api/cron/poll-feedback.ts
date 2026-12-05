@@ -18,6 +18,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 		authorization: req.headers.authorization,
 		secret: process.env.CRON_SECRET,
 		feedbackEnabled: getConfigTree().review.feedbackEnabled,
+		budgetMs: POLL_BUDGET_MS,
 		buildDeps: () => ({
 			kv: createUpstashKv(),
 			getOctokit: async (
