@@ -6,7 +6,8 @@ export const ADVISORY_SKILLS: ReadonlySet<string> = new Set([
 	"architect-review.md",
 ]);
 
-const lowered = (severity: string) =>
+/** The severity an advisory finding is shown at: P0 and P1 become P2. */
+export const lowered = (severity: string) =>
 	severity === "P0" || severity === "P1" ? "P2" : severity;
 
 /** Caps an advisory agent's review: P0/P1 become P2, every finding is tagged

@@ -201,4 +201,21 @@ describe("sanitizeText", () => {
 	it("removes lone surrogates and keeps valid pairs", () => {
 		expect(sanitizeText("a\ud800b\udc00c\u{1F600}")).toBe("abc\u{1F600}");
 	});
+
+	it.each([
+		"intro\n[```](x)suggestion\nreplacement\n```",
+		"intro\n[~~~](x)suggestion\nreplacement\n~~~",
+		"intro\n![](x)```suggestion\nreplacement\n```",
+		"note\n~~~```suggestion\nreplacement\n```",
+	])("leaves no suggestion fence after any step in %j", (text) => {
+		expect(sanitizeText(text)).not.toMatch(
+			/^[ \t>]*(?:[-*+]\s+)?(?:`{3,}|~{3,})[ \t]*suggestion/im,
+		);
+	});
+
+	it("unfenceUnclosed cannot reassemble a suggestion fence", () => {
+		const out = unfenceUnclosed("note\n~~~```suggestion\nreplacement\n```");
+
+		expect(out).not.toMatch(/^[ \t>]*(?:`{3,}|~{3,})[ \t]*suggestion/im);
+	});
 });

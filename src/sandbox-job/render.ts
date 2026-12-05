@@ -1,3 +1,4 @@
+import { ADVISORY_SKILLS, lowered } from "../advisory.js";
 import {
 	type ReviewComment,
 	type ReviewDecision,
@@ -17,30 +18,54 @@ export interface TrustedInputs {
 	validLinesByPath: Map<string, Set<number>>;
 }
 
-const MAX_GENERAL_CHARS = 60_000;
+const MAX_BODY_CHARS = 65_000;
+const MAX_LABEL_CHARS = 200;
+const NOTE_RESERVE = 400;
+
+const isAdvisory = (finding: Finding): boolean =>
+	finding.advisory === true || ADVISORY_SKILLS.has(finding.agent);
+
+const severityOf = (finding: Finding): Finding["severity"] =>
+	isAdvisory(finding)
+		? (lowered(finding.severity) as Finding["severity"])
+		: finding.severity;
 
 const line = (finding: Finding): string =>
-	`${severityBadge(finding.severity)} ${unfenceUnclosed(finding.text)}`;
+	`${severityBadge(severityOf(finding))}${isAdvisory(finding) ? " · advisory" : ""} ${unfenceUnclosed(finding.text)}`;
 
 const bullet = (finding: Finding): string =>
-	`- ${line(finding).replaceAll("\n", "\n  ")} (${sanitizeText(finding.agent)})`;
+	`- ${line(finding).replaceAll("\n", "\n  ")}\n  (${sanitizeText(finding.agent)})`;
 
-function generalBlock(general: Finding[]): string[] {
-	const kept: string[] = [];
+function generalBlock(general: Finding[], budget: number): string[] {
+	const ordered = [
+		...general.filter((f) => !isAdvisory(f)),
+		...general.filter(isAdvisory),
+	];
+	const kept: Finding[] = [];
 	let used = 0;
-	for (const finding of general) {
-		const item = bullet(finding);
-		if (used + item.length + 1 > MAX_GENERAL_CHARS) break;
-		kept.push(item);
-		used += item.length + 1;
+	for (const finding of ordered) {
+		const size = bullet(finding).length + 1;
+		if (used + size > budget) break;
+		kept.push(finding);
+		used += size;
 	}
 	const omitted = general.length - kept.length;
-	if (omitted > 0) {
-		kept.push(
-			`- ${omitted} more finding${omitted === 1 ? "" : "s"} omitted to fit GitHub's size limit.`,
-		);
-	}
-	return kept.length > 0 ? [kept.join("\n")] : [];
+	const render = (items: Finding[]) => items.map(bullet).join("\n");
+	const shown = kept.filter((f) => !isAdvisory(f));
+	const shownAdvisory = kept.filter(isAdvisory);
+	return [
+		...(shown.length > 0 ? [render(shown)] : []),
+		...(shownAdvisory.length > 0
+			? [
+					`#### Quality and architecture notes\n\nAdvisory only. These never block the PR.\n\n${render(shownAdvisory)}`,
+				]
+			: []),
+		...(omitted > 0
+			? [
+					`- ${omitted} more finding${omitted === 1 ? "" : "s"} omitted to fit GitHub's size limit.`,
+				]
+			: []),
+	];
 }
 
 /**
@@ -81,17 +106,22 @@ export function renderSandboxDecision(
 		trusted.cost === undefined
 			? "cost unavailable"
 			: `$${trusted.cost.toFixed(6)}`;
+	const prefix = trusted.commentPrefix.slice(0, MAX_LABEL_CHARS);
+	const model = trusted.model.slice(0, MAX_LABEL_CHARS);
+	const markers = [
+		`<!-- ai-review:sha=${trusted.headSha} -->`,
+		`<!-- ai-review:reviewer=${trusted.reviewer} -->`,
+		`<!-- ai-review:model=${model} -->`,
+		`<!-- ai-review:findings=${general.length} -->`,
+	].join("\n");
+	const footer = `---\n*Model: ${model} · ${cost} · [ai-review-bot](https://github.com/joeblackwaslike/ai-review-bot)*`;
+	const head = [`### ${prefix}`, summary];
+	const fixed = [...head, markers, footer].join("\n\n").length;
 	const body = [
-		`### ${trusted.commentPrefix}`,
-		summary,
-		...generalBlock(general),
-		[
-			`<!-- ai-review:sha=${trusted.headSha} -->`,
-			`<!-- ai-review:reviewer=${trusted.reviewer} -->`,
-			`<!-- ai-review:model=${trusted.model} -->`,
-			`<!-- ai-review:findings=${general.length} -->`,
-		].join("\n"),
-		`---\n*Model: ${trusted.model} · ${cost} · [ai-review-bot](https://github.com/joeblackwaslike/ai-review-bot)*`,
+		...head,
+		...generalBlock(general, MAX_BODY_CHARS - fixed - NOTE_RESERVE),
+		markers,
+		footer,
 	].join("\n\n");
 	return {
 		event: "COMMENT",
@@ -99,7 +129,7 @@ export function renderSandboxDecision(
 		summary,
 		comments,
 		metadata: {
-			model: trusted.model,
+			model,
 			tier1Count: 0,
 			tier2Skills: [],
 			generalFindings: general.length,

@@ -52,6 +52,7 @@ export const FindingSchema = z.object({
 	severity: z.enum(SEVERITY_LEVELS),
 	text: z.string().max(MAX_ANY_TEXT),
 	agent: z.string().regex(AGENT_NAME),
+	advisory: z.literal(true).optional(),
 });
 
 /** One finding from the sandbox. Its text is hostile until `validateFindings` has accepted it. */

@@ -260,17 +260,141 @@ describe("parseFindingsJson", () => {
 	});
 
 	it("rejects oversized input before parsing", () => {
-		expect(() =>
-			parseFindingsJson(
-				"x".repeat(DEFAULT_LIMITS.maxBytes + 1),
-				DEFAULT_LIMITS,
-			),
-		).toThrow(RunRejectedError);
+		const oversized = JSON.stringify({
+			pad: "x".repeat(DEFAULT_LIMITS.maxBytes),
+		});
+
+		expect(() => parseFindingsJson(oversized, DEFAULT_LIMITS)).toThrow(
+			/size cap/,
+		);
 	});
 
 	it("rejects malformed json", () => {
 		expect(() => parseFindingsJson("{", DEFAULT_LIMITS)).toThrow(
 			RunRejectedError,
 		);
+	});
+});
+
+const diagnosticsOf = (action: () => unknown) => {
+	try {
+		action();
+	} catch (error) {
+		if (error instanceof RunRejectedError) return error;
+		throw error;
+	}
+	throw new Error("did not throw");
+};
+
+describe("RunRejectedError diagnostics", () => {
+	it("counts why every finding was rejected without echoing finding text", () => {
+		const secret = "SECRET-FINDING-TEXT";
+		const error = diagnosticsOf(() =>
+			validateFindings(
+				file([
+					finding({ path: "nope.ts", text: secret }),
+					finding({ path: "nope.ts", text: secret }),
+					finding({ line: 99, text: secret }),
+					finding({ path: null, text: secret }),
+					finding({ text: "<!-- x -->" }),
+				]),
+				trusted,
+				DEFAULT_LIMITS,
+			),
+		);
+
+		expect(error.diagnostics).toEqual({
+			reason: "every-finding-rejected",
+			counts: {
+				offPrPath: 2,
+				offDiffLine: 1,
+				halfAnchored: 1,
+				emptyText: 1,
+				duplicate: 0,
+				overCap: 0,
+			},
+		});
+		expect(error.message).toContain("offPrPath=2");
+		expect(JSON.stringify(error.diagnostics)).not.toContain(secret);
+		expect(error.message).not.toContain(secret);
+	});
+
+	it("names schema issue paths and codes only", () => {
+		const secret = "SECRET-FINDING-TEXT";
+		const error = diagnosticsOf(() =>
+			validateFindings(
+				{ findings: [finding({ severity: secret, line: secret })], run },
+				trusted,
+				DEFAULT_LIMITS,
+			),
+		);
+
+		expect(error.diagnostics.reason).toBe("schema");
+		expect(error.diagnostics.schemaIssues).toEqual(
+			expect.arrayContaining([
+				{ path: "findings.0.severity", code: expect.any(String) },
+			]),
+		);
+		expect(JSON.stringify(error.diagnostics)).not.toContain(secret);
+		expect(error.message).not.toContain(secret);
+	});
+
+	it("labels the byte cap and json failures", () => {
+		const big = diagnosticsOf(() =>
+			parseFindingsJson(
+				JSON.stringify({ pad: "x".repeat(DEFAULT_LIMITS.maxBytes) }),
+				DEFAULT_LIMITS,
+			),
+		);
+		const bad = diagnosticsOf(() => parseFindingsJson("{", DEFAULT_LIMITS));
+
+		expect(big.diagnostics.reason).toBe("oversize");
+		expect(bad.diagnostics.reason).toBe("not-json");
+	});
+});
+
+describe("a run in which every agent failed", () => {
+	const agent = (skill: string, status: string, attempt = 1) => ({
+		skill,
+		attempt,
+		status,
+	});
+	const withAgents = (agents: unknown[]) => ({
+		findings: [],
+		run: { model: "m", agents, usageByModel: {} },
+	});
+
+	it("is rejected, not reported as zero findings", () => {
+		const error = diagnosticsOf(() =>
+			validateFindings(
+				withAgents([
+					agent("a.md", "error"),
+					agent("a.md", "error", 2),
+					agent("b.md", "rate_limited"),
+					agent("c.md", "skipped"),
+				]),
+				trusted,
+				DEFAULT_LIMITS,
+			),
+		);
+
+		expect(error.diagnostics.reason).toBe("all-agents-failed");
+	});
+
+	it("is accepted when any agent finished", () => {
+		const out = validateFindings(
+			withAgents([agent("a.md", "error"), agent("a.md", "ok", 2)]),
+			trusted,
+			DEFAULT_LIMITS,
+		);
+
+		expect(out).toEqual({ accepted: [], rejected: 0 });
+	});
+
+	it("is accepted when no agents were recorded", () => {
+		expect(validateFindings(withAgents([]), trusted, DEFAULT_LIMITS)).toEqual({
+			accepted: [],
+			rejected: 0,
+		});
 	});
 });

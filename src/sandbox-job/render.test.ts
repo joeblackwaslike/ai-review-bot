@@ -142,4 +142,63 @@ describe("renderSandboxDecision", () => {
 
 		expect(decision.body).not.toMatch(/APPROVE|REQUEST_CHANGES/);
 	});
+
+	it("puts the agent on its own line, never on a closing fence", () => {
+		const decision = renderSandboxDecision(
+			[
+				finding({
+					path: null,
+					line: null,
+					text: "Explanation\n```ts\nconst a = 1;\n```",
+				}),
+			],
+			trusted,
+		);
+
+		const lines = decision.body.split("\n");
+		expect(lines.some((l) => /^\s*```\S/.test(l) && !l.includes("```ts"))).toBe(
+			false,
+		);
+		expect(lines.filter((l) => l.trim() === "(code-reviewer)")).toHaveLength(1);
+	});
+
+	it("caps the whole body, commentPrefix and model included", () => {
+		const decision = renderSandboxDecision(
+			Array.from({ length: 40 }, (_, i) =>
+				finding({ path: null, line: null, text: `${i} ${"x".repeat(1900)}` }),
+			),
+			{
+				...trusted,
+				commentPrefix: "P".repeat(70_000),
+				model: "m".repeat(70_000),
+			},
+		);
+
+		expect(decision.body.length).toBeLessThanOrEqual(65_536);
+		expect(decision.body).toContain("ai-review:sha=");
+	});
+
+	it("renders findings from advisory agents as advisory, with severity capped", () => {
+		const decision = renderSandboxDecision(
+			[
+				finding({ agent: "code-review-and-quality.md", severity: "P0" }),
+				finding({
+					path: null,
+					line: null,
+					agent: "architect-review.md",
+					severity: "P1",
+					text: "design note",
+				}),
+				finding({ line: 4, text: "defect", severity: "P1" }),
+			],
+			trusted,
+		);
+
+		expect(decision.comments[0]?.body).toContain("advisory");
+		expect(decision.comments[0]?.body).toContain("P2");
+		expect(decision.comments[0]?.body).not.toContain("P0");
+		expect(decision.comments[1]?.body).not.toContain("advisory");
+		expect(decision.body).toContain("Advisory only");
+		expect(decision.body).toContain("design note");
+	});
 });

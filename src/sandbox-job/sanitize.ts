@@ -57,8 +57,13 @@ function unfenceOnce(text: string): string {
 	});
 	if (!open) return text;
 	const { index } = open;
-	lines[index] = (lines[index] ?? "").replace(/(\x60{3,}|~{3,})/, "");
+	lines[index] = (lines[index] ?? "").replace(/(\x60{3,}|~{3,})/g, "");
 	return lines.join("\n");
+}
+
+/** Replaces `suggestion` in the info string of any fence, so no Commit suggestion button can render. Run it last: earlier rewrites can assemble a fence. */
+export function defangSuggestionFences(text: string): string {
+	return text.replace(SUGGESTION_FENCE, "$1text");
 }
 
 /** Longest text `sanitizeText` returns, before the escaping it applies. */
@@ -77,28 +82,30 @@ export const MAX_SANITIZED_INPUT = MAX_EVIDENCE_INPUT;
  * apply it once, to raw text.
  */
 export function sanitizeText(text: string): string {
-	return unfenceUnclosed(
-		neutralizeEvidenceMarkup(
-			text
-				.slice(0, MAX_SANITIZED_INPUT)
-				.replace(/\p{Cs}/gu, "")
-				.normalize("NFKC")
-				.replace(/\p{Cf}/gu, "")
-				.replace(CONTROLS, "")
-				.replace(INVISIBLES, "")
-				.replace(HTML_COMMENT, "")
-				.replace(REFERENCE_DEFINITION, "")
-				.replace(SUGGESTION_FENCE, "$1text"),
-		)
-			.replace(MENTION, "@\u200b")
-			.replace(ISSUE_NUMBER, "#\u200b")
-			.replace(GH_REFERENCE, (m) => `${m}\u200b`)
-			.replace(HEX_SHA, (m) => m.replace(/.{6}/g, "$&\u200b"))
-			.replace(REFERENCE_IMAGE, "!\u200b")
-			.replace(
-				BRACKET_RUN,
-				(_, slashes: string, bracket: string) =>
-					`${slashes}${slashes}\\${bracket}`,
-			),
+	return defangSuggestionFences(
+		unfenceUnclosed(
+			neutralizeEvidenceMarkup(
+				text
+					.slice(0, MAX_SANITIZED_INPUT)
+					.replace(/\p{Cs}/gu, "")
+					.normalize("NFKC")
+					.replace(/\p{Cf}/gu, "")
+					.replace(CONTROLS, "")
+					.replace(INVISIBLES, "")
+					.replace(HTML_COMMENT, "")
+					.replace(REFERENCE_DEFINITION, "")
+					.replace(SUGGESTION_FENCE, "$1text"),
+			)
+				.replace(MENTION, "@\u200b")
+				.replace(ISSUE_NUMBER, "#\u200b")
+				.replace(GH_REFERENCE, (m) => `${m}\u200b`)
+				.replace(HEX_SHA, (m) => m.replace(/.{6}/g, "$&\u200b"))
+				.replace(REFERENCE_IMAGE, "!\u200b")
+				.replace(
+					BRACKET_RUN,
+					(_, slashes: string, bracket: string) =>
+						`${slashes}${slashes}\\${bracket}`,
+				),
+		),
 	);
 }
