@@ -13,6 +13,8 @@ export interface RunDockerOptions {
 	mounts?: string[];
 	env?: Record<string, string>;
 	user?: string;
+	/** Extra `docker run` flags, such as `--cap-add ALL`, placed before the image name. */
+	dockerArgs?: string[];
 }
 
 export interface ImageInspect {
@@ -130,7 +132,13 @@ export async function runDocker(
 	args: string[],
 	options: RunDockerOptions = {},
 ): Promise<DockerResult> {
-	const { network = "none", mounts = [], env = {}, user } = options;
+	const {
+		network = "none",
+		mounts = [],
+		env = {},
+		user,
+		dockerArgs = [],
+	} = options;
 	const name = `verify-${randomBytes(6).toString("hex")}`;
 	let result: DockerResult;
 	try {
@@ -146,6 +154,7 @@ export async function runDocker(
 			"--network",
 			network,
 			...(user ? ["--user", user] : []),
+			...dockerArgs,
 			...mounts.flatMap((mount) => ["-v", mount]),
 			...Object.entries(env).flatMap(([name, value]) => [
 				"-e",
