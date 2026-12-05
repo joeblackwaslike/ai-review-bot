@@ -2729,6 +2729,7 @@ async function buildReviewInner(
 		octokit: _octokit,
 		getKv: _getKv,
 		recordDiscards: _recordDiscards,
+		repoNote: _repoNote,
 		...ioFreeContext
 	} = context;
 	const stage = await runReviewAgents({
@@ -2790,14 +2791,14 @@ async function buildReviewInner(
 	});
 }
 
-/** Everything the agent stage reads, as plain data. It has no GitHub client, no
- * KV accessor and no discard recorder: the caller gathers the PR, prior reviews,
+/** Everything the agent stage reads, as plain data. It has no GitHub client, KV
+ * accessor or discard recorder (it still carries the tool opener and auth): the caller gathers the PR, prior reviews,
  * ledger snapshot and baseline, and posts or records what comes back. The two
  * arrays are sinks the caller owns so it can dispose tool sessions and flush
  * discards however the stage ends. */
 export type AgentStageContext = Omit<
 	ReviewContext,
-	"octokit" | "getKv" | "recordDiscards"
+	"octokit" | "getKv" | "recordDiscards" | "repoNote"
 > & {
 	files: PullFile[];
 	scopedFiles: PullFile[];
@@ -2830,19 +2831,8 @@ export type AgentStageContext = Omit<
 	toolSessions: ToolSession[];
 };
 
-export interface StageFinding {
-	path: string | null;
-	line: number | null;
-	severity: string;
-	text: string;
-	agent: string | null;
-}
-
 export interface ReviewedStage {
 	kind: "reviewed";
-	findings: StageFinding[];
-	agentsRan: string[];
-	agentsSucceeded: string[];
 	pending: string[];
 	model: string;
 	cost: number | undefined;
@@ -2861,7 +2851,7 @@ export interface ReviewedStage {
 	owedCoverage: string[];
 	retrySkipped: string[];
 	agentRecords: AgentRecord[];
-	survivingPrior: PersistedFinding[];
+	finalSurvivingPrior: PersistedFinding[];
 	retiredPrior: PersistedFinding[];
 	incrementalPass: boolean;
 	priorSha: string;
@@ -3989,36 +3979,8 @@ export async function runReviewAgents(
 		modelReview.general_findings.some((f) => f.severity === "P0") ||
 		modelReview.inline_comments.some((c) => c.severity === "P0") ||
 		survivingPrior.some((f) => f.severity === "P0");
-	const postedKeys = new Set(reviewComments.map(postedCommentKey));
-	const findings: StageFinding[] = [
-		...modelReview.general_findings.map((f) => ({
-			path: null,
-			line: null,
-			severity: f.severity,
-			text: `${f.title}\n\n${f.body}`,
-			agent:
-				agentSkills[
-					unsettledResults.findIndex((r) =>
-						r.general_findings.some((g) => g.title === f.title),
-					)
-				] ?? null,
-		})),
-		...modelReview.inline_comments
-			.filter((c) => postedKeys.has(commentKey(c)))
-			.map((c) => ({
-				path: c.path,
-				line: c.line,
-				severity: c.severity,
-				text: `${c.title}\n\n${c.body}`,
-				agent: [...(skillsByKey.get(commentKey(c)) ?? [])][0] ?? null,
-			})),
-	];
-
 	return {
 		kind: "reviewed",
-		findings,
-		agentsRan: ranNames,
-		agentsSucceeded: ranNames.filter((_, i) => outcomes[i]?.status === "ok"),
 		pending,
 		model: reviewModelLabel,
 		cost,
@@ -4050,7 +4012,7 @@ export async function runReviewAgents(
 		),
 		retrySkipped,
 		agentRecords,
-		survivingPrior,
+		finalSurvivingPrior: survivingPrior,
 		retiredPrior,
 		incrementalPass,
 		priorSha,
@@ -4100,7 +4062,7 @@ export function renderDecision(input: RenderInput): ReviewDecision {
 			? buildApprovalMessage(
 					stage.hadPriorOwnReview,
 					input.outstandingChecks,
-					stage.survivingPrior.length > 0,
+					stage.finalSurvivingPrior.length > 0,
 				)
 			: "";
 	const readiness = computeReadinessScore({
@@ -4129,7 +4091,7 @@ export function renderDecision(input: RenderInput): ReviewDecision {
 		overflowCount: stage.overflowCount,
 		maxInlineComments: MAX_INLINE_COMMENTS,
 		feedbackEnabled: input.feedbackEnabled,
-		survivingPrior: stage.survivingPrior,
+		survivingPrior: stage.finalSurvivingPrior,
 		retiredPrior: stage.retiredPrior,
 		incrementalPass: stage.incrementalPass,
 		priorSha: stage.priorSha,

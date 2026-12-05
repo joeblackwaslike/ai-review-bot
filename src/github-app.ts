@@ -473,7 +473,9 @@ export interface SubmitArgs {
 /** Posts a decision: the review, its check run, the rate-limit and quota
  * comments, stale-thread resolution and feedback persistence. A `"posted"`
  * outcome means findings reached GitHub, as a review or as the fallback
- * comment; any other outcome leaves the caller's claim to be released. */
+ * comment; any other outcome, or a throw, leaves the caller's claim to be
+ * released. Every step after the review POST must catch its own errors: once
+ * the review is live, a throw would release the claim and allow a duplicate. */
 export async function submitReviewDecision(
 	args: SubmitArgs,
 	review: ReviewDecision,
@@ -613,8 +615,8 @@ export async function submitReviewDecision(
 			body: review.body,
 			comments: review.comments,
 		});
-		// Review is live on GitHub — keep the claim so a duplicate delivery
-		// can't post again; it expires via TTL and the marker takes over.
+		// Review is live on GitHub. The caller keeps its claim only because this
+		// function returns "posted", so every step below catches its own errors.
 		try {
 			await createCheckRun(
 				octokit,
@@ -775,12 +777,12 @@ export async function submitReviewDecision(
 			);
 			console.log("fallback comment posted — review findings preserved");
 			// The findings were delivered (as a comment) and the model budget was
-			// already spent. Treat this as a posted review: keep the claim so a
-			// redelivery or re-trigger of this same commit can't re-run the agents
-			// and double-bill. A new commit gets a fresh claim key and re-reviews.
+			// already spent. Returning "posted" makes the caller keep its claim, so
+			// a redelivery of this same commit can't re-run the agents and
+			// double-bill. A new commit gets a fresh claim key and re-reviews.
 		} catch (commentErr) {
-			// Nothing was delivered. Rethrow so the finally releases the claim and
-			// the commit stays eligible for a retry — and so the invocation is
+			// Nothing was delivered. Rethrow so the caller releases its claim and
+			// the commit stays eligible for a retry, and so the invocation is
 			// marked failed for observability.
 			console.error("failed to post fallback comment", commentErr);
 			throw err;
