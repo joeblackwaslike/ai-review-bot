@@ -22,6 +22,7 @@ export interface PollDeps {
 
 const POLL_CONCURRENCY = 8;
 const RECORD_TIMEOUT_MS = 8_000;
+const STAMP_TIMEOUT_MS = 2_000;
 
 function withTimeout<T>(
 	work: Promise<T>,
@@ -69,7 +70,10 @@ export async function runFeedbackPoll(deps: PollDeps): Promise<{
 	let polled = 0;
 	let next = 0;
 
-	async function pollOne(record: PostedCommentRecord): Promise<void> {
+	async function pollOne(
+		record: PostedCommentRecord,
+		attempt: { abandoned: boolean },
+	): Promise<void> {
 		const octokit = await octokitFor(record.reviewer, record.installationId);
 		const { events: newEvents, lastSeen } = await diffReactions(
 			octokit,
@@ -77,9 +81,11 @@ export async function runFeedbackPoll(deps: PollDeps): Promise<{
 			nowMs,
 		);
 		for (const event of newEvents) {
+			if (attempt.abandoned) return;
 			await appendFeedbackEvent(kv, event);
 			events++;
 		}
+		if (attempt.abandoned) return;
 		await markPolled(kv, record, lastSeen, nowMs);
 	}
 
@@ -88,21 +94,25 @@ export async function runFeedbackPoll(deps: PollDeps): Promise<{
 			if (deadlineMs !== undefined && Date.now() >= deadlineMs) return;
 			const record = records[next++] as PostedCommentRecord;
 			polled++;
+			const attempt = { abandoned: false };
 			try {
 				await withTimeout(
-					pollOne(record),
+					pollOne(record, attempt),
 					RECORD_TIMEOUT_MS,
 					`comment ${record.commentId}`,
 				);
 			} catch (err) {
+				attempt.abandoned = true;
 				console.error("feedback poll: comment failed", {
 					commentId: record.commentId,
 					reviewer: record.reviewer,
 					err,
 				});
-				await markPolled(kv, record, record.lastSeenReactions, nowMs).catch(
-					() => undefined,
-				);
+				await withTimeout(
+					markPolled(kv, record, record.lastSeenReactions, nowMs),
+					STAMP_TIMEOUT_MS,
+					`stamp ${record.commentId}`,
+				).catch(() => undefined);
 			}
 		}
 	}

@@ -253,4 +253,40 @@ describe("runFeedbackPoll failures", () => {
 			vi.useRealTimers();
 		}
 	});
+
+	it("lets a timed-out comment finish late without appending events or overwriting the failure stamp", async () => {
+		vi.useFakeTimers();
+		try {
+			const kv = createFakeKv();
+			await recordPostedComment(kv, rec({ commentId: 1 }), NOW);
+			vi.spyOn(console, "error").mockImplementation(() => {});
+			let release: (value: { data: unknown[] }) => void = () => {};
+			const slow = {
+				request: () =>
+					new Promise<{ data: unknown[] }>((resolve) => {
+						release = resolve;
+					}),
+			};
+			const run = runFeedbackPoll({
+				kv,
+				getOctokit: async () => slow as never,
+				nowMs: NOW,
+			});
+			await vi.advanceTimersByTimeAsync(9_000);
+			await run;
+			release({
+				data: [
+					{
+						user: { login: "maint" },
+						content: "+1",
+						created_at: "2026-06-10T00:00:00Z",
+					},
+				],
+			});
+			await vi.advanceTimersByTimeAsync(10);
+			expect(kv._dump().lists.get("fb:events") ?? []).toHaveLength(0);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
 });
