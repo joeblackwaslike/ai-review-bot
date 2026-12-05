@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { isolatedEnv } from "./git-env.js";
 import { paginate } from "./paging.js";
 import { safeGlob } from "./paths.js";
+import { isSensitivePath } from "./sensitive-paths.js";
 import type { Page, Ref, Site, ToolError, Workspace } from "./types.js";
 
 const DEFAULT_LIMIT = 25;
@@ -152,7 +153,9 @@ function runRipgrep(
 					skippedPaths++;
 					return;
 				}
-				if (!match || excluded(match.path)) return;
+				if (!match || excluded(match.path) || isSensitivePath(match.path)) {
+					return;
+				}
 				if (matches.length >= MAX_MATCHES) {
 					capped = true;
 					child.kill();

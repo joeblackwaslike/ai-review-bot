@@ -82,6 +82,17 @@ describe("search", () => {
 		expect(Math.min(...counts)).toBe(6);
 	});
 
+	it("omits sensitive files from results", async () => {
+		const { env } = await setup({
+			".env": "needle=secret\n",
+			"deploy/id_rsa": "needle\n",
+			"src/env.ts": "const needle = 1;\n",
+		});
+		const page = await ok(search(env, { pattern: "needle", ref: "head" }));
+		expect(page.items.map((i) => i.path)).toEqual(["src/env.ts"]);
+		expect(page.per_file).toEqual({ "src/env.ts": 1 });
+	});
+
 	it("finds a tracked file that a .gitignore lists", async () => {
 		const { env } = await setup({
 			".gitignore": "hidden.txt\n",

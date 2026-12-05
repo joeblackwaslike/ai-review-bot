@@ -756,3 +756,18 @@ describe("readFile on newline-heavy files", () => {
 		expect((page as { items: { n: number }[] }).items[0]?.n).toBe(1_000_001);
 	});
 });
+
+describe("readFile sensitive paths", () => {
+	it("refuses a sensitive path without returning content", async () => {
+		const { env } = await setup({ ".env": "TOKEN=abc\n", "env.ts": "x\n" });
+		const nested = await readFile(env, { path: "apps/.env", ref: "head" });
+		expect(nested).toEqual({
+			error: "excluded",
+			message: "path is excluded from this review",
+		});
+		const direct = await readFile(env, { path: ".env", ref: "head" });
+		expect("error" in direct && direct.error).toBe("excluded");
+		const fine = await readFile(env, { path: "env.ts", ref: "head" });
+		expect("error" in fine).toBe(false);
+	});
+});
