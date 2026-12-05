@@ -33,7 +33,7 @@ Detail for each stage is in `docs/architecture/review-pipeline.md`. Module map: 
 - **Prompt caching depends on call order.** In `runAgent()` the first block of each agent's user message is the shared PR metadata and diff, marked `cacheControl: { type: "ephemeral" }` (Anthropic), and the per-skill text follows. The first agent runs alone (`serialFirst`) so its cache write is readable by the rest, which then run up to `AGENT_CONCURRENCY` at a time.
 - **Advisory skills never block.** Findings from `code-review-and-quality.md` and `architect-review.md` are capped to P2 and render under "Quality and architecture notes" (`src/advisory.ts`).
 - **These four reviewer tuning switches are off by default.** `REVIEWER_TUNING` in `src/reviewer-tuning.ts` gates `diffModel`, `adaptiveLimits`, `dropRetractions` and `toolLoop`. Check the switch before assuming a feature runs in production.
-- **Migrations before switches.** `ADAPTIVE_LIMIT` discards need migration `0004_tired_sage.sql` applied before both `IMPROVE_ENABLED` and `REVIEWER_TUNING.adaptiveLimits` are on. `0005_reviewer_expand.sql` adds the `reviewer` column that every corpus write uses, so it must be applied before `IMPROVE_ENABLED` is on.
+- **Migrations before switches.** `ADAPTIVE_LIMIT` discards need migration `0004_tired_sage.sql` applied before both `IMPROVE_ENABLED` and `REVIEWER_TUNING.adaptiveLimits` are on. `0005_reviewer_expand.sql` adds the `reviewer` column to `finding_catalog`, `finding_discards`, `qc_scores` and `raw_feedback`, so apply it before `IMPROVE_ENABLED` is on.
 
 ## Conventions
 
@@ -46,7 +46,7 @@ Detail for each stage is in `docs/architecture/review-pipeline.md`. Module map: 
 
 Each skill file in `skills/` is loaded by `buildAgentSystemPrompt(skillPath, ...)` in `src/prompt.ts`, with frontmatter stripped. The skill list and triggers are in `docs/architecture/review-skills.md`.
 
-- **Tier 1:** add or update the `.md` file, add its path to `TIER1_SKILL_FILES` in `src/skill-names.ts` (`TIER1_SKILLS` in `src/review.ts` is derived from it), run `pnpm test`. No test changes are needed unless the output schema changes.
+- **Tier 1:** add or update the `.md` file, add its path to `TIER1_SKILL_FILES` in `src/skill-names.ts` (`TIER1_SKILLS` in `src/review.ts` is derived from it), update the roster assertion in `src/skill-names.test.ts`, run `pnpm test`. No other test changes are needed unless the output schema changes.
 - **Tier 2:** add the `.md` file, add its path to `TIER2_SKILL_FILES` in `src/skill-names.ts`, add a `shouldRunXxx(ctx) → string | null` detector in `src/tier2.ts`, register it in `TIER2_DETECTORS`, add tests in `src/tier2.test.ts`.
 
 ## Configuration
