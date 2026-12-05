@@ -48,5 +48,5 @@ features:
 
   - icon: 🔧
     title: Pluggable skill frameworks
-    details: Each agent's review framework is a vendored Markdown file in skills/. Add a new framework by dropping in a .md file and adding one line to AGENT_SKILLS in review.ts.
+    details: Each agent's review framework is a vendored Markdown file in skills/. Add a new framework by dropping in a .md file and adding one line to TIER1_SKILL_FILES in src/skill-names.ts.
 ---
