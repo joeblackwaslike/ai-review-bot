@@ -2882,7 +2882,7 @@ export type AgentStageContext = Omit<
 	toolSessions: ToolSession[];
 };
 
-/** One inline comment that survived anchoring, before it is rendered to markdown. */
+/** One inline comment that survived anchoring, before it is rendered to markdown. Title and body carry the same marker-stripped text `buildCommentBody` posts. */
 export interface InlineFinding {
 	path: string;
 	line: number;
@@ -4095,8 +4095,8 @@ async function runStage(
 						path: rc.path,
 						line: rc.line,
 						severity: source.severity,
-						title: source.title,
-						body: source.body,
+						title: stripForgedMarkers(source.title),
+						body: stripForgedMarkers(source.body),
 						skills: [...(skillsByKey.get(key) ?? [])],
 					},
 				]
