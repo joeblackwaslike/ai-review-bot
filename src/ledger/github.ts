@@ -153,6 +153,7 @@ interface ApiReview {
 	id: number;
 	body: string | null;
 	submitted_at: string | null;
+	user?: { login?: string } | null;
 }
 
 interface ApiComment {
@@ -270,6 +271,7 @@ export async function fetchLedgerEvidence(
 		pull: number;
 		commentPrefix: string;
 		reviewer: ReviewerId;
+		appSlug?: string;
 	},
 ): Promise<LedgerEvidence> {
 	const route = { owner: o.owner, repo: o.repo, pull_number: o.pull };
@@ -286,6 +288,8 @@ export async function fetchLedgerEvidence(
 				isOwnReview(r.body, {
 					commentPrefix: o.commentPrefix,
 					reviewer: o.reviewer,
+					appSlug: o.appSlug,
+					login: r.user?.login,
 				}),
 		)
 		.sort((a, b) => (a.submitted_at ?? "").localeCompare(b.submitted_at ?? ""));

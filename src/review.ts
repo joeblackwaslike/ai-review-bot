@@ -251,6 +251,8 @@ export interface ReviewContext {
 	changedFiles: number;
 	labels: string[];
 	commentPrefix: string;
+	/** The reviewer's GitHub App slug; when set, only reviews its `[bot]` account posted count as ours. */
+	appSlug?: string;
 	extraInstructions: string;
 	force: boolean;
 	reviewer: ReviewerId;
@@ -341,6 +343,7 @@ interface PullRequestReview {
 	id?: number;
 	body?: string | null;
 	state?: string;
+	user?: { login?: string } | null;
 }
 
 const STANDING_REVIEW_STATES = new Set([
@@ -2297,6 +2300,8 @@ async function buildReviewInner(
 		isOwnReview(review.body, {
 			commentPrefix: context.commentPrefix,
 			reviewer: context.reviewer,
+			appSlug: context.appSlug,
+			login: review.user?.login,
 		});
 
 	if (!context.force) {
@@ -2496,6 +2501,7 @@ async function buildReviewInner(
 			pull: context.pullNumber,
 			commentPrefix: context.commentPrefix,
 			reviewer: context.reviewer,
+			appSlug: context.appSlug,
 		});
 		return ledgerLoad;
 	};

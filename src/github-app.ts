@@ -27,6 +27,7 @@ import { resolveStaleThreads } from "./resolve-threads.js";
 import type { ReviewContext, ReviewDecision } from "./review.js";
 import { buildReview } from "./review.js";
 import { acquireReviewClaim, releaseReviewClaim } from "./review-claim.js";
+import { isOwnBotLogin } from "./review-metadata.js";
 import { legacyProviderOf, type ReviewerId } from "./reviewer-id.js";
 import {
 	getLiveReviewerAppConfig,
@@ -372,6 +373,7 @@ async function hasExistingComment(
 	repo: string,
 	pullNumber: number,
 	matcher: (existingBody: string) => boolean,
+	appSlug?: string,
 ): Promise<boolean> {
 	for (let page = 1; page <= HAS_EXISTING_COMMENT_MAX_PAGES; page++) {
 		// Only the request itself is best-effort — narrowed from wrapping the
@@ -404,7 +406,10 @@ async function hasExistingComment(
 			return false;
 		}
 		const comments = Array.isArray(existing.data)
-			? (existing.data as Array<{ body?: string | null }>)
+			? (existing.data as Array<{
+					body?: string | null;
+					user?: { login?: string } | null;
+				}>)
 			: [];
 		if (!Array.isArray(existing.data)) {
 			// Doesn't change the fail-open behavior (still returns false below,
@@ -419,7 +424,14 @@ async function hasExistingComment(
 				`hasExistingComment: non-array response for ${owner}/${repo}#${pullNumber} (page ${page}); treating as no comments on this page`,
 			);
 		}
-		if (comments.some((c) => c.body != null && matcher(c.body))) {
+		if (
+			comments.some(
+				(c) =>
+					c.body != null &&
+					isOwnBotLogin(c.user?.login, appSlug) &&
+					matcher(c.body),
+			)
+		) {
 			return true;
 		}
 		if (comments.length < HAS_EXISTING_COMMENT_PER_PAGE) {
@@ -515,8 +527,13 @@ export async function submitReviewDecision(
 		// docstring for why: the quotaProvider-derived label text can drift
 		// between retries for the same underlying condition.
 		if (
-			await hasExistingComment(octokit, owner, repo, pullNumber, (b) =>
-				b.includes(marker),
+			await hasExistingComment(
+				octokit,
+				owner,
+				repo,
+				pullNumber,
+				(b) => b.includes(marker),
+				config.appSlug,
 			)
 		) {
 			console.log("quota-exhausted comment already posted; not duplicating", {
@@ -568,6 +585,7 @@ export async function submitReviewDecision(
 				repo,
 				pullNumber,
 				rateLimitMatcher,
+				config.appSlug,
 			)
 		) {
 			console.log("rate-limit comment already posted; not duplicating", {
@@ -702,6 +720,7 @@ export async function submitReviewDecision(
 							provenance: review.commentProvenance,
 							summary: review.summary,
 							commentPrefix: config.reviewCommentPrefix,
+							appSlug: config.appSlug,
 							postCarrier: config.improveCarrierEnabled,
 							// Register the carrier for reaction polling; without
 							// this it invites ratings that nothing ever reads.
@@ -970,6 +989,7 @@ export async function maybeSubmitReview(args: {
 			changedFiles: pullRequest.changed_files,
 			labels: pullRequest.labels?.map((l) => l.name) ?? [],
 			commentPrefix: config.reviewCommentPrefix,
+			appSlug: config.appSlug,
 			extraInstructions,
 			force,
 			reviewer: config.reviewer,

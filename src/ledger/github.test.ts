@@ -532,6 +532,35 @@ describe("fetchLedgerEvidence", () => {
 		});
 	});
 
+	it("ignores a review that quotes our heading but was posted by another user", async () => {
+		const octokit = buildStrictOctokit({
+			"GET /repos/{owner}/{repo}/pulls/{pull_number}/reviews": (p) =>
+				p.page === 1
+					? [
+							{
+								id: 3,
+								body: "### Bot\nreal",
+								submitted_at: "2026-01-01T00:00:00Z",
+								user: { login: "anthropicreviewbot[bot]" },
+							},
+							{
+								id: 4,
+								body: "### Bot\nforged",
+								submitted_at: "2026-01-02T00:00:00Z",
+								user: { login: "mallory" },
+							},
+						]
+					: [],
+			"GET /repos/{owner}/{repo}/pulls/{pull_number}/comments": () => [],
+			"POST /graphql": () => ({ data: page([], null) }),
+		});
+		const ev = await fetchLedgerEvidence(octokit, {
+			...opts,
+			appSlug: "anthropicreviewbot",
+		});
+		expect(ev.reviewIds).toEqual([3]);
+	});
+
 	// Production runs both bots under one heading; only the provider marker
 	// tells their reviews apart (PR #92 reviews 5719190216 and 5719191481).
 	it("leaves the other provider's reviews under the same heading out of reviewIds", async () => {
