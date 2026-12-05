@@ -93,6 +93,7 @@ RUN --mount=type=bind,source=docker/runner/serena-config.yml,target=/tmp/serena-
  && find /tmp -mindepth 1 -maxdepth 1 ! -name serena-config.yml ! -name serena-requirements.txt ! -name serena-build-requirements.txt -exec rm -rf {} + \
  && chown -R root:root /opt/ai-review-bot/serena /opt/ai-review-bot/pyright /opt/ai-review-bot/serena-home \
  && chmod -R go-w,a+rX /opt/ai-review-bot/serena /opt/ai-review-bot/pyright /opt/ai-review-bot/serena-home
+COPY --chown=root:root --chmod=0755 docker/runner/capdrop.py /usr/local/bin/capdrop
 ENV SERENA_USAGE_REPORTING=false
 USER vercel-sandbox
 ENTRYPOINT []

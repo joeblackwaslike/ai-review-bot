@@ -137,6 +137,80 @@ describe("runner image tools", () => {
 	});
 });
 
+describe("runner image capability drop", () => {
+	const SERENA_PYTHON = "/opt/ai-review-bot/serena/bin/python";
+	const GRANT_CAPS = path.resolve(import.meta.dirname, "grant_caps.py");
+	const PROBE = [
+		"id -u",
+		'grep -E "^(CapEff|CapPrm|CapBnd|CapAmb|NoNewPrivs):" /proc/self/status',
+		"touch /opt/ai-review-bot/probe 2>/dev/null; echo opt=$?",
+		"touch /usr/local/bin/probe 2>/dev/null; echo bin=$?",
+		"touch /etc/probe 2>/dev/null; echo etc=$?",
+		"touch ~/probe 2>/dev/null; echo home=$?",
+		"git --version >/dev/null; echo git=$?",
+		"pnpm --version >/dev/null; echo pnpm=$?",
+	].join("; ");
+
+	function asLiveSandbox(command: string[]) {
+		return runDocker(
+			image,
+			[SERENA_PYTHON, "/verify/grant_caps.py", ...command],
+			{
+				user: "root",
+				dockerArgs: ["--cap-add", "ALL", "--entrypoint", ""],
+				mounts: [`${GRANT_CAPS}:/verify/grant_caps.py:ro`],
+			},
+		);
+	}
+
+	it("the harness reproduces a live sandbox: uid 1000 with every capability can write under opt", async () => {
+		const result = await asLiveSandbox(["/bin/bash", "-c", PROBE]);
+		expect(result.exitCode, result.stderr).toBe(0);
+		expect(result.stdout).toContain("1000\n");
+		expect(result.stdout).toMatch(/CapEff:\s+000001ffffffffff/);
+		expect(result.stdout).toContain("opt=0");
+		expect(result.stdout).toContain("etc=0");
+	});
+
+	it("capdrop leaves no capabilities, denies writes outside home, and keeps git and pnpm working", async () => {
+		const result = await asLiveSandbox(["capdrop", "/bin/bash", "-c", PROBE]);
+		expect(result.exitCode, result.stderr).toBe(0);
+		const lines = result.stdout
+			.trim()
+			.split("\n")
+			.map((line) => line.replace(/\s+/g, " "));
+		expect(lines).toEqual([
+			"1000",
+			"CapPrm: 0000000000000000",
+			"CapEff: 0000000000000000",
+			"CapBnd: 0000000000000000",
+			"CapAmb: 0000000000000000",
+			"NoNewPrivs: 1",
+			"opt=1",
+			"bin=1",
+			"etc=1",
+			"home=0",
+			"git=0",
+			"pnpm=0",
+		]);
+	});
+
+	it("capdrop also works for a user that never had capabilities", async () => {
+		const result = await bash(
+			"capdrop /bin/bash -c 'echo ok; grep NoNewPrivs /proc/self/status'",
+		);
+		expect(result.exitCode, result.stderr).toBe(0);
+		expect(result.stdout).toMatch(/ok\s+NoNewPrivs:\s+1/);
+	});
+
+	it("capdrop exits 64 without a command and 127 for a missing one", async () => {
+		const usage = await bash("capdrop; echo rc=$?");
+		expect(usage.stdout).toContain("rc=64");
+		const missing = await bash("capdrop /nonexistent; echo rc=$?");
+		expect(missing.stdout).toContain("rc=127");
+	});
+});
+
 describe("runner image serena", () => {
 	const HOME = "/opt/ai-review-bot/serena-home";
 	const TS_LS = `${HOME}/language_servers/static/TypeScriptLanguageServer/ts-lsp/node_modules`;
