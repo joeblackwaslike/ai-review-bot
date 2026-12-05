@@ -2,11 +2,13 @@ import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import {
+	FORBIDDEN_EXTERNALS,
+	FORBIDDEN_PACKAGES,
+	forbiddenImports,
+} from "./forbidden-imports.js";
 
 const ENTRY = resolve(import.meta.dirname, "../src/sandbox-job/entry.ts");
-const FORBIDDEN = ["@vercel/sandbox", "octokit", "@octokit/*"];
-const FORBIDDEN_IMPORT =
-	/\bfrom\s*["'](?:@vercel\/sandbox|octokit|@octokit\/[^"']+)["']/;
 const HASH_CHARS = 12;
 
 const { values } = parseArgs({
@@ -17,7 +19,7 @@ const build = await Bun.build({
 	entrypoints: [ENTRY],
 	target: "node",
 	format: "esm",
-	external: FORBIDDEN,
+	external: FORBIDDEN_EXTERNALS,
 });
 const [output] = build.outputs;
 if (!build.success || !output) {
@@ -26,9 +28,9 @@ if (!build.success || !output) {
 }
 
 const source = await output.text();
-if (FORBIDDEN_IMPORT.test(source)) {
+if (forbiddenImports(source).length > 0) {
 	console.error(
-		`the job bundle imports a package the sandbox must not hold: ${FORBIDDEN.join(", ")}`,
+		`the job bundle imports a package the sandbox must not hold: ${FORBIDDEN_PACKAGES.join(", ")}`,
 	);
 	process.exit(1);
 }

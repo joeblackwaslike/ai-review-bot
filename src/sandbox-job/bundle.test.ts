@@ -5,12 +5,12 @@ import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { forbiddenImports } from "../../scripts/forbidden-imports.js";
 
 const run = promisify(execFile);
 const SCRIPT = fileURLToPath(
 	new URL("../../scripts/bundle-job.ts", import.meta.url),
 );
-const FORBIDDEN = /["'](?:@vercel\/sandbox|octokit|@octokit\/[^"']+)["']/;
 
 let outdir: string;
 let bundlePath: string;
@@ -35,7 +35,7 @@ describe("bundle-job", () => {
 	});
 
 	it("imports nothing from @vercel/sandbox or Octokit", () => {
-		expect(source).not.toMatch(FORBIDDEN);
+		expect(forbiddenImports(source)).toEqual([]);
 	});
 
 	it("is a single self-contained module that starts under node", async () => {
@@ -61,4 +61,33 @@ describe("bundle-job", () => {
 			await rm(second, { recursive: true, force: true });
 		}
 	}, 90_000);
+});
+
+describe("forbiddenImports", () => {
+	it.each([
+		'import { Octokit } from "octokit";',
+		"import { Octokit } from 'octokit';",
+		'import "octokit";',
+		'import"octokit";',
+		'const m = await import("octokit");',
+		'const m = import(\n  "@vercel/sandbox"\n);',
+		'const m = require("@octokit/rest");',
+		'export * from "@octokit/core";',
+		'import { Sandbox } from "@vercel/sandbox";',
+		'import x from "@vercel/sandbox/dist/index.js";',
+		'import x from "octokit/webhooks";',
+		'import*as o from"octokit";',
+	])("finds %j", (code) => {
+		expect(forbiddenImports(code)).toHaveLength(1);
+	});
+
+	it.each([
+		'import { x } from "node:fs";',
+		'import { x } from "./octokit.js";',
+		'import { x } from "octokit-like";',
+		'const a = "octokit";',
+		'import x from "@vercel/functions";',
+	])("ignores %j", (code) => {
+		expect(forbiddenImports(code)).toEqual([]);
+	});
 });
