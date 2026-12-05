@@ -85,6 +85,22 @@ describe("renderSandboxDecision", () => {
 		expect(decision.resolvedFindings).toBeUndefined();
 	});
 
+	it("sanitizes the agent name it prints", () => {
+		const decision = renderSandboxDecision(
+			[
+				finding({
+					path: null,
+					line: null,
+					agent: "@octocat ![x](https://e.test/a.png)",
+				}),
+			],
+			trusted,
+		);
+
+		expect(decision.body).not.toMatch(/@[A-Za-z]/);
+		expect(decision.body).not.toContain("e.test");
+	});
+
 	it("never says APPROVE or requests changes", () => {
 		const decision = renderSandboxDecision([], trusted);
 

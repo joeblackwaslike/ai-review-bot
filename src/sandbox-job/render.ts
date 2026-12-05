@@ -5,6 +5,7 @@ import {
 } from "../review.js";
 import type { ReviewerId } from "../reviewer-id.js";
 import type { Finding } from "./protocol.js";
+import { sanitizeText } from "./sanitize.js";
 
 /** Facts the orchestrator holds itself. The sandbox supplies none of them. */
 export interface TrustedInputs {
@@ -61,7 +62,11 @@ export function renderSandboxDecision(
 		`### ${trusted.commentPrefix}`,
 		summary,
 		...(general.length > 0
-			? [general.map((f) => `- ${line(f)} (${f.agent})`).join("\n")]
+			? [
+					general
+						.map((f) => `- ${line(f)} (${sanitizeText(f.agent)})`)
+						.join("\n"),
+				]
 			: []),
 		[
 			`<!-- ai-review:sha=${trusted.headSha} -->`,

@@ -156,6 +156,34 @@ describe("validateFindings", () => {
 		expect(out.accepted[0]?.text.length).toBeLessThanOrEqual(50);
 	});
 
+	it("bounds the final text even when escaping makes it longer", () => {
+		const limits = { ...DEFAULT_LIMITS, maxTextChars: 50 };
+		const out = validateFindings(
+			file([
+				finding({ text: "<".repeat(50) }),
+				finding({ text: "&".repeat(50) }),
+			]),
+			trusted,
+			limits,
+		);
+
+		expect(out.accepted).toHaveLength(2);
+		for (const accepted of out.accepted) {
+			expect(accepted.text.length).toBeLessThanOrEqual(50);
+		}
+	});
+
+	it("does not cut a surrogate pair in half", () => {
+		const limits = { ...DEFAULT_LIMITS, maxTextChars: 5 };
+		const out = validateFindings(
+			file([finding({ text: "abcd\u{1F600}" })]),
+			trusted,
+			limits,
+		);
+
+		expect(out.accepted[0]?.text).toBe("abcd");
+	});
+
 	it("allows a general finding with no anchor", () => {
 		const out = validateFindings(
 			file([finding({ path: null, line: null })]),

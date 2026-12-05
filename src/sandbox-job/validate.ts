@@ -39,6 +39,12 @@ export function parseFindingsJson(raw: string, limits: Limits): unknown {
 	}
 }
 
+function capText(text: string, max: number): string {
+	const cut = text.slice(0, max);
+	const last = cut.charCodeAt(cut.length - 1);
+	return last >= 0xd800 && last <= 0xdbff ? cut.slice(0, -1) : cut;
+}
+
 function anchored(finding: Finding, trusted: TrustedDiff): boolean {
 	if (finding.path === null && finding.line === null) return true;
 	if (finding.path === null || finding.line === null) return false;
@@ -73,7 +79,10 @@ export function validateFindings(
 		if (!anchored(finding, trusted)) continue;
 		accepted.push({
 			...finding,
-			text: sanitizeText(finding.text.slice(0, limits.maxTextChars)),
+			text: capText(
+				sanitizeText(finding.text.slice(0, limits.maxTextChars)),
+				limits.maxTextChars,
+			),
 		});
 	}
 	if (submitted.length > 0 && accepted.length === 0) {
