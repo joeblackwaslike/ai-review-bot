@@ -54,6 +54,12 @@ describe("review claim", () => {
 	])("refuses a TTL of %s before touching Redis, leaving an owned claim intact", async (ttl) => {
 		const kv = createFakeKv();
 		await acquireReviewClaim(kv, KEY, "run-a", 60);
+		const calls = [
+			vi.spyOn(kv, "setNx"),
+			vi.spyOn(kv, "eval"),
+			vi.spyOn(kv, "set"),
+			vi.spyOn(kv, "get"),
+		];
 		for (const options of [{}, { resume: true }]) {
 			await expect(
 				acquireReviewClaim(kv, KEY, "run-a", ttl, options),
@@ -62,6 +68,7 @@ describe("review claim", () => {
 		await expect(renewReviewClaim(kv, KEY, "run-a", ttl)).rejects.toThrow(
 			/TTL/,
 		);
+		for (const spy of calls) expect(spy).not.toHaveBeenCalled();
 		expect(JSON.parse((await kv.get(KEY)) as string).runId).toBe("run-a");
 	});
 
