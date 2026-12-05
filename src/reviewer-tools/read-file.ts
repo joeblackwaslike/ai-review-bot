@@ -1,5 +1,6 @@
 import { paginateWindow } from "./paging.js";
 import { normalizeRepoPath } from "./paths.js";
+import { containsSecret, isSensitivePath } from "./sensitive-paths.js";
 import type {
 	BlobReader,
 	BlobResult,
@@ -154,7 +155,7 @@ export async function readFile(
 	const normalized = normalizeRepoPath(input.path);
 	if (!("ok" in normalized)) return normalized;
 	const path = normalized.path;
-	if (env.ws.excluded(path)) return excludedError();
+	if (env.ws.excluded(path) || isSensitivePath(path)) return excludedError();
 
 	let blob: BlobResult;
 	let renamedFrom: string | undefined;
@@ -163,7 +164,9 @@ export async function readFile(
 		if (blob.kind === "missing" && input.ref === "base") {
 			const old = env.ws.renamedFrom(path);
 			if (old !== undefined) {
-				if (env.ws.excluded(old)) return excludedError();
+				if (env.ws.excluded(old) || isSensitivePath(old)) {
+					return excludedError();
+				}
 				const oldBlob = await env.blobs.read("base", old, env.signal);
 				if (oldBlob.kind === "text") {
 					blob = oldBlob;
@@ -185,6 +188,7 @@ export async function readFile(
 		};
 	}
 	if (blob.kind !== "text") return fileError(blob);
+	if (containsSecret(blob.text)) return excludedError();
 
 	const cut = new Set<number>();
 	let offset = input.offset;

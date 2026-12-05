@@ -1,7 +1,14 @@
 import { spawn } from "node:child_process";
+import { readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
 import { isolatedEnv } from "./git-env.js";
 import { paginate } from "./paging.js";
 import { safeGlob } from "./paths.js";
+import {
+	bytesHoldSecret,
+	containsSecret,
+	isSensitivePath,
+} from "./sensitive-paths.js";
 import type { Page, Ref, Site, ToolError, Workspace } from "./types.js";
 
 const DEFAULT_LIMIT = 25;
@@ -10,6 +17,8 @@ const MAX_MATCHES = 5000;
 const MAX_LINE_CHARS = 500;
 const MAX_PER_FILE = 20;
 const MAX_STDERR_BYTES = 8 * 1024;
+const MAX_SCAN_BYTES = 1024 * 1024;
+const MAX_LISTED_FAILURES = 5;
 const MAX_JSON_LINE_CHARS = 1024 * 1024;
 const SEARCH_TIMEOUT_MS = 30_000;
 const BAD_ARGS_PATTERN =
@@ -44,6 +53,7 @@ interface RgOutcome {
 	aborted: boolean;
 	skippedPaths: number;
 	skippedLines: number;
+	scan: Map<string, ScanVerdict>;
 }
 
 const toolFailed = (message: string, detail?: string): ToolError =>
@@ -82,6 +92,7 @@ function parseMatch(raw: string): Site | "skipped" | undefined {
 			? ""
 			: Buffer.from(lines.bytes, "base64").toString("utf8"));
 	const text = raw_text.replace(/\r?\n$/, "");
+	if (containsSecret(text)) return undefined;
 	return { path: path.text, line, context: cut(text) };
 }
 
@@ -120,6 +131,51 @@ function splitLines(
 	return { write, end };
 }
 
+type ScanVerdict = "clean" | "secret" | "large" | { failed: string };
+
+function scanFile(
+	cwd: string,
+	path: string,
+	cache: Map<string, ScanVerdict>,
+): ScanVerdict {
+	const known = cache.get(path);
+	if (known !== undefined) return known;
+	let verdict: ScanVerdict;
+	try {
+		const full = join(cwd, path);
+		if (statSync(full).size > MAX_SCAN_BYTES) verdict = "large";
+		else verdict = bytesHoldSecret(readFileSync(full)) ? "secret" : "clean";
+	} catch (err) {
+		const code = (err as NodeJS.ErrnoException).code ?? "UNKNOWN";
+		verdict = code === "ENOENT" ? "clean" : { failed: code };
+	}
+	cache.set(path, verdict);
+	return verdict;
+}
+
+function scanNotes(scan: Map<string, ScanVerdict>): string[] {
+	const large = [...scan.values()].filter((v) => v === "large").length;
+	const failed = [...scan].filter(
+		(e): e is [string, { failed: string }] => typeof e[1] === "object",
+	);
+	const notes: string[] = [];
+	if (large > 0) notes.push(`${large} files skipped: over 1 MiB, not scanned`);
+	if (failed.length > 0) {
+		const listed = failed
+			.slice(0, MAX_LISTED_FAILURES)
+			.map(([path, e]) => `${e.failed}: ${path}`)
+			.join(", ");
+		const more =
+			failed.length > MAX_LISTED_FAILURES
+				? `, and ${failed.length - MAX_LISTED_FAILURES} more`
+				: "";
+		notes.push(
+			`${failed.length} files skipped: could not be scanned (${listed}${more})`,
+		);
+	}
+	return notes;
+}
+
 function runRipgrep(
 	args: string[],
 	cwd: string,
@@ -135,6 +191,7 @@ function runRipgrep(
 			stdio: ["ignore", "pipe", "pipe"],
 		});
 		const matches: Site[] = [];
+		const scan = new Map<string, ScanVerdict>();
 		let capped = false;
 		let stderr = "";
 		let skippedPaths = 0;
@@ -152,7 +209,10 @@ function runRipgrep(
 					skippedPaths++;
 					return;
 				}
-				if (!match || excluded(match.path)) return;
+				if (!match || excluded(match.path) || isSensitivePath(match.path)) {
+					return;
+				}
+				if (scanFile(cwd, match.path, scan) !== "clean") return;
 				if (matches.length >= MAX_MATCHES) {
 					capped = true;
 					child.kill();
@@ -181,6 +241,7 @@ function runRipgrep(
 					aborted: true,
 					skippedPaths,
 					skippedLines,
+					scan,
 				});
 				return;
 			}
@@ -195,6 +256,7 @@ function runRipgrep(
 				aborted: false,
 				skippedPaths,
 				skippedLines,
+				scan,
 			});
 		});
 	});
@@ -313,6 +375,7 @@ export async function searchAll(
 	if (outcome.skippedLines > 0) {
 		notes.push(`${outcome.skippedLines} lines skipped: longer than 1 MiB`);
 	}
+	notes.push(...scanNotes(outcome.scan));
 	if (outcome.skippedPaths > 0) {
 		notes.push(
 			`${outcome.skippedPaths} matches skipped: path is not valid UTF-8`,

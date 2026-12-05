@@ -756,3 +756,80 @@ describe("readFile on newline-heavy files", () => {
 		expect((page as { items: { n: number }[] }).items[0]?.n).toBe(1_000_001);
 	});
 });
+
+describe("readFile sensitive paths", () => {
+	it("refuses a sensitive path without returning content", async () => {
+		const { env } = await setup({ ".env": "TOKEN=abc\n", "env.ts": "x\n" });
+		const nested = await readFile(env, { path: "apps/.env", ref: "head" });
+		expect(nested).toEqual({
+			error: "excluded",
+			message: "path is excluded from this review",
+		});
+		const direct = await readFile(env, { path: ".env", ref: "head" });
+		expect("error" in direct && direct.error).toBe("excluded");
+		const fine = await readFile(env, { path: "env.ts", ref: "head" });
+		expect("error" in fine).toBe(false);
+	});
+
+	it("refuses a normally named file that contains a private key block", async () => {
+		const { env } = await setup({
+			"notes.txt": "intro\n-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n",
+		});
+		const result = await readFile(env, { path: "notes.txt", ref: "head" });
+		expect(result).toEqual({
+			error: "excluded",
+			message: "path is excluded from this review",
+		});
+	});
+
+	it("returns no text for a BOM-marked UTF-16 file holding a private key", async () => {
+		const pem = "-----BEGIN RSA PRIVATE KEY-----\nAAAA\n";
+		const { env } = await setup({
+			"config.txt": Buffer.concat([
+				Buffer.from([0xff, 0xfe]),
+				Buffer.from(pem, "utf16le"),
+			]),
+		});
+		const result = await readFile(env, { path: "config.txt", ref: "head" });
+		expect("error" in result && result.error).toBe("binary");
+	});
+
+	it("refuses ref base for a sensitive path", async () => {
+		const { env } = await setup({ id_rsa: "KEY\n" });
+		const result = await readFile(env, { path: "id_rsa", ref: "base" });
+		expect("error" in result && result.error).toBe("excluded");
+	});
+
+	it("refuses a sensitive rename source without reading it", async () => {
+		const reads: string[] = [];
+		const blobs: BlobReader = {
+			read: async (_ref, path) => {
+				reads.push(path);
+				return path === ".env"
+					? { kind: "text", text: "TOKEN=abc\n", bytes: 10 }
+					: { kind: "missing" };
+			},
+		};
+		const result = await readFile(
+			{
+				blobs,
+				ws: workspace({
+					renamedFrom: (p) => (p === "config.txt" ? ".env" : undefined),
+				}),
+			},
+			{ path: "config.txt", ref: "base" },
+		);
+		expect("error" in result && result.error).toBe("excluded");
+		expect(reads).toEqual(["config.txt"]);
+	});
+
+	it("pins symlink-as-text: a symlink to a sensitive file reads as its target path, never its content", async () => {
+		const { env } = await setup(
+			{ ".env": "TOKEN=abc\n" },
+			{ symlinks: { "link.txt": ".env" } },
+		);
+		const link = await readFile(env, { path: "link.txt", ref: "head" });
+		if ("error" in link) throw new Error(link.message);
+		expect(link.items.map((i) => i.text)).toEqual([".env"]);
+	});
+});

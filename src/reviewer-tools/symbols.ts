@@ -17,6 +17,7 @@ import {
 	safeGlob,
 } from "./paths.js";
 import { perFile, searchAll } from "./search.js";
+import { containsSecret, isSensitivePath } from "./sensitive-paths.js";
 import type {
 	BlobReader,
 	Declaration,
@@ -183,7 +184,14 @@ async function insideHead<T extends { path: string }>(
 			dropped.invalid++;
 			continue;
 		}
-		if (env.ws.excluded(norm.path)) {
+		const holdsToken = Object.values(item).some(
+			(v) => typeof v === "string" && containsSecret(v),
+		);
+		if (
+			env.ws.excluded(norm.path) ||
+			isSensitivePath(norm.path) ||
+			holdsToken
+		) {
 			dropped.excluded++;
 			continue;
 		}
@@ -279,7 +287,9 @@ async function withSources(
 		let file = loaded.get(d.path);
 		if (file === undefined) {
 			const blob = await env.reader.read("head", d.path, env.signal);
-			if (blob.kind === "text") {
+			if (blob.kind === "text" && containsSecret(blob.text)) {
+				file = { unavailable: "excluded" };
+			} else if (blob.kind === "text") {
 				const lines = blob.text.split(/\r?\n/);
 				if (lines.at(-1) === "") lines.pop();
 				file = { lines };
@@ -322,7 +332,7 @@ export async function symbolsOverview(
 	if (badRefError) return badRefError;
 	const norm = normalizeRepoPath(input.path);
 	if (!("ok" in norm)) return norm;
-	if (env.ws.excluded(norm.path)) {
+	if (env.ws.excluded(norm.path) || isSensitivePath(norm.path)) {
 		return fail("excluded", `${norm.path} is excluded from review`);
 	}
 	const lang = languageOf(norm.path);

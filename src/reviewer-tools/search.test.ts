@@ -82,6 +82,146 @@ describe("search", () => {
 		expect(Math.min(...counts)).toBe(6);
 	});
 
+	it("omits sensitive files from results", async () => {
+		const { env } = await setup({
+			".env": "needle=secret\n",
+			"deploy/id_rsa": "needle\n",
+			"src/env.ts": "const needle = 1;\n",
+		});
+		const page = await ok(search(env, { pattern: "needle", ref: "head" }));
+		expect(page.items.map((i) => i.path)).toEqual(["src/env.ts"]);
+		expect(page.per_file).toEqual({ "src/env.ts": 1 });
+	});
+
+	it("omits a sensitive file even when the glob targets it", async () => {
+		const { env } = await setup({
+			".env": "needle=secret\n",
+			"src/env.ts": "const needle = 1;\n",
+		});
+		const page = await ok(
+			search(env, { pattern: "needle", ref: "head", glob: ".env" }),
+		);
+		expect(page.items).toEqual([]);
+		const all = await ok(
+			search(env, { pattern: "needle", ref: "head", glob: "**/.env*" }),
+		);
+		expect(all.items).toEqual([]);
+	});
+
+	it("pins --no-follow: a symlink to a sensitive file is not searched through", async () => {
+		const linked = await makeFixtureRepo(
+			{ ".env": "needle=secret\n", "keep.txt": "needle\n" },
+			{ symlinks: { "alias.txt": ".env" } },
+		);
+		dirs.push(linked.dir);
+		const ws: Workspace = {
+			headRoot: linked.dir,
+			baseRoot: async () => linked.dir,
+			renamedFrom: () => undefined,
+			excluded: () => false,
+			skippedPaths: [],
+			trusted: true,
+		};
+		const page = await ok(search({ ws }, { pattern: "needle", ref: "head" }));
+		expect(page.items.map((i) => i.path)).toEqual(["keep.txt"]);
+	});
+
+	it("drops a file that holds a credential before counting its matches", async () => {
+		const { env } = await setup({
+			"notes.txt": `needle -----BEGIN RSA PRIVATE KEY-----\nneedle ghp_${"a".repeat(30)}\nneedle fine\n`,
+			"ok.txt": "needle fine\n",
+		});
+		const page = await ok(search(env, { pattern: "needle", ref: "head" }));
+		expect(page.items.map((i) => i.path)).toEqual(["ok.txt"]);
+		expect(page.total).toBe(1);
+	});
+
+	it("drops every match from a file that holds a private key block", async () => {
+		const body = "A".repeat(64);
+		const { env } = await setup({
+			"config.txt": `-----BEGIN RSA PRIVATE KEY-----\n${body}\n${body}\n-----END RSA PRIVATE KEY-----\n`,
+			"ok.txt": `${"B".repeat(64)}\nplain\n`,
+		});
+		const any = await ok(search(env, { pattern: ".", ref: "head" }));
+		expect(any.items.map((i) => i.path)).toEqual(["ok.txt", "ok.txt"]);
+		expect(any.total).toBe(2);
+		const b64 = await ok(
+			search(env, { pattern: "^[A-Za-z0-9+/=]{64}$", ref: "head" }),
+		);
+		expect(b64.items.map((i) => i.path)).toEqual(["ok.txt"]);
+		expect(b64.per_file).toEqual({ "ok.txt": 1 });
+	});
+
+	it("drops every match from a file over 1 MiB without reading it", async () => {
+		const { env } = await setup({
+			"big.txt": `needle\n${"x".repeat(1024 * 1024)}\n`,
+			"ok.txt": "needle\n",
+		});
+		const page = await ok(search(env, { pattern: "needle", ref: "head" }));
+		expect(page.items.map((i) => i.path)).toEqual(["ok.txt"]);
+		expect(page.total).toBe(1);
+	});
+
+	it("reports an over-1-MiB file separately from a failed scan", async () => {
+		const { env } = await setup({
+			"big.txt": `needle\n${"x".repeat(1024 * 1024)}\n`,
+			"ok.txt": "needle\n",
+		});
+		const page = await ok(search(env, { pattern: "needle", ref: "head" }));
+		expect(page.notes).toContain("1 files skipped: over 1 MiB, not scanned");
+		expect(page.notes.some((n) => n.includes("could not be scanned"))).toBe(
+			false,
+		);
+	});
+
+	it("stays silent about a file dropped for holding a secret", async () => {
+		const { env } = await setup({
+			"k.txt": `needle -----BEGIN RSA PRIVATE KEY-----\n`,
+			"ok.txt": "needle\n",
+		});
+		const page = await ok(search(env, { pattern: "needle", ref: "head" }));
+		expect(page.notes.some((n) => n.includes("skipped"))).toBe(false);
+	});
+
+	describe("UTF-16 files", () => {
+		const body = "A".repeat(64);
+		const pem = `-----BEGIN RSA PRIVATE KEY-----\n${body}\n-----END RSA PRIVATE KEY-----\n`;
+		const le = (text: string) =>
+			Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, "utf16le")]);
+		const be = (text: string) => {
+			const swapped = Buffer.from(text, "utf16le").swap16();
+			return Buffer.concat([Buffer.from([0xfe, 0xff]), swapped]);
+		};
+
+		for (const [label, encode] of [
+			["LE", le],
+			["BE", be],
+		] as const) {
+			it(`drops matches from a BOM-marked UTF-16${label} file holding a private key`, async () => {
+				const repo = await makeFixtureRepo({
+					"config.txt": encode(pem),
+					"ok.txt": `${"B".repeat(64)}\n`,
+				});
+				dirs.push(repo.dir);
+				const { env } = await setup({}, { headRoot: repo.dir });
+				for (const pattern of ["^[A-Za-z0-9+/=]{64}$", "."]) {
+					const page = await ok(search(env, { pattern, ref: "head" }));
+					expect(page.items.map((i) => i.path)).toEqual(["ok.txt"]);
+				}
+			});
+
+			it(`still returns matches from a UTF-16${label} file with no secret`, async () => {
+				const repo = await makeFixtureRepo({
+					"plain.txt": encode("needle in utf16\n"),
+				});
+				dirs.push(repo.dir);
+				const { env } = await setup({}, { headRoot: repo.dir });
+				const page = await ok(search(env, { pattern: "needle", ref: "head" }));
+				expect(page.items.map((i) => i.path)).toEqual(["plain.txt"]);
+			});
+		}
+	});
+
 	it("finds a tracked file that a .gitignore lists", async () => {
 		const { env } = await setup({
 			".gitignore": "hidden.txt\n",

@@ -9,6 +9,7 @@ import {
 import { normalizeRepoPath } from "./paths.js";
 import { readFile } from "./read-file.js";
 import { search } from "./search.js";
+import { withoutSensitive } from "./sensitive-paths.js";
 import { findReferences, findSymbol, symbolsOverview } from "./symbols.js";
 import type {
 	BlobReader,
@@ -212,11 +213,12 @@ export function createReviewerTools(env: ToolEnv): {
 	let counter = 0;
 	let refunds = 0;
 	const idPrefix = randomBytes(4).toString("hex");
+	const blobs = () => withoutSensitive(env.blobs);
 
 	const symbolEnv = (signal: AbortSignal) => ({
 		ws: env.ws,
 		backend: env.symbols,
-		reader: env.blobs,
+		reader: blobs(),
 		signal,
 		semanticLanguages: env.semanticLanguages,
 	});
@@ -227,7 +229,7 @@ export function createReviewerTools(env: ToolEnv): {
 	> = {
 		read_file: (input, signal, ctx) =>
 			readFile(
-				{ blobs: tracingReader(env.blobs, ctx), ws: env.ws, signal },
+				{ blobs: tracingReader(blobs(), ctx), ws: env.ws, signal },
 				input,
 			),
 		search: (input, signal) => search({ ws: env.ws, signal }, input),

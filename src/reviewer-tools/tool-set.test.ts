@@ -605,6 +605,154 @@ describe("base-side inner timeout", () => {
 	});
 });
 
+describe("sensitive paths", () => {
+	it("drops declarations in sensitive files and never reads them", async () => {
+		const files = {
+			"a.ts": "export const x = 1;\n",
+			"config/secrets.yaml": "x: 1\n",
+			"a/id_rsa": "KEY\n",
+		};
+		const repo = await makeFixtureRepo(files);
+		dirs.push(repo.dir);
+		const inner = gitShowReader(repo.dir, repo);
+		const reads: string[] = [];
+		const decl = (path: string) => ({
+			name: "x",
+			path,
+			line: 1,
+			end: 1,
+			kind: "const",
+		});
+		const set = createReviewerTools({
+			blobs: {
+				read: (ref, path, signal) => {
+					reads.push(path);
+					return inner.read(ref, path, signal);
+				},
+			},
+			ws: {
+				headRoot: repo.dir,
+				baseRoot: async () => repo.dir,
+				renamedFrom: () => undefined,
+				excluded: () => false,
+				skippedPaths: [],
+				trusted: true,
+			},
+			symbols: {
+				...backend,
+				find: async () => [
+					decl("a.ts"),
+					decl("config/secrets.yaml"),
+					decl("a/id_rsa"),
+				],
+			},
+		});
+		const out = await call(set, "find_symbol", { name: "x", ref: "head" });
+		expect((out.items as { path: string }[]).map((i) => i.path)).toEqual([
+			"a.ts",
+		]);
+		expect(reads).toEqual(["a.ts"]);
+		const overview = await call(set, "symbols_overview", {
+			path: "a/id_rsa",
+			ref: "head",
+		});
+		expect(overview.error).toBe("excluded");
+		expect(reads).toEqual(["a.ts"]);
+	});
+});
+
+describe("find_symbol source backstop", () => {
+	it("returns no source for a declaration in a file that holds a token", async () => {
+		const repo = await makeFixtureRepo({
+			"cfg.ts": `export const x = "ghp_${"a".repeat(30)}";\n`,
+		});
+		dirs.push(repo.dir);
+		const set = createReviewerTools({
+			blobs: gitShowReader(repo.dir, repo),
+			ws: {
+				headRoot: repo.dir,
+				baseRoot: async () => repo.dir,
+				renamedFrom: () => undefined,
+				excluded: () => false,
+				skippedPaths: [],
+				trusted: true,
+			},
+			symbols: {
+				...backend,
+				find: async () => [
+					{ name: "x", path: "cfg.ts", line: 1, end: 1, kind: "const" },
+				],
+			},
+		});
+		const out = await call(set, "find_symbol", { name: "x", ref: "head" });
+		expect(JSON.stringify(out)).not.toContain("ghp_");
+		expect(JSON.stringify(out)).toContain("source unavailable");
+	});
+});
+
+describe("semantic backend text backstop", () => {
+	const token = `ghp_${"a".repeat(30)}`;
+	const setupWith = async (symbols: SymbolBackend) => {
+		const repo = await makeFixtureRepo({ "a.ts": "export const x = 1;\n" });
+		dirs.push(repo.dir);
+		return createReviewerTools({
+			blobs: gitShowReader(repo.dir, repo),
+			ws: {
+				headRoot: repo.dir,
+				baseRoot: async () => repo.dir,
+				renamedFrom: () => undefined,
+				excluded: () => false,
+				skippedPaths: [],
+				trusted: true,
+			},
+			symbols,
+		});
+	};
+
+	it("drops declarations whose name holds a token", async () => {
+		const decl = (name: string) => ({
+			name,
+			path: "a.ts",
+			line: 1,
+			end: 1,
+			kind: "const",
+		});
+		const set = await setupWith({
+			...backend,
+			symbols: async () => [decl(token), decl("fine")],
+			find: async () => [decl(token), decl("x")],
+		});
+		const overview = await call(set, "symbols_overview", {
+			path: "a.ts",
+			ref: "head",
+		});
+		expect(JSON.stringify(overview)).not.toContain("ghp_");
+		expect((overview.items as unknown[]).length).toBe(1);
+		const found = await call(set, "find_symbol", { name: "x", ref: "head" });
+		expect(JSON.stringify(found)).not.toContain("ghp_");
+	});
+
+	it("drops references whose context holds a token", async () => {
+		const set = await setupWith({
+			...backend,
+			find: async () => [
+				{ name: "x", path: "a.ts", line: 1, end: 1, kind: "const" },
+			],
+			references: async () => [
+				{ path: "a.ts", line: 1, context: `use(${token})` },
+				{ path: "a.ts", line: 1, context: "use(x)" },
+			],
+		});
+		const out = await call(set, "find_references", {
+			name: "x",
+			ref: "head",
+			path: "a.ts",
+		});
+		expect(JSON.stringify(out)).not.toContain("ghp_");
+		expect((out.items as unknown[]).length).toBe(1);
+	});
+});
+
 describe("reader signal", () => {
 	it("aborts the signal handed to the blob reader when the call times out", async () => {
 		let seen: AbortSignal | undefined;
