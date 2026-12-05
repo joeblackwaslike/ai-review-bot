@@ -9,6 +9,7 @@ import {
 	type PackInputFile,
 	packDiff,
 } from "./diff-pack.js";
+import { embeddedText } from "./embedded-files.js";
 import { SYMBOL_TOOL_NAMES } from "./reviewer-tools/tool-set.js";
 
 const skillsDir = fileURLToPath(new URL("../skills", import.meta.url));
@@ -21,7 +22,10 @@ export function stripFrontmatter(raw: string): string {
 }
 
 function loadSkill(relativePath: string): string {
-	return stripFrontmatter(readFileSync(`${skillsDir}/${relativePath}`, "utf8"));
+	return stripFrontmatter(
+		embeddedText(`skills/${relativePath}`) ??
+			readFileSync(`${skillsDir}/${relativePath}`, "utf8"),
+	);
 }
 
 export interface PromptContext {

@@ -22,7 +22,16 @@ const writes = vi.hoisted(() => ({
 	findingsAtDone: false,
 	failDone: false,
 	failWrite: false,
+	uuid: undefined as string | undefined,
 }));
+
+vi.mock("node:crypto", async (importOriginal) => {
+	const real = await importOriginal<typeof import("node:crypto")>();
+	return {
+		...real,
+		randomUUID: () => writes.uuid ?? real.randomUUID(),
+	};
+});
 
 vi.mock("node:fs/promises", async (importOriginal) => {
 	const real = await importOriginal<typeof import("node:fs/promises")>();
@@ -32,6 +41,17 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 		dirname: dir,
 		join: joined,
 	} = await import("node:path");
+	const join_status = (jobDir: string): string => {
+		try {
+			return (
+				JSON.parse(read(joined(jobDir, "status.json"), "utf8")) as {
+					state: string;
+				}
+			).state;
+		} catch {
+			return "none";
+		}
+	};
 	return {
 		...real,
 		writeFile: async (
@@ -44,6 +64,13 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 				throw new Error("disk full");
 			}
 			return real.writeFile(path, data, options);
+		},
+		rm: async (path: string, options: Parameters<typeof real.rm>[1]) => {
+			if (base(String(path)) === "findings.json") {
+				const status = join_status(dir(String(path)));
+				writes.order.push(`rm:findings.json(status ${status})`);
+			}
+			return real.rm(path, options);
 		},
 		rename: async (from: string, to: string) => {
 			const name = base(to);
@@ -92,7 +119,12 @@ let jobDir: string;
 const input = (over: Record<string, unknown> = {}) => ({
 	version: 1,
 	runId: "run1",
-	pr: { number: 7, headSha: "a".repeat(40), baseSha: "b".repeat(40) },
+	pr: {
+		number: 7,
+		headSha: "a".repeat(40),
+		baseSha: "b".repeat(40),
+		trusted: true,
+	},
 	repo: {
 		id: 1,
 		url: "https://github.com/o/r.git",
@@ -123,6 +155,7 @@ beforeEach(async () => {
 	writes.findingsAtDone = false;
 	writes.failDone = false;
 	writes.failWrite = false;
+	writes.uuid = undefined;
 	jobDir = join(root, "jobs", "run1");
 	await mkdir(jobDir, { recursive: true });
 });
@@ -164,6 +197,7 @@ describe("main", () => {
 
 		expect(writes.order).toEqual([
 			"status.json:running",
+			"rm:findings.json(status running)",
 			"findings.json",
 			"status.json:done",
 		]);
@@ -336,15 +370,58 @@ describe("main", () => {
 		expect(await readJson("status.json")).toMatchObject({ state: "failed" });
 	});
 
-	it("never writes through a planted temp file", async () => {
+	it("never writes through a link planted at the temp path", async () => {
 		await writeInput(input());
 		const victim = join(root, "victim");
 		await writeFile(victim, "keep");
-		await symlink(victim, join(jobDir, `.status.json.${process.pid}.tmp`));
+		writes.uuid = "planted";
+		await symlink(victim, join(jobDir, ".status.json.planted.tmp"));
+
+		await expect(
+			main(jobDir, root, { runStage: async () => reviewed }),
+		).rejects.toThrow();
+
+		expect(await readFile(victim, "utf8")).toBe("keep");
+	});
+
+	it("writes status through a temp file and a rename, never in place", async () => {
+		await writeInput(input());
 
 		await main(jobDir, root, { runStage: async () => reviewed });
 
-		expect(await readFile(victim, "utf8")).toBe("keep");
+		expect(writes.order.filter((n) => n.startsWith("status.json"))).toEqual([
+			"status.json:running",
+			"status.json:done",
+		]);
+	});
+
+	it("refuses a job dir reached through a symlinked checkout directory", async () => {
+		const store = join(root, "store", "checkouts", "job");
+		await mkdir(store, { recursive: true });
+		await symlink(join(root, "store", "checkouts"), join(root, "wt"));
+		await writeFile(join(store, "input.json"), JSON.stringify(input()));
+
+		await expect(
+			main(store, root, { runStage: async () => reviewed }),
+		).rejects.toThrow(/checkout/);
+
+		expect(await readdir(store)).toEqual(["input.json"]);
+	});
+
+	it("passes the advisory flag of general findings through", async () => {
+		await writeInput(input());
+		const withAdvisory = {
+			...(reviewed as unknown as Record<string, unknown>),
+			generalFindings: [
+				{ title: "g", body: "b", severity: "P2", advisory: true },
+			],
+			inlineFindings: [],
+		} as unknown as AgentStageResult;
+
+		await main(jobDir, root, { runStage: async () => withAdvisory });
+
+		const parsed = FindingsFileSchema.parse(await readJson("findings.json"));
+		expect(parsed.findings[0]?.advisory).toBe(true);
 	});
 
 	it("drops only the findings that do not fit the protocol and counts them", async () => {

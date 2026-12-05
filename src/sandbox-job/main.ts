@@ -67,7 +67,8 @@ async function assertOutsideCheckouts(
 	const real = await realpath(jobDir);
 	const realRoot = await realpath(trustedRoot);
 	for (const forbidden of ["wt", "git"]) {
-		const rel = relative(join(realRoot, forbidden), real);
+		const area = join(realRoot, forbidden);
+		const rel = relative(await realpath(area).catch(() => area), real);
 		const escapes =
 			rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel);
 		if (!escapes) {
@@ -110,6 +111,7 @@ function toFindingsFile(stage: ReviewedResult): FindingsFile {
 			severity: f.severity,
 			text: asText(f.title, f.body),
 			agent: "reviewer",
+			...(f.advisory && { advisory: true }),
 		})),
 		...stage.inlineFindings.map((f) => ({
 			path: f.path,
@@ -157,8 +159,7 @@ async function runJob(
 	const toolSessions: ToolSession[] = [];
 	const context = rebuildAgentStageContext(input.stage, {
 		toolSessions,
-		openTools: (files, signal) =>
-			openToolsForPr(ctx, { ...input.pr, trusted: true }, files, signal),
+		openTools: (files, signal) => openToolsForPr(ctx, input.pr, files, signal),
 	});
 	try {
 		return toFindingsFile(requireReview(await runStage(context)));
@@ -216,8 +217,8 @@ export async function main(
 				"input.json names a different root than the caller",
 			);
 		}
-		await rm(join(jobDir, "findings.json"), { force: true });
 		await writeAtomic(jobDir, "status.json", status("running"));
+		await rm(join(jobDir, "findings.json"), { force: true });
 		const findings = await runJob(input, deps.runStage ?? runReviewAgents);
 		await writeAtomic(jobDir, "findings.json", findings);
 		await writeAtomic(jobDir, "status.json", status("done"));

@@ -18,6 +18,7 @@ export const JobInputSchema = z.object({
 		number: z.number().int().positive(),
 		headSha: z.string().regex(SHA),
 		baseSha: z.string().regex(SHA),
+		trusted: z.literal(true),
 	}),
 	repo: z.object({
 		id: z.number().int().positive(),

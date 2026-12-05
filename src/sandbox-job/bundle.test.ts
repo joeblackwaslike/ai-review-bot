@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { copyFile, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -61,6 +61,36 @@ describe("bundle-job", () => {
 			await rm(second, { recursive: true, force: true });
 		}
 	}, 90_000);
+});
+
+describe("a bundle uploaded alone", () => {
+	it("loads config and skill prompts from inside the bundle", async () => {
+		const built = await mkdtemp(join(tmpdir(), "bundle-probe-"));
+		const alone = await mkdtemp(join(tmpdir(), "bundle-alone-"));
+		try {
+			const probe = fileURLToPath(
+				new URL("./embedded.probe.ts", import.meta.url),
+			);
+			const { stdout } = await run(
+				"bun",
+				[SCRIPT, "--entry", probe, "--outdir", built],
+				{ timeout: 60_000 },
+			);
+			const lone = join(alone, "job.mjs");
+			await copyFile(stdout.trim(), lone);
+
+			const ran = await run("node", [lone], { cwd: alone });
+
+			expect(JSON.parse(ran.stdout)).toEqual({
+				minSeverity: expect.stringMatching(/^P[0-3]$/),
+				promptChars: expect.any(Number),
+			});
+			expect(JSON.parse(ran.stdout).promptChars).toBeGreaterThan(500);
+		} finally {
+			await rm(built, { recursive: true, force: true });
+			await rm(alone, { recursive: true, force: true });
+		}
+	}, 120_000);
 });
 
 describe("forbiddenImports", () => {

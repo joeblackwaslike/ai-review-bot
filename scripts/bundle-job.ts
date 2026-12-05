@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
 	FORBIDDEN_EXTERNALS,
@@ -8,15 +8,58 @@ import {
 	forbiddenImports,
 } from "./forbidden-imports.js";
 
-const ENTRY = resolve(import.meta.dirname, "../src/sandbox-job/entry.ts");
+const REPO = resolve(import.meta.dirname, "..");
+const DEFAULT_ENTRY = join(REPO, "src/sandbox-job/entry.ts");
+const EMBEDDED_MODULE = /src[\\/]embedded-files\.ts$/;
 const HASH_CHARS = 12;
 
 const { values } = parseArgs({
-	options: { outdir: { type: "string", default: "dist" } },
+	options: {
+		outdir: { type: "string", default: "dist" },
+		entry: { type: "string", default: DEFAULT_ENTRY },
+	},
 });
 
+async function filesUnder(dir: string): Promise<string[]> {
+	const entries = await readdir(dir, { withFileTypes: true });
+	const nested = await Promise.all(
+		entries.map((e) =>
+			e.isDirectory() ? filesUnder(join(dir, e.name)) : [join(dir, e.name)],
+		),
+	);
+	return nested.flat();
+}
+
+async function embeddedFiles(): Promise<Record<string, string>> {
+	const paths = [
+		join(REPO, ".ai-review.yaml"),
+		...(await filesUnder(join(REPO, "skills"))),
+	];
+	const texts = await Promise.all(paths.map((p) => readFile(p, "utf8")));
+	return Object.fromEntries(
+		paths.map((p, i) => [relative(REPO, p).split("\\").join("/"), texts[i]]),
+	);
+}
+
+const embeddedSource = `const embedded = ${JSON.stringify(await embeddedFiles())};
+export function embeddedText(key) {
+	return embedded[key];
+}
+`;
+
 const build = await Bun.build({
-	entrypoints: [ENTRY],
+	entrypoints: [resolve(values.entry ?? DEFAULT_ENTRY)],
+	plugins: [
+		{
+			name: "embed-repo-files",
+			setup(builder) {
+				builder.onLoad({ filter: EMBEDDED_MODULE }, () => ({
+					contents: embeddedSource,
+					loader: "js",
+				}));
+			},
+		},
+	],
 	target: "node",
 	format: "esm",
 	external: FORBIDDEN_EXTERNALS,

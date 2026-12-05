@@ -1,4 +1,5 @@
-const MAX_REDACT_INPUT = 20_000;
+const MAX_SCAN_INPUT = 1_000_000;
+const MAX_OUTPUT = 20_000;
 
 const PATTERNS: [RegExp, string][] = [
 	[/\b([a-z][a-z0-9+.-]{0,31}:\/\/)[^\s/]+@/gi, "$1[redacted]@"],
@@ -9,15 +10,15 @@ const PATTERNS: [RegExp, string][] = [
 	[/\bxox[abprs]-[A-Za-z0-9-]{10,}/g, "[redacted]"],
 	[/\b(Bearer|Basic)\s+[\w.~+/=-]{8,}/gi, "$1 [redacted]"],
 	[
-		/(token|secret|password|passwd|authorization|api[_-]?key)([\w-]{0,64}["']?\s{0,8}[:=]\s{0,8})["']?[^\s"',;&]+/gi,
+		/(token|secret|password|passwd|authorization|api[_-]?key)([\w-]{0,64}["']?\s{0,8}[:=]\s{0,8})(?:"[^"]{0,2000}"|'[^']{0,2000}'|[^\s"',;&]+)/gi,
 		"$1$2[redacted]",
 	],
 ];
 
-/** Masks credentials in text bound for a status file or a log: URL userinfo (up to the last `@` before the path), common token shapes, bearer headers, and `name=value` pairs whose name contains token, secret, password or key. Input is cut to 20,000 characters first, and every pattern is bounded, so cost stays linear. */
+/** Masks credentials in text bound for a status file or a log: URL userinfo (up to the last `@` before the path), common token shapes, bearer headers, and `name=value` pairs whose name contains token, secret, password or key, quoted values included. Everything is redacted first and the result cut to 20,000 characters after, so a credential cannot straddle the cutoff; the scan itself reads at most 1,000,000 characters and every pattern is bounded, so cost stays linear. */
 export function redact(text: string): string {
 	return PATTERNS.reduce(
 		(out, [pattern, to]) => out.replace(pattern, to),
-		text.slice(0, MAX_REDACT_INPUT),
-	);
+		text.slice(0, MAX_SCAN_INPUT),
+	).slice(0, MAX_OUTPUT);
 }

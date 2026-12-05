@@ -60,12 +60,47 @@ describe("redact", () => {
 	});
 
 	it.each([
-		["a".repeat(200_000)],
-		["a://".repeat(50_000)],
-		["token".repeat(40_000)],
-		[`https://${"a".repeat(200_000)}`],
-		[`${"x".repeat(100_000)}=${"y".repeat(100_000)}`],
-	])("stays fast on a hostile input of 200k characters", (text) => {
+		'password="correct horse battery staple"',
+		"password='correct horse battery staple'",
+		'{"api_key": "correct horse battery staple", "x": 1}',
+		'GITHUB_TOKEN = "correct horse battery staple"',
+	])("redacts a quoted value through the closing quote in %s", (text) => {
+		const out = redact(`failed: ${text} end`);
+
+		for (const word of ["correct", "horse", "battery", "staple"]) {
+			expect(out).not.toContain(word);
+		}
+		expect(out).toContain("end");
+	});
+
+	it("redacts credentials before cutting the text", () => {
+		const nearEdge = `${" ".repeat(19_983)}https://u:hunter2@host/x`;
+		const padded = "https://u:hunter2@host/x".padStart(20_000, " ");
+
+		for (const text of [nearEdge, padded]) {
+			const out = redact(text);
+			expect(out).not.toContain("hunter2");
+			expect(out.length).toBeLessThanOrEqual(20_000);
+		}
+	});
+
+	it("never lets a credential straddle the cutoff", () => {
+		const out = redact(`${"a ".repeat(9_995)}https://u:hunter2@host/x`);
+
+		expect(out).not.toContain("hunter");
+	});
+
+	it.each([
+		["one repeated letter", "a".repeat(200_000)],
+		["a scheme separator repeated", "a://".repeat(50_000)],
+		["the word token repeated", "token".repeat(40_000)],
+		["a scheme followed by one long host", `https://${"a".repeat(200_000)}`],
+		[
+			"a long key and a long value",
+			`${"x".repeat(100_000)}=${"y".repeat(100_000)}`,
+		],
+		["an unclosed quote after every key", 'password="'.repeat(20_000)],
+	])("stays fast on hostile input: %s", (_name, text) => {
 		const started = performance.now();
 		redact(text);
 
