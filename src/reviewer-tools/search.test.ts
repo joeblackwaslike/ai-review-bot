@@ -162,6 +162,27 @@ describe("search", () => {
 		expect(page.total).toBe(1);
 	});
 
+	it("reports an over-1-MiB file separately from a failed scan", async () => {
+		const { env } = await setup({
+			"big.txt": `needle\n${"x".repeat(1024 * 1024)}\n`,
+			"ok.txt": "needle\n",
+		});
+		const page = await ok(search(env, { pattern: "needle", ref: "head" }));
+		expect(page.notes).toContain("1 files skipped: over 1 MiB, not scanned");
+		expect(page.notes.some((n) => n.includes("could not be scanned"))).toBe(
+			false,
+		);
+	});
+
+	it("stays silent about a file dropped for holding a secret", async () => {
+		const { env } = await setup({
+			"k.txt": `needle -----BEGIN RSA PRIVATE KEY-----\n`,
+			"ok.txt": "needle\n",
+		});
+		const page = await ok(search(env, { pattern: "needle", ref: "head" }));
+		expect(page.notes.some((n) => n.includes("skipped"))).toBe(false);
+	});
+
 	it("finds a tracked file that a .gitignore lists", async () => {
 		const { env } = await setup({
 			".gitignore": "hidden.txt\n",
