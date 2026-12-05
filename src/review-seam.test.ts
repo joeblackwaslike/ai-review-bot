@@ -328,12 +328,15 @@ function renderInput(
 }
 
 const TRAPPED = ["octokit", "getKv", "recordDiscards"];
+const trapHits: string[] = [];
 
 function trapped(context: AgentStageContext): AgentStageContext {
 	return new Proxy(context, {
 		get(target, key, receiver) {
-			if (typeof key === "string" && TRAPPED.includes(key))
+			if (typeof key === "string" && TRAPPED.includes(key)) {
+				trapHits.push(key);
 				throw new Error(`stage touched ${key}`);
+			}
 			return Reflect.get(target, key, receiver);
 		},
 	});
@@ -344,15 +347,18 @@ describe("runReviewAgents", () => {
 		mockGenerateObject.mockReset();
 		vi.useFakeTimers({ toFake: ["Date"] });
 		vi.setSystemTime(new Date("2026-12-04T00:00:00Z"));
+		trapHits.length = 0;
 		vi.stubGlobal(
 			"fetch",
 			vi.fn(() => {
+				trapHits.push("fetch");
 				throw new Error("stage called fetch");
 			}),
 		);
 	});
 
 	afterEach(() => {
+		expect(trapHits).toEqual([]);
 		vi.useRealTimers();
 		vi.unstubAllGlobals();
 	});
@@ -543,7 +549,7 @@ describe("renderDecision", () => {
 
 	it.each(
 		Object.entries(REVIEWS),
-	)("equals buildReview for the same mocks on the %s path", async (_event, review) => {
+	)("is consistent with the buildReview composition for the same mocks on the %s path", async (_event, review) => {
 		mockGenerateObject.mockResolvedValue(buildGenerateObjectResponse(review()));
 		const built = await buildReview({ octokit: octokit(), ...baseContext });
 

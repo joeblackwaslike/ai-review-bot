@@ -13643,6 +13643,12 @@ describe("buildReview composition", () => {
 		} finally {
 			REVIEWER_TUNING.toolLoop = originalToolLoop;
 			vi.mocked(createAIModel).mockReturnValue("mocked-model" as never);
+			const actual = await vi.importActual<
+				typeof import("./reviewer-tools/loop.js")
+			>("./reviewer-tools/loop.js");
+			mockRunToolAgent.mockReset();
+			mockRunToolAgent.mockImplementation(actual.runToolAgent);
+			mockGenerateObject.mockReset();
 		}
 
 		expect(order).toEqual(["dispose", "flush"]);

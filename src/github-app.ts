@@ -474,8 +474,9 @@ export interface SubmitArgs {
  * comments, stale-thread resolution and feedback persistence. A `"posted"`
  * outcome means findings reached GitHub, as a review or as the fallback
  * comment; any other outcome, or a throw, leaves the caller's claim to be
- * released. Every step after the review POST must catch its own errors: once
- * the review is live, a throw would release the claim and allow a duplicate. */
+ * released. Every step after the review POST must catch its own errors: a
+ * throw there reaches this function's own catch, which posts the fallback
+ * comment, so the PR would carry a duplicate of the live review. */
 export async function submitReviewDecision(
 	args: SubmitArgs,
 	review: ReviewDecision,
