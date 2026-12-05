@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { isolatedEnv } from "./git-env.js";
 import { paginate } from "./paging.js";
 import { safeGlob } from "./paths.js";
-import { isSensitivePath } from "./sensitive-paths.js";
+import { containsSecret, isSensitivePath } from "./sensitive-paths.js";
 import type { Page, Ref, Site, ToolError, Workspace } from "./types.js";
 
 const DEFAULT_LIMIT = 25;
@@ -83,6 +83,7 @@ function parseMatch(raw: string): Site | "skipped" | undefined {
 			? ""
 			: Buffer.from(lines.bytes, "base64").toString("utf8"));
 	const text = raw_text.replace(/\r?\n$/, "");
+	if (containsSecret(text)) return undefined;
 	return { path: path.text, line, context: cut(text) };
 }
 

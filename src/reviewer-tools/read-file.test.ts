@@ -771,6 +771,17 @@ describe("readFile sensitive paths", () => {
 		expect("error" in fine).toBe(false);
 	});
 
+	it("refuses a normally named file that contains a private key block", async () => {
+		const { env } = await setup({
+			"notes.txt": "intro\n-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n",
+		});
+		const result = await readFile(env, { path: "notes.txt", ref: "head" });
+		expect(result).toEqual({
+			error: "excluded",
+			message: "path is excluded from this review",
+		});
+	});
+
 	it("refuses ref base for a sensitive path", async () => {
 		const { env } = await setup({ id_rsa: "KEY\n" });
 		const result = await readFile(env, { path: "id_rsa", ref: "base" });
@@ -800,7 +811,7 @@ describe("readFile sensitive paths", () => {
 		expect(reads).toEqual(["config.txt"]);
 	});
 
-	it("returns a symlink to a sensitive file as its target text only", async () => {
+	it("pins symlink-as-text: a symlink to a sensitive file reads as its target path, never its content", async () => {
 		const { env } = await setup(
 			{ ".env": "TOKEN=abc\n" },
 			{ symlinks: { "link.txt": ".env" } },

@@ -47,7 +47,7 @@
 
 ### Task 0: Spikes and the denylist
 
-**Files:** scratch scripts in the scratchpad (not committed); denylist in `src/materialize/` where `read_file` and `search` are implemented.
+**Files:** scratch scripts in the scratchpad (not committed); denylist (`isSensitivePath`) in `src/reviewer-tools/sensitive-paths.ts`, where `read_file` and `search` are implemented. `src/materialize/ripgrep.ts` and `src/materialize/blob-reader.ts` must call the same guard if they are ever wired into the sandbox job.
 
 **Interfaces:**
 - Produces: a written result in bead `ai-review-bot-gm2e` per client (Node `fetch`, git HTTPS, Anthropic SDK, OpenAI SDK, Gemini SDK): does network-policy header injection work through TLS interception. Produces `isSensitivePath(path: string): boolean`, used by both tools.

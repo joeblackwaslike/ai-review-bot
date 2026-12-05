@@ -1,23 +1,36 @@
+import type { BlobReader } from "./types.js";
+
 const SENSITIVE_NAMES = new Set([
-	"id_rsa",
-	"id_ed25519",
-	"id_ecdsa",
-	"id_dsa",
 	".envrc",
+	".dev.vars",
+	".npmrc",
+	".pypirc",
+	".netrc",
+	"_netrc",
+	".git-credentials",
 	".pgpass",
 	".htpasswd",
 	".dockercfg",
 	".yarnrc.yml",
 	".s3cfg",
-	"terraform.tfstate.backup",
+	".terraformrc",
+	".vault-token",
+	".boto",
+	".my.cnf",
+	".sentryclirc",
+	"rclone.conf",
+	"deploy_key",
+	"kubeconfig",
+	"admin.conf",
+	"secrets.json",
 	"secrets.yaml",
 	"secrets.yml",
-	".npmrc",
-	".pypirc",
-	".netrc",
-	".git-credentials",
-	"secrets.json",
+	"secrets.toml",
 	"credentials.json",
+	"serviceaccountkey.json",
+	"application_default_credentials.json",
+	"wp-config.php",
+	"keystore.properties",
 ]);
 const SENSITIVE_EXTENSIONS = [
 	".pem",
@@ -28,18 +41,53 @@ const SENSITIVE_EXTENSIONS = [
 	".keystore",
 	".p8",
 	".ppk",
+	".kdbx",
+	".ovpn",
 	".tfvars",
 	".tfvars.json",
-	".tfstate",
 ];
-const ENV_TEMPLATE = /^\.env\.(example|sample|template|dist)$/;
-const SENSITIVE_PAIRS: ReadonlyArray<readonly [string, string]> = [
-	[".aws", "credentials"],
-	[".docker", "config.json"],
-	[".kube", "config"],
+const SENSITIVE_DIRS = new Set([
+	".ssh",
+	".aws",
+	".gnupg",
+	".kube",
+	".docker",
+	".azure",
+	".secrets",
+	"secrets",
+]);
+const SENSITIVE_DIR_PAIRS: ReadonlyArray<readonly [string, string]> = [
+	[".config", "gcloud"],
+	[".config", "gh"],
 ];
+const BACKUP_SUFFIX = /(~|\.(bak|orig|old|save|swp|tmp))+$/;
+const ENV_FILE = /^\.env([._-]|$)|\.env$/;
+const ENV_TEMPLATE = /^\.env(rc)?(\.[^.]+)?\.(example|sample|template|dist)$/;
+const KEY_NAME = /^id_(rsa|ed25519|ecdsa|dsa)/;
+const GPG_NAME = /(secring|private|secret)[^/]*\.(gpg|asc)$/;
+const SERVICE_ACCOUNT = /^(service-?account.*|client_secret.*)\.json$/;
+const SECRET_CONTENT = new RegExp(
+	[
+		"-----BEGIN [A-Z ]*PRIVATE KEY-----",
+		"AKIA[0-9A-Z]{16}",
+		"gh[pousr]_[A-Za-z0-9]{20,}",
+		"xox[abp]-[A-Za-z0-9-]{10,}",
+		"sk-[A-Za-z0-9]{20,}",
+	].join("|"),
+);
 
-/** True when a repo path names a credential file the reviewer tools must never return or search. Matches case-insensitively on path components; an absolute path, a backslash or a `..` segment counts as sensitive. */
+function nameIsSensitive(name: string, parent: string | undefined): boolean {
+	if (ENV_TEMPLATE.test(name)) return false;
+	if (ENV_FILE.test(name) || SENSITIVE_NAMES.has(name)) return true;
+	if (KEY_NAME.test(name) && !name.endsWith(".pub")) return true;
+	if (name.includes(".tfstate")) return true;
+	if (SENSITIVE_EXTENSIONS.some((ext) => name.endsWith(ext))) return true;
+	if (GPG_NAME.test(name) || SERVICE_ACCOUNT.test(name)) return true;
+	if (parent === ".cargo" && name.startsWith("credentials")) return true;
+	return parent === ".gem" && name === "credentials";
+}
+
+/** True when a repo path names a credential file the reviewer tools must never return or search. Matches case-insensitively on path components after stripping backup suffixes; a credential directory segment blocks everything under it, and an absolute path, a backslash or a `..` segment counts as sensitive. */
 export function isSensitivePath(path: string): boolean {
 	if (path.startsWith("/") || path.includes("\\")) return true;
 	const segments = path
@@ -47,11 +95,27 @@ export function isSensitivePath(path: string): boolean {
 		.split("/")
 		.filter((s) => s !== "" && s !== ".");
 	if (segments.includes("..")) return true;
-	const name = segments.at(-1) ?? "";
-	const parent = segments.at(-2);
-	if (name === ".env") return true;
-	if (name.startsWith(".env.")) return !ENV_TEMPLATE.test(name);
-	if (SENSITIVE_NAMES.has(name)) return true;
-	if (SENSITIVE_EXTENSIONS.some((ext) => name.endsWith(ext))) return true;
-	return SENSITIVE_PAIRS.some(([dir, file]) => parent === dir && name === file);
+	if (segments.some((s) => SENSITIVE_DIRS.has(s))) return true;
+	const pairHit = segments.some((s, i) =>
+		SENSITIVE_DIR_PAIRS.some(
+			([dir, next]) => s === dir && segments[i + 1] === next,
+		),
+	);
+	if (pairHit) return true;
+	const name = (segments.at(-1) ?? "").replace(BACKUP_SUFFIX, "");
+	return nameIsSensitive(name, segments.at(-2));
+}
+
+/** True when text holds a private key block or a well-known provider token. */
+export const containsSecret = (text: string): boolean =>
+	SECRET_CONTENT.test(text);
+
+/** Wraps a BlobReader so a sensitive path reads as missing and never reaches the inner reader. */
+export function withoutSensitive(blobs: BlobReader): BlobReader {
+	return {
+		read: async (ref, path, signal) =>
+			isSensitivePath(path)
+				? { kind: "missing" }
+				: blobs.read(ref, path, signal),
+	};
 }

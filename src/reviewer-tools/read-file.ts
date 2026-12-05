@@ -1,6 +1,6 @@
 import { paginateWindow } from "./paging.js";
 import { normalizeRepoPath } from "./paths.js";
-import { isSensitivePath } from "./sensitive-paths.js";
+import { containsSecret, isSensitivePath } from "./sensitive-paths.js";
 import type {
 	BlobReader,
 	BlobResult,
@@ -188,6 +188,7 @@ export async function readFile(
 		};
 	}
 	if (blob.kind !== "text") return fileError(blob);
+	if (containsSecret(blob.text)) return excludedError();
 
 	const cut = new Set<number>();
 	let offset = input.offset;

@@ -108,16 +108,31 @@ describe("search", () => {
 		expect(all.items).toEqual([]);
 	});
 
-	it("does not return a sensitive file through a symlink", async () => {
+	it("pins --no-follow: a symlink to a sensitive file is not searched through", async () => {
 		const linked = await makeFixtureRepo(
 			{ ".env": "needle=secret\n", "keep.txt": "needle\n" },
 			{ symlinks: { "alias.txt": ".env" } },
 		);
 		dirs.push(linked.dir);
-		const { env } = await setup({}, {});
-		const ws: Workspace = { ...env.ws, headRoot: linked.dir };
+		const ws: Workspace = {
+			headRoot: linked.dir,
+			baseRoot: async () => linked.dir,
+			renamedFrom: () => undefined,
+			excluded: () => false,
+			skippedPaths: [],
+			trusted: true,
+		};
 		const page = await ok(search({ ws }, { pattern: "needle", ref: "head" }));
 		expect(page.items.map((i) => i.path)).toEqual(["keep.txt"]);
+	});
+
+	it("drops a matching line that holds a credential before counting it", async () => {
+		const { env } = await setup({
+			"notes.txt": `needle -----BEGIN RSA PRIVATE KEY-----\nneedle ghp_${"a".repeat(30)}\nneedle fine\n`,
+		});
+		const page = await ok(search(env, { pattern: "needle", ref: "head" }));
+		expect(page.items.map((i) => i.context)).toEqual(["needle fine"]);
+		expect(page.total).toBe(1);
 	});
 
 	it("finds a tracked file that a .gitignore lists", async () => {

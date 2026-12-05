@@ -606,23 +606,58 @@ describe("base-side inner timeout", () => {
 });
 
 describe("sensitive paths", () => {
-	it("never hands a sensitive path to the blob reader from any tool", async () => {
+	it("drops declarations in sensitive files and never reads them", async () => {
+		const files = {
+			"a.ts": "export const x = 1;\n",
+			"config/secrets.yaml": "x: 1\n",
+			"a/id_rsa": "KEY\n",
+		};
+		const repo = await makeFixtureRepo(files);
+		dirs.push(repo.dir);
+		const inner = gitShowReader(repo.dir, repo);
 		const reads: string[] = [];
-		const set = await setup(
-			{},
-			{
-				blobs: {
-					read: async (_ref: unknown, path: string) => {
-						reads.push(path);
-						return { kind: "text", text: "TOKEN=abc\n", bytes: 10 };
-					},
+		const decl = (path: string) => ({
+			name: "x",
+			path,
+			line: 1,
+			end: 1,
+			kind: "const",
+		});
+		const set = createReviewerTools({
+			blobs: {
+				read: (ref, path, signal) => {
+					reads.push(path);
+					return inner.read(ref, path, signal);
 				},
 			},
-		);
-		await call(set, "read_file", { path: ".env", ref: "head" });
-		await call(set, "symbols_overview", { path: ".env", ref: "head" });
-		await call(set, "symbols_overview", { path: "a/id_rsa", ref: "base" });
-		expect(reads).toEqual([]);
+			ws: {
+				headRoot: repo.dir,
+				baseRoot: async () => repo.dir,
+				renamedFrom: () => undefined,
+				excluded: () => false,
+				skippedPaths: [],
+				trusted: true,
+			},
+			symbols: {
+				...backend,
+				find: async () => [
+					decl("a.ts"),
+					decl("config/secrets.yaml"),
+					decl("a/id_rsa"),
+				],
+			},
+		});
+		const out = await call(set, "find_symbol", { name: "x", ref: "head" });
+		expect((out.items as { path: string }[]).map((i) => i.path)).toEqual([
+			"a.ts",
+		]);
+		expect(reads).toEqual(["a.ts"]);
+		const overview = await call(set, "symbols_overview", {
+			path: "a/id_rsa",
+			ref: "head",
+		});
+		expect(overview.error).toBe("excluded");
+		expect(reads).toEqual(["a.ts"]);
 	});
 });
 

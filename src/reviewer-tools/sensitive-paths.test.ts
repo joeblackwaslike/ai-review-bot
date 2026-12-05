@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { isSensitivePath } from "./sensitive-paths.js";
+import {
+	containsSecret,
+	isSensitivePath,
+	withoutSensitive,
+} from "./sensitive-paths.js";
+import type { BlobReader } from "./types.js";
 
 describe("isSensitivePath", () => {
 	it("returns true for .env and .env.local", () => {
@@ -66,10 +71,100 @@ describe("isSensitivePath", () => {
 			"aws/credentials.ts",
 			"docker/config.json5",
 			"kube/config",
-			"src/.kube/config.ts",
 			"secrets.md",
 			"envrc.md",
 			"README.md",
+		]) {
+			expect(isSensitivePath(p), p).toBe(false);
+		}
+	});
+
+	it("returns true for backup and editor variants of sensitive files", () => {
+		for (const p of [
+			".env~",
+			".env.bak",
+			"a/.env.local.orig",
+			".npmrc.old",
+			"id_rsa.save",
+			"id_rsa~",
+			".env.swp",
+			"prod.env",
+			".env-production",
+			".env_local",
+		]) {
+			expect(isSensitivePath(p), p).toBe(true);
+		}
+	});
+
+	it("returns true for newly listed credential names", () => {
+		for (const p of [
+			".dev.vars",
+			"id_rsa_deploy",
+			"id_ed25519_sk",
+			"infra/x.tfstate.1",
+			"secring.gpg",
+			"keys/private.asc",
+			"deploy_key",
+			"kubeconfig",
+			"admin.conf",
+			"_netrc",
+			".terraformrc",
+			".vault-token",
+			".boto",
+			".my.cnf",
+			"rclone.conf",
+			".sentryclirc",
+			".streamlit/secrets.toml",
+			"secrets.toml",
+			"service-account-prod.json",
+			"serviceAccountKey.json",
+			"client_secret_123.json",
+			"application_default_credentials.json",
+			"wp-config.php",
+			"keystore.properties",
+			"vault.kdbx",
+			"office.ovpn",
+		]) {
+			expect(isSensitivePath(p), p).toBe(true);
+		}
+	});
+
+	it("blocks everything under a credential directory segment", () => {
+		for (const p of [
+			"home/.ssh/config",
+			".aws/config",
+			".gnupg/pubring.kbx",
+			".kube/cache/x",
+			".docker/anything",
+			".azure/accessTokens.json",
+			".secrets/a.txt",
+			"secrets/app.ts",
+			"home/.config/gcloud/credentials.db",
+			"home/.config/gh/hosts.yml",
+			".cargo/credentials.toml",
+			".gem/credentials",
+			".AWS/Credentials",
+			".KUBE/config",
+			"dir/.env/",
+		]) {
+			expect(isSensitivePath(p), p).toBe(true);
+		}
+	});
+
+	it("keeps lookalike source and doc names readable", () => {
+		for (const p of [
+			"src/environment.ts",
+			"kube/config.ts",
+			"secrets.md",
+			"secrets.test.ts",
+			"id_rsa.pub",
+			"home/.ssh_notes.md",
+			".config/other/x",
+			".env.local.example",
+			".env.d.example",
+			".envrc.example",
+			"",
+			".",
 		]) {
 			expect(isSensitivePath(p), p).toBe(false);
 		}
@@ -89,5 +184,49 @@ describe("isSensitivePath", () => {
 	it("normalizes dot segments and repeated slashes", () => {
 		expect(isSensitivePath("./a//.env")).toBe(true);
 		expect(isSensitivePath("a/./b/id_rsa")).toBe(true);
+	});
+});
+
+describe("containsSecret", () => {
+	it("detects key material and provider tokens", () => {
+		for (const t of [
+			"-----BEGIN RSA PRIVATE KEY-----",
+			"-----BEGIN PRIVATE KEY-----",
+			"id AKIAABCDEFGHIJKLMNOP",
+			`token ghp_${"a".repeat(30)}`,
+			"xoxb-1234567890-abcdef",
+			`key sk-${"a".repeat(24)}`,
+		]) {
+			expect(containsSecret(t), t).toBe(true);
+		}
+	});
+
+	it("passes ordinary text", () => {
+		for (const t of [
+			"-----BEGIN PUBLIC KEY-----",
+			"const sk = 1; // sk-short",
+			"AKIA too short",
+			"plain text\nline two",
+		]) {
+			expect(containsSecret(t), t).toBe(false);
+		}
+	});
+});
+
+describe("withoutSensitive", () => {
+	it("reads a sensitive path as missing without calling the inner reader", async () => {
+		const reads: string[] = [];
+		const inner: BlobReader = {
+			read: async (_ref, path) => {
+				reads.push(path);
+				return { kind: "text", text: "x", bytes: 1 };
+			},
+		};
+		const reader = withoutSensitive(inner);
+		expect(await reader.read("head", "a/.env")).toEqual({ kind: "missing" });
+		expect(await reader.read("base", "src/a.ts")).toMatchObject({
+			kind: "text",
+		});
+		expect(reads).toEqual(["src/a.ts"]);
 	});
 });
