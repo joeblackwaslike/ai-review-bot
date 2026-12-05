@@ -207,13 +207,6 @@ const PriceSchema = z.object({
 		.optional(),
 });
 
-/** What survives JSON: a key whose value may be undefined may be absent. */
-type JsonShape<T> = {
-	[K in keyof T as undefined extends T[K] ? never : K]: T[K];
-} & {
-	[K in keyof T as undefined extends T[K] ? K : never]?: T[K];
-};
-
 /** Validates the wire form of the stage. Typed against `AgentStageInput`, so a field added to the type without a schema entry fails to compile. */
 export const AgentStageInputSchema = z.object({
 	owner: text,
@@ -265,4 +258,4 @@ export const AgentStageInputSchema = z.object({
 	resolvedThisRound: z.array(PersistedFindingSchema),
 	ledgerSnapshot: LoadedLedgerSchema.nullable(),
 	pricing: z.record(text, PriceSchema),
-}) satisfies z.ZodType<JsonShape<AgentStageInput>>;
+}) satisfies z.ZodType<AgentStageInput>;

@@ -2829,7 +2829,7 @@ export type AgentStageContext = Omit<
 	priorOwnReview: string | null;
 	hasOwnReview: boolean;
 	needsFreshApprove: boolean;
-	standingVerdict: string | undefined;
+	standingVerdict?: string | undefined;
 	customPrompt: string;
 	selection: ModelSelection;
 	routedTier: ReviewTier;
