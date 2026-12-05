@@ -2844,6 +2844,7 @@ describe("submitReviewDecision", () => {
 			improveCarrierEnabled: false,
 			...config,
 		} as never,
+		markPosted: vi.fn(),
 	});
 	const recordingOctokit = (
 		handler: (route: string) => unknown = () => ({ data: {} }),
@@ -2894,9 +2895,11 @@ describe("submitReviewDecision", () => {
 				...baseArgs,
 				config: { ...baseArgs.config, feedbackEnabled: true },
 			}),
-		).rejects.toThrow();
+		).rejects.toThrow("provenance read failed");
 
-		expect(request.mock.calls.map(([route]) => route)).toContain(POST_REVIEW);
+		const routes = request.mock.calls.map(([route]) => route);
+		expect(routes).toContain(POST_REVIEW);
+		expect(routes).toContain(POST_COMMENT);
 		const claimKey = `review-claim:${legacyProviderOf(baseArgs.config.reviewer)}:${baseArgs.owner}/${baseArgs.repo}#${baseArgs.pullNumber}@${pr.head.sha}`;
 		expect(kvStore.has(claimKey)).toBe(true);
 	});

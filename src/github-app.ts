@@ -470,7 +470,7 @@ export interface SubmitArgs {
 	config: AppConfig;
 	/** Called the moment findings are live on GitHub, before any later step
 	 * that could throw, so the caller keeps its claim even if one does. */
-	markPosted?: () => void;
+	markPosted: () => void;
 }
 
 /** Posts a decision: the review, its check run, the rate-limit and quota
@@ -628,7 +628,7 @@ export async function submitReviewDecision(
 			body: review.body,
 			comments: review.comments,
 		});
-		markPosted?.();
+		markPosted();
 		try {
 			await createCheckRun(
 				octokit,
@@ -788,7 +788,7 @@ export async function submitReviewDecision(
 				},
 			);
 			console.log("fallback comment posted — review findings preserved");
-			markPosted?.();
+			markPosted();
 			// The findings were delivered (as a comment) and the model budget was
 			// already spent. Marking posted makes the caller keep its claim, so
 			// a redelivery of this same commit can't re-run the agents and
