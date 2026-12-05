@@ -44,6 +44,7 @@
 		"test:runner": "vitest run -c vitest.runner.config.ts",
 		"db:generate": "drizzle-kit generate",
 		"db:migrate": "drizzle-kit migrate",
+		"bundle:job": "bun scripts/bundle-job.ts",
 		"config:check": "bun scripts/config-check.ts",
 		"docs:config": "bun scripts/gen-config-docs.ts",
 		"docs:dev": "vitepress dev docs",

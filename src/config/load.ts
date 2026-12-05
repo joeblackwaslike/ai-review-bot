@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
+import { embeddedText } from "../embedded-files.js";
 import {
 	applyEnvOverlay,
 	readSecret,
@@ -36,7 +37,10 @@ export function loadConfig(opts: LoadOptions = {}): LoadedConfig {
 	const yamlPath = opts.yamlPath ?? DEFAULT_YAML_PATH;
 	let text: string;
 	try {
-		text = readFileSync(yamlPath, "utf8");
+		text =
+			(opts.yamlPath === undefined
+				? embeddedText(".ai-review.yaml")
+				: undefined) ?? readFileSync(yamlPath, "utf8");
 	} catch (error) {
 		throw new Error(
 			`Cannot read config file ${yamlPath}: ${(error as Error).message}`,

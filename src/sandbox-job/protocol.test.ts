@@ -54,6 +54,22 @@ describe("JobInput", () => {
 			JobInputSchema.safeParse({ ...base, runId: "01J-abc" }).success,
 		).toBe(true);
 	});
+
+	it.each([
+		"https://user:pw@github.com/o/r.git",
+		"https://token@github.com/o/r.git",
+	])("rejects a repo url carrying credentials %s", (url) => {
+		const input = validInput();
+		expect(JobInputSchema.safeParse(input).success).toBe(true);
+		input.repo.url = url;
+
+		const parsed = JobInputSchema.safeParse(input);
+
+		expect(parsed.success).toBe(false);
+		expect(parsed.error?.issues.map((i) => i.path.join("."))).toEqual([
+			"repo.url",
+		]);
+	});
 });
 
 const validInput = () => ({
@@ -176,6 +192,16 @@ describe("JobInput boundary", () => {
 	])("rejects a stage with %s", (_name, damage) => {
 		const input = validInput();
 		damage(input.stage);
+
+		expect(JobInputSchema.safeParse(input).success).toBe(false);
+	});
+
+	it.each([
+		["missing", undefined],
+		["false", false],
+	])("refuses a pr whose trusted flag is %s", (_name, trusted) => {
+		const input = validInput();
+		input.pr = { ...input.pr, trusted } as typeof input.pr;
 
 		expect(JobInputSchema.safeParse(input).success).toBe(false);
 	});

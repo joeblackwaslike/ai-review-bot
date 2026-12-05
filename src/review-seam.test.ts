@@ -611,6 +611,41 @@ describe("runReviewAgents", () => {
 		expect(outcome.discards[0]).toMatchObject({ reason: "OFF_DIFF" });
 	});
 
+	it("returns the posted inline findings as structured data", async () => {
+		mockGenerateObject.mockResolvedValue(
+			buildGenerateObjectResponse(
+				buildModelReview({
+					inline_comments: [
+						buildInlineComment({
+							title: "Valid anchor",
+							path: "src/review.ts",
+							line: 2,
+							severity: "P1",
+						}),
+						buildInlineComment({
+							title: "Off diff",
+							path: "src/review.ts",
+							line: 999,
+						}),
+					],
+				}),
+			),
+		);
+
+		const result = await runReviewAgents(stageContext());
+
+		if (result.kind !== "reviewed") throw new Error(result.kind);
+		expect(result.inlineFindings).toEqual([
+			expect.objectContaining({
+				path: "src/review.ts",
+				line: 2,
+				severity: "P1",
+				title: "Valid anchor",
+				skills: expect.any(Array),
+			}),
+		]);
+	});
+
 	it("returns the carry-forward verdict as data on the skip path", async () => {
 		mockGenerateObject.mockResolvedValue(
 			buildGenerateObjectResponse(buildModelReview()),
