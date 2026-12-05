@@ -45,18 +45,39 @@ describe("review claim", () => {
 		expect(await acquireReviewClaim(kv, KEY, "run-a", 60)).toBe(false);
 	});
 
-	it("lets a retry with the same runId take the claim again but refuses another runId", async () => {
+	it("refuses the same runId by default, as an overlapping delivery would be", async () => {
 		const kv = createFakeKv();
 		expect(await acquireReviewClaim(kv, KEY, "run-a", 60)).toBe(true);
-		expect(await acquireReviewClaim(kv, KEY, "run-a", 60)).toBe(true);
-		expect(await acquireReviewClaim(kv, KEY, "run-b", 60)).toBe(false);
+		expect(await acquireReviewClaim(kv, KEY, "run-a", 60)).toBe(false);
 	});
 
-	it("a same-runId re-acquire refreshes the TTL", async () => {
+	it("with resume, lets the same runId take its claim again but refuses another runId", async () => {
+		const kv = createFakeKv();
+		expect(await acquireReviewClaim(kv, KEY, "run-a", 60)).toBe(true);
+		expect(
+			await acquireReviewClaim(kv, KEY, "run-a", 60, { resume: true }),
+		).toBe(true);
+		expect(
+			await acquireReviewClaim(kv, KEY, "run-b", 60, { resume: true }),
+		).toBe(false);
+	});
+
+	it("with resume, acquires an absent claim and refuses a legacy value", async () => {
+		const kv = createFakeKv();
+		expect(
+			await acquireReviewClaim(kv, KEY, "run-a", 60, { resume: true }),
+		).toBe(true);
+		await kv.set(KEY, "2026-12-04T00:00:00.000Z", 60);
+		expect(
+			await acquireReviewClaim(kv, KEY, "run-a", 60, { resume: true }),
+		).toBe(false);
+	});
+
+	it("a resume re-acquire refreshes the TTL", async () => {
 		const kv = createFakeKv();
 		await acquireReviewClaim(kv, KEY, "run-a", 60);
 		vi.advanceTimersByTime(50_000);
-		await acquireReviewClaim(kv, KEY, "run-a", 60);
+		await acquireReviewClaim(kv, KEY, "run-a", 60, { resume: true });
 		vi.advanceTimersByTime(50_000);
 		expect(await kv.get(KEY)).not.toBeNull();
 	});

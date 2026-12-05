@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { VercelRequest, VercelResponse } from "@vercel/node";
 import { getEffectiveConfig } from "../../src/config/edge.js";
 import type { AppConfig } from "../../src/config.js";
@@ -12,22 +13,27 @@ import {
 	logReviewerReadiness,
 	reviewerReadiness,
 } from "../../src/reviewers.js";
-import { newRunId } from "../../src/sandbox/run-id.js";
 import type { ReviewRunMessage } from "../../src/scheduler.js";
 import {
+	dedupId,
 	reviewerOfMessage,
 	verifyQStashSignature,
 } from "../../src/scheduler.js";
+
+const RUN_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+
+function resolveRunId(message: ReviewRunMessage): string {
+	const { runId } = message as { runId?: unknown };
+	if (typeof runId === "string" && RUN_ID_PATTERN.test(runId)) return runId;
+	const digest = createHash("sha256").update(dedupId(message)).digest("hex");
+	return `legacy-${digest.slice(0, 20)}`;
+}
 
 // QStash delayed-callback endpoint. The pull_request webhook publishes a
 // ReviewRunMessage here with a delay; QStash invokes this after the delay so the
 // wait costs zero function time and the review runs with the full maxDuration
 // budget. We verify the Upstash signature before any side effect, then hand off
 // to runScheduledReview (which coalesces stale pushes via a head-SHA check).
-function validRunId(value: unknown): string {
-	return typeof value === "string" && value !== "" ? value : newRunId();
-}
-
 export default async function handler(req: VercelRequest, res: VercelResponse) {
 	const requestStartedAtMs = Date.now();
 	if (req.method !== "POST") {
@@ -58,7 +64,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 		typeof parsed === "object" && parsed !== null
 			? ({
 					...(parsed as ReviewRunMessage),
-					runId: validRunId((parsed as { runId?: unknown }).runId),
+					runId: resolveRunId(parsed as ReviewRunMessage),
 				} satisfies ReviewRunMessage)
 			: undefined;
 	const reviewerId = message ? reviewerOfMessage(message) : null;

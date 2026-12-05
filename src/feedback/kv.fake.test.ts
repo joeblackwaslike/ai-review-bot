@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createFakeKv } from "./kv.fake.js";
+import { CLAIM_ACQUIRE } from "./kv-scripts.js";
 
 describe("createFakeKv", () => {
 	afterEach(() => {
@@ -64,5 +65,44 @@ describe("createFakeKv", () => {
 		await kv.lpush("l", "x");
 		await kv.lpush("l", "y");
 		expect(kv._dump().lists.get("l")).toEqual(["y", "x"]);
+	});
+});
+
+describe("createFakeKv eval", () => {
+	it("throws on a script it does not know", async () => {
+		await expect(createFakeKv().eval("return 1", [], [])).rejects.toThrow(
+			/unknown script/,
+		);
+	});
+
+	it("honours the TTL a script sets", async () => {
+		vi.useFakeTimers();
+		try {
+			const kv = createFakeKv();
+			await kv.eval(CLAIM_ACQUIRE, ["k"], ["a", '{"runId":"a"}', "10"]);
+			vi.advanceTimersByTime(9_999);
+			expect(await kv.get("k")).not.toBeNull();
+			vi.advanceTimersByTime(2);
+			expect(await kv.get("k")).toBeNull();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it.each([
+		1.5,
+		0,
+		-1,
+		Number.NaN,
+	])("set and setNx reject the TTL %s as Redis does", async (ttl) => {
+		const kv = createFakeKv();
+		await expect(kv.set("k", "v", ttl)).rejects.toThrow(/TTL/);
+		await expect(kv.setNx("k", "v", ttl)).rejects.toThrow(/TTL/);
+	});
+
+	it("set without a TTL stays allowed", async () => {
+		const kv = createFakeKv();
+		await kv.set("k", "v");
+		expect(await kv.get("k")).toBe("v");
 	});
 });

@@ -582,11 +582,19 @@ export async function maybeSubmitReview(args: {
 	// the claim (KV absent, force=true, or setNx threw).
 	const releaseClaim = async () => {
 		if (claimKv && claimed) {
-			await releaseReviewClaim(claimKv, claimKey, runId).catch((delErr) => {
-				// Non-fatal — the claim still auto-expires via TTL — but log it so a
-				// stuck claim from a KV outage is diagnosable rather than silent.
-				console.error("failed to release review claim", { claimKey, delErr });
-			});
+			const released = await releaseReviewClaim(claimKv, claimKey, runId).catch(
+				(delErr) => {
+					// Non-fatal — the claim still auto-expires via TTL — but log it so a
+					// stuck claim from a KV outage is diagnosable rather than silent.
+					console.error("failed to release review claim", { claimKey, delErr });
+				},
+			);
+			if (released === false) {
+				console.warn("review claim was not released: another run owns it", {
+					claimKey,
+					runId,
+				});
+			}
 		}
 	};
 

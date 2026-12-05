@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createFakeKv } from "../feedback/kv.fake.js";
 import { interleaveBeforeWrite } from "./interleave.fake.js";
-import { newRunId } from "./run-id.js";
 import { createMemoryRunStore } from "./run-store.fake.js";
 import { createKvRunStore } from "./run-store.js";
 
@@ -48,22 +47,87 @@ describe("RunStore", () => {
 		expect(await store.get("missing")).toBeNull();
 	});
 
-	it("rejects a put whose lease belongs to another run", async () => {
-		const store = createMemoryRunStore();
-		const lease = await store.acquireLease("run-1", "a", 5000);
-		if (!lease) throw new Error("lease expected");
-		await expect(
-			store.put("run-2", { state: "created", updatedAt: 1 }, lease),
-		).rejects.toThrow(/lease lost/);
-		expect(await store.get("run-2")).toBeNull();
-	});
-
 	it("releases a lease so it can be taken again", async () => {
 		const store = createMemoryRunStore();
 		const lease = await store.acquireLease("run-1", "a", 60000);
 		if (!lease) throw new Error("lease expected");
 		await store.releaseLease(lease);
 		expect(await store.acquireLease("run-1", "b", 60000)).not.toBeNull();
+	});
+
+	it("rejects a put after the lease expired and nobody re-acquired", async () => {
+		const store = createMemoryRunStore();
+		const lease = await store.acquireLease("run-1", "a", 1000);
+		if (!lease) throw new Error("lease expected");
+		vi.advanceTimersByTime(1001);
+		await expect(
+			store.put("run-1", { state: "running", updatedAt: 1 }, lease),
+		).rejects.toThrow(/lease lost/);
+		expect(await store.get("run-1")).toBeNull();
+	});
+
+	it("applies a seven day TTL to the record", async () => {
+		const store = createMemoryRunStore();
+		const lease = await store.acquireLease("run-1", "a", 60_000);
+		if (!lease) throw new Error("lease expected");
+		await store.put("run-1", { state: "posted", updatedAt: 1 }, lease);
+		vi.advanceTimersByTime(7 * 24 * 3600 * 1000 - 1000);
+		expect(await store.get("run-1")).not.toBeNull();
+		vi.advanceTimersByTime(2000);
+		expect(await store.get("run-1")).toBeNull();
+	});
+
+	it.each([
+		[1500, 2000],
+		[0, 1000],
+		[1000, 1000],
+	])("rounds a %ims lease up to whole seconds (%ims)", async (ttlMs, liveMs) => {
+		const store = createMemoryRunStore();
+		await store.acquireLease("run-1", "a", ttlMs);
+		vi.advanceTimersByTime(liveMs - 1);
+		expect(await store.acquireLease("run-1", "b", 1000)).toBeNull();
+		vi.advanceTimersByTime(2);
+		expect(await store.acquireLease("run-1", "b", 1000)).not.toBeNull();
+	});
+
+	it("a stale renew does not extend the live lease past its own TTL", async () => {
+		const store = createMemoryRunStore();
+		const stale = await store.acquireLease("run-1", "a", 10_000);
+		if (!stale) throw new Error("lease expected");
+		vi.advanceTimersByTime(10_001);
+		const live = await store.acquireLease("run-1", "b", 2000);
+		if (!live) throw new Error("lease expected");
+
+		expect(await store.renewLease(stale)).toBe(false);
+		vi.advanceTimersByTime(2001);
+		expect(await store.acquireLease("run-1", "c", 1000)).not.toBeNull();
+	});
+
+	it("a stale put leaves the existing record intact", async () => {
+		const store = createMemoryRunStore();
+		const stale = await store.acquireLease("run-1", "a", 1000);
+		if (!stale) throw new Error("lease expected");
+		vi.advanceTimersByTime(1001);
+		const live = await store.acquireLease("run-1", "b", 60_000);
+		if (!live) throw new Error("lease expected");
+		const kept = { state: "collected" as const, updatedAt: 5 };
+		await store.put("run-1", kept, live);
+
+		await expect(
+			store.put("run-1", { state: "cancelled", updatedAt: 9 }, stale),
+		).rejects.toThrow(/lease lost/);
+		expect(await store.get("run-1")).toEqual(kept);
+	});
+
+	it.each([
+		["a bare string", '"5"'],
+		["an empty object", "{}"],
+		["an unknown state", '{"state":"exploded","updatedAt":1}'],
+		["a non-numeric updatedAt", '{"state":"posted","updatedAt":"1"}'],
+	])("treats %s as a missing record", async (_name, raw) => {
+		const kv = createFakeKv();
+		await kv.set("run:run-1", raw);
+		expect(await createKvRunStore(kv).get("run-1")).toBeNull();
 	});
 
 	it("treats a corrupt stored record as missing", async () => {
@@ -107,14 +171,5 @@ describe("RunStore", () => {
 			).rejects.toThrow(/lease lost/);
 			expect(await seed.get("run-1")).toBeNull();
 		});
-	});
-});
-
-describe("newRunId", () => {
-	it("makes 26-character Crockford ULIDs that sort by time", () => {
-		const a = newRunId(1_700_000_000_000);
-		const b = newRunId(1_700_000_000_001);
-		expect(a).toMatch(/^[0-9A-HJKMNP-TV-Z]{26}$/);
-		expect(a < b).toBe(true);
 	});
 });

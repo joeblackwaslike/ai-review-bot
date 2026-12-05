@@ -15,6 +15,11 @@ export interface FakeScriptOps {
 	expire(key: string, ttlSeconds: number): number;
 }
 
+function assertTtl(ttlSeconds: number): void {
+	if (!Number.isInteger(ttlSeconds) || ttlSeconds <= 0)
+		throw new Error("ERR invalid expire time: TTL must be a positive integer");
+}
+
 function claimOwnedBy(raw: string | null, runId: string): boolean {
 	if (raw === null) return false;
 	try {
@@ -79,7 +84,10 @@ function parseBound(v: number | string): { value: number; exclusive: boolean } {
 }
 
 export interface FakeKv extends KvClient {
+	/** Redis TTL semantics: seconds left, -1 with no expiry, -2 when absent. */
+	_ttlSeconds(key: string): number;
 	_dump(): {
+		expiries: Map<string, number>;
 		strings: Map<string, string>;
 		zsets: Map<string, Map<string, number>>;
 		lists: Map<string, string[]>;
@@ -121,6 +129,7 @@ export function createFakeKv(): FakeKv {
 			return strings.get(key) ?? null;
 		},
 		set(key, value, ttlSeconds) {
+			assertTtl(ttlSeconds);
 			strings.set(key, value);
 			expiries.set(key, Date.now() + ttlSeconds * 1000);
 		},
@@ -130,6 +139,7 @@ export function createFakeKv(): FakeKv {
 			return existed ? 1 : 0;
 		},
 		expire(key, ttlSeconds) {
+			assertTtl(ttlSeconds);
 			if (!strings.has(key)) return 0;
 			expiries.set(key, Date.now() + ttlSeconds * 1000);
 			return 1;
@@ -168,11 +178,14 @@ export function createFakeKv(): FakeKv {
 			return n;
 		},
 		async set(key, value, ttlSeconds) {
+			if (ttlSeconds !== undefined) assertTtl(ttlSeconds);
 			strings.set(key, value);
-			if (ttlSeconds) expiries.set(key, Date.now() + ttlSeconds * 1000);
+			if (ttlSeconds !== undefined)
+				expiries.set(key, Date.now() + ttlSeconds * 1000);
 			else expiries.delete(key);
 		},
 		async setNx(key, value, ttlSeconds) {
+			assertTtl(ttlSeconds);
 			// Mirror Upstash SET NX EX: only set when absent (or expired), and stamp
 			// the TTL so the claim auto-expires as a stale-lock backstop.
 			purgeIfExpired(key);
@@ -202,8 +215,14 @@ export function createFakeKv(): FakeKv {
 			const end = stop < 0 ? l.length + stop + 1 : stop + 1;
 			return l.slice(start, end);
 		},
+		_ttlSeconds(key) {
+			purgeIfExpired(key);
+			if (!strings.has(key)) return -2;
+			const exp = expiries.get(key);
+			return exp === undefined ? -1 : Math.ceil((exp - Date.now()) / 1000);
+		},
 		_dump() {
-			return { strings, zsets, lists };
+			return { expiries, strings, zsets, lists };
 		},
 	};
 }

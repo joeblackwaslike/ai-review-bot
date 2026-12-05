@@ -38,6 +38,7 @@
 		"typecheck": "tsc --noEmit",
 		"lint": "biome check .",
 		"test": "vitest run",
+		"test:redis": "bash scripts/test-redis.sh",
 		"test:hardening": "PNPM_BIN=\"${PNPM_BIN:-$(bun scripts/fetch-pnpm.ts)}\" vitest run -c vitest.hardening.config.ts",
 		"runner:build": "bun docker/runner/build.ts runner",
 		"test:runner": "vitest run -c vitest.runner.config.ts",

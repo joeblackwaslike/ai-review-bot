@@ -122,34 +122,47 @@ describe("review-run request handling", () => {
 		expect(runScheduledReview).toHaveBeenCalledTimes(1);
 	});
 
-	it("keeps the same runId across a retry", async () => {
-		const body = {
-			...BASE,
-			provider: "anthropic",
-			runId: "01JRETRYRUNID000000000000A",
-		};
-		await call(body);
-		await call(body);
-		const ids = runScheduledReview.mock.calls.map((c) => c[0].runId);
-		expect(ids).toEqual([body.runId, body.runId]);
+	it("keeps a well-formed runId", async () => {
+		await call({ ...BASE, provider: "anthropic", runId: "01JKEEP_this-id" });
+		expect(runScheduledReview.mock.calls[0]?.[0].runId).toBe("01JKEEP_this-id");
 	});
 
-	it("generates a ULID runId for a message that has none", async () => {
+	it("derives the same runId for every delivery of a legacy message", async () => {
 		await call({ ...BASE, provider: "anthropic" });
+		await call({ ...BASE, provider: "anthropic" });
+		await call({ ...BASE, provider: "anthropic", headSha: "def" });
+		const [first, second, other] = runScheduledReview.mock.calls.map(
+			(c) => c[0].runId,
+		);
+		expect(first).toMatch(/^legacy-[0-9a-f]{20}$/);
+		expect(second).toBe(first);
+		expect(other).not.toBe(first);
+	});
+
+	it.each([
+		["a number", 123],
+		["an empty string", ""],
+		["null", null],
+		["an object", { a: 1 }],
+		["a string with a space", "a b"],
+		["a string with a colon", "a:b"],
+		["a 65 character string", "a".repeat(65)],
+	])("replaces %s instead of trusting it", async (_name, runId) => {
+		const res = await call({ ...BASE, provider: "anthropic", runId });
+		expect(res.statusCode).toBe(200);
 		expect(runScheduledReview.mock.calls[0]?.[0].runId).toMatch(
-			/^[0-9A-HJKMNP-TV-Z]{26}$/,
+			/^legacy-[0-9a-f]{20}$/,
 		);
 	});
 
-	it("replaces a non-string or empty runId instead of trusting it", async () => {
-		for (const runId of [123, "", null, { a: 1 }]) {
-			runScheduledReview.mockClear();
-			const res = await call({ ...BASE, provider: "anthropic", runId });
-			expect(res.statusCode).toBe(200);
-			expect(runScheduledReview.mock.calls[0]?.[0].runId).toMatch(
-				/^[0-9A-HJKMNP-TV-Z]{26}$/,
-			);
-		}
+	it("carries sender, authorAssociation and mode through to runScheduledReview", async () => {
+		const extra = {
+			sender: { login: "joe", type: "User", permission: "write" },
+			authorAssociation: "MEMBER",
+			mode: "diff-only",
+		};
+		await call({ ...BASE, provider: "anthropic", runId: "r1", ...extra });
+		expect(runScheduledReview.mock.calls[0]?.[0]).toMatchObject(extra);
 	});
 
 	it("passes the request start to runScheduledReview", async () => {

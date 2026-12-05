@@ -3,7 +3,9 @@ import type { ReviewRunMessage } from "../scheduler.js";
 const TRUSTED_ASSOCIATIONS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 
 function isBot(actor: { login: string; type: string }): boolean {
-	return actor.type === "Bot" || actor.login.endsWith("[bot]");
+	if (typeof actor.login !== "string" || typeof actor.type !== "string")
+		return true;
+	return actor.type === "Bot" || actor.login.toLowerCase().endsWith("[bot]");
 }
 
 /** Whether a PR may run in a sandbox that holds repo code: the sender has write

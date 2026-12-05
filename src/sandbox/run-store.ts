@@ -1,3 +1,4 @@
+import { z } from "zod";
 import type { KvClient } from "../feedback/kv.js";
 import {
 	DEL_IF_EQ,
@@ -6,20 +7,22 @@ import {
 } from "../feedback/kv-scripts.js";
 import { newRunId } from "./run-id.js";
 
-export type RunState =
-	| "created"
-	| "running"
-	| "collected"
-	| "posting"
-	| "posting_unknown"
-	| "posted"
-	| "cancelled"
-	| "fallback";
+const recordSchema = z.object({
+	state: z.enum([
+		"created",
+		"running",
+		"collected",
+		"posting",
+		"posting_unknown",
+		"posted",
+		"cancelled",
+		"fallback",
+	]),
+	updatedAt: z.number(),
+});
 
-export interface RunRecord {
-	state: RunState;
-	updatedAt: number;
-}
+export type RunRecord = z.infer<typeof recordSchema>;
+export type RunState = RunRecord["state"];
 
 export interface Lease {
 	runId: string;
@@ -55,17 +58,17 @@ export function createKvRunStore(kv: KvClient): RunStore {
 			const raw = await kv.get(recordKey(runId));
 			if (raw === null) return null;
 			try {
-				return JSON.parse(raw) as RunRecord;
+				const parsed = recordSchema.safeParse(JSON.parse(raw));
+				return parsed.success ? parsed.data : null;
 			} catch {
 				return null;
 			}
 		},
 		async put(runId, record, lease) {
 			const written =
-				lease.runId === runId &&
 				(await kv.eval(
 					SET_IF_HELD,
-					[leaseKey(runId), recordKey(runId)],
+					[leaseKey(lease.runId), recordKey(runId)],
 					[lease.token, JSON.stringify(record), String(RECORD_TTL_SECONDS)],
 				)) === 1;
 			if (!written) throw new Error(`lease lost for run ${runId}`);

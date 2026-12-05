@@ -94,76 +94,23 @@ vi.mock("./feedback/persist.js", () => ({
 	persistPostedComments: vi.fn(async () => 1),
 }));
 
-// Backing store for the fake KV so the idempotency claim is exercised for real.
-const kvStore = vi.hoisted(() => new Map<string, string>());
-const kvExpiry = vi.hoisted(() => new Map<string, number>());
+// One real fake KV (TTLs, scripts) backs the idempotency claim; only the outage switch is added.
+const fakeKv = await vi.hoisted(async () => {
+	const { createFakeKv } = await import("./feedback/kv.fake.js");
+	return createFakeKv();
+});
+const kvStore = fakeKv._dump().strings;
 const kvDown = vi.hoisted(() => ({ on: false }));
 vi.mock("./feedback/kv.js", () => ({
 	createUpstashKv: vi.fn(() => ({
+		...fakeKv,
 		setNx: async (key: string, value: string, ttlSeconds: number) => {
 			if (kvDown.on) throw new Error("kv down");
-			// Guard the TTL contract so a caller that forgets it (0/undefined) — which
-			// would set a never-expiring key in production Upstash — fails the test
-			// instead of silently diverging.
-			if (!(ttlSeconds > 0)) {
-				throw new Error(
-					`setNx requires a positive ttlSeconds, got ${ttlSeconds}`,
-				);
-			}
-			// Honour TTL expiry so the stale-lock recovery path is testable here
-			// (integration layer) in addition to createFakeKv's own unit coverage.
-			const exp = kvExpiry.get(key);
-			if (exp !== undefined && Date.now() >= exp) {
-				kvStore.delete(key);
-				kvExpiry.delete(key);
-			}
-			if (kvStore.has(key)) return false;
-			kvStore.set(key, value);
-			kvExpiry.set(key, Date.now() + ttlSeconds * 1000);
-			return true;
+			return fakeKv.setNx(key, value, ttlSeconds);
 		},
-		del: async (...keys: string[]) => {
-			for (const key of keys) {
-				kvStore.delete(key);
-				kvExpiry.delete(key);
-			}
-		},
-		get: async (key: string) => kvStore.get(key) ?? null,
 		eval: async (script: string, keys: string[], args: string[]) => {
 			if (kvDown.on) throw new Error("kv down");
-			const { runFakeScript } = await import("./feedback/kv.fake.js");
-			const live = (key: string) => {
-				const exp = kvExpiry.get(key);
-				if (exp !== undefined && Date.now() >= exp) {
-					kvStore.delete(key);
-					kvExpiry.delete(key);
-				}
-				return kvStore.get(key) ?? null;
-			};
-			return runFakeScript(
-				{
-					get: live,
-					set: (key, value, ttl) => {
-						kvStore.set(key, value);
-						kvExpiry.set(key, Date.now() + ttl * 1000);
-					},
-					del: (key) => {
-						kvExpiry.delete(key);
-						return kvStore.delete(key) ? 1 : 0;
-					},
-					expire: (key, ttl) => {
-						if (live(key) === null) return 0;
-						kvExpiry.set(key, Date.now() + ttl * 1000);
-						return 1;
-					},
-				},
-				script,
-				keys,
-				args,
-			);
-		},
-		set: async (key: string, value: string) => {
-			kvStore.set(key, value);
+			return fakeKv.eval(script, keys, args);
 		},
 	})),
 }));
@@ -210,7 +157,7 @@ const baseArgs = {
 describe("maybeSubmitReview", () => {
 	beforeEach(() => {
 		kvStore.clear();
-		kvExpiry.clear();
+		fakeKv._dump().expiries.clear();
 		kvDown.on = false;
 	});
 	afterEach(() => {
@@ -2373,31 +2320,41 @@ describe("run identity wiring", () => {
 		expect(JSON.parse(claim as string).runId).toBe(message.runId);
 	});
 
-	it("a retry carrying the same runId proceeds past its own claim, another runId is skipped", async () => {
-		kvStore.set(
-			claimKey,
-			JSON.stringify({
-				runId: message.runId,
-				startedAt: "2026-12-04T00:00:00Z",
-			}),
-		);
-		await runScheduledReview(message, appFor(), baseArgs.config);
+	it("two overlapping deliveries of one message produce exactly one review run", async () => {
+		let open!: () => void;
+		const gate = new Promise<void>((resolve) => {
+			open = resolve;
+		});
+		mockBuildReview.mockImplementation(async () => {
+			await gate;
+			return null;
+		});
+		const first = runScheduledReview(message, appFor(), baseArgs.config);
+		const second = runScheduledReview(message, appFor(), baseArgs.config);
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		open();
+		await Promise.all([first, second]);
 		expect(mockBuildReview).toHaveBeenCalledTimes(1);
+	});
 
-		mockBuildReview.mockClear();
-		kvStore.set(
-			claimKey,
-			JSON.stringify({
-				runId: message.runId,
-				startedAt: "2026-12-04T00:00:00Z",
-			}),
+	it("warns when the claim could not be released because another run owns it", async () => {
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		mockBuildReview.mockImplementation(async () => {
+			kvStore.set(
+				claimKey,
+				JSON.stringify({ runId: "someone-else", startedAt: "2026-12-04" }),
+			);
+			return null;
+		});
+		await runScheduledReview(message, appFor(), baseArgs.config);
+		expect(warn).toHaveBeenCalledWith(
+			expect.stringMatching(/review claim was not released/),
+			expect.anything(),
 		);
-		await runScheduledReview(
-			{ ...message, runId: "01JOTHERRUNID000000000000B" },
-			appFor(),
-			baseArgs.config,
+		expect(JSON.parse(kvStore.get(claimKey) as string).runId).toBe(
+			"someone-else",
 		);
-		expect(mockBuildReview).not.toHaveBeenCalled();
+		warn.mockRestore();
 	});
 
 	it("maybeSubmitReview claims under the runId it is given", async () => {
@@ -2418,7 +2375,12 @@ describe("run identity wiring", () => {
 		);
 	});
 
-	async function openPullRequest() {
+	async function openPullRequest(
+		extra: { sender?: unknown; association?: string } = {
+			sender: { login: "joe", type: "User" },
+			association: "MEMBER",
+		},
+	) {
 		const octokit = { request: vi.fn().mockResolvedValue({ data: pr }) };
 		const app = getReviewerGitHubApp("claude");
 		app.getInstallationOctokit = vi.fn().mockResolvedValue(octokit) as never;
@@ -2430,11 +2392,11 @@ describe("run identity wiring", () => {
 				...payload,
 				action: "opened",
 				installation: { id: 123 },
-				sender: { login: "joe", type: "User" },
+				sender: extra.sender,
 				pull_request: {
 					...payload.pull_request,
 					head: { ...payload.pull_request.head, sha: SHA },
-					author_association: "MEMBER",
+					author_association: extra.association,
 				},
 			},
 		} as never);
@@ -2449,6 +2411,16 @@ describe("run identity wiring", () => {
 		expect(published.runId).toMatch(/^[0-9A-HJKMNP-TV-Z]{26}$/);
 		expect(published.sender).toEqual({ login: "joe", type: "User" });
 		expect(published.authorAssociation).toBe("MEMBER");
+	});
+
+	it("leaves sender and authorAssociation off the message when the payload has neither", async () => {
+		mockScheduleReview.mockResolvedValue({ messageId: "m1" });
+		await openPullRequest({});
+		const published = (
+			mockScheduleReview.mock.calls[0] as unknown as [unknown, ReviewRunMessage]
+		)[1];
+		expect("sender" in published).toBe(false);
+		expect("authorAssociation" in published).toBe(false);
 	});
 
 	it("the inline fallback reviews under the same runId the webhook generated", async () => {

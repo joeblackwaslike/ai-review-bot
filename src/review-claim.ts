@@ -5,16 +5,20 @@ import {
 	CLAIM_RENEW,
 } from "./feedback/kv-scripts.js";
 
-/** Takes the per-commit claim for `runId`, or refreshes it when `runId` already
- * holds it (a retry of the same run). False when another run holds it. A legacy
- * plain-timestamp claim belongs to no run and simply expires by TTL. */
+/** Takes the per-commit claim for `runId`; false when anything already holds it,
+ * including `runId` itself, so overlapping deliveries of one message cannot both
+ * review. With `resume`, a claim already held by `runId` is refreshed and taken
+ * again (a retry of a crashed run). A legacy plain-timestamp claim belongs to no
+ * run and simply expires by TTL. */
 export async function acquireReviewClaim(
 	kv: KvClient,
 	key: string,
 	runId: string,
 	ttlSeconds: number,
+	{ resume = false }: { resume?: boolean } = {},
 ): Promise<boolean> {
 	const value = JSON.stringify({ runId, startedAt: new Date().toISOString() });
+	if (!resume) return kv.setNx(key, value, ttlSeconds);
 	const result = await kv.eval(
 		CLAIM_ACQUIRE,
 		[key],

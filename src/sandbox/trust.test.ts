@@ -59,24 +59,58 @@ describe("isTrustedForSandbox", () => {
 		}
 	});
 
-	it("rejects a bot author, and a [bot] login whose type is not Bot", () => {
+	it.each([
+		[
+			"sender typed Bot without a [bot] suffix",
+			{ sender: { login: "robot", type: "Bot", permission: "write" as const } },
+		],
+		[
+			"author typed Bot without a [bot] suffix",
+			{ author: { login: "robot", type: "Bot" } },
+		],
+		[
+			"author login with a [bot] suffix and type User",
+			{ author: { login: "renovate[bot]", type: "User" } },
+		],
+		[
+			"author login with an upper-case [BOT] suffix",
+			{ author: { login: "renovate[BOT]", type: "User" } },
+		],
+		[
+			"sender login with a [bot] suffix and type User",
+			{
+				sender: {
+					login: "x[bot]",
+					type: "User",
+					permission: "write" as const,
+				},
+			},
+		],
+	])("rejects a %s", (_name, override) => {
+		expect(isTrustedForSandbox({ ...trusted, ...override })).toBe(false);
+	});
+
+	it("rejects a lower-case association", () => {
 		expect(
-			isTrustedForSandbox({
-				...trusted,
-				author: { login: "renovate[bot]", type: "Bot" },
-			}),
+			isTrustedForSandbox({ ...trusted, authorAssociation: "member" }),
 		).toBe(false);
-		expect(
-			isTrustedForSandbox({
-				...trusted,
-				author: { login: "renovate[bot]", type: "User" },
-			}),
-		).toBe(false);
-		expect(
-			isTrustedForSandbox({
-				...trusted,
-				sender: { login: "x[bot]", type: "User", permission: "write" },
-			}),
-		).toBe(false);
+	});
+
+	it.each([
+		[
+			"sender login",
+			{ sender: { login: 5, type: "User", permission: "write" } },
+		],
+		[
+			"sender type",
+			{ sender: { login: "joe", type: null, permission: "write" } },
+		],
+		["author login", { author: { login: undefined, type: "User" } }],
+		["author type", { author: { login: "joe", type: 7 } }],
+	])("returns false instead of throwing on a malformed %s", (_name, override) => {
+		const input = { ...trusted, ...override } as unknown as Parameters<
+			typeof isTrustedForSandbox
+		>[0];
+		expect(isTrustedForSandbox(input)).toBe(false);
 	});
 });

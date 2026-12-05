@@ -1,0 +1,192 @@
+import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { describe, expect, it } from "vitest";
+import { createFakeKv } from "./kv.fake.js";
+import {
+	CLAIM_ACQUIRE,
+	CLAIM_RELEASE,
+	CLAIM_RENEW,
+	DEL_IF_EQ,
+	EXPIRE_IF_EQ,
+	SET_IF_HELD,
+} from "./kv-scripts.js";
+
+interface Backend {
+	eval(script: string, keys: string[], args: string[]): Promise<unknown>;
+	get(key: string): Promise<string | null>;
+	set(key: string, value: string, ttlSeconds: number): Promise<void>;
+	ttl(key: string): Promise<number>;
+}
+
+function fakeBackend(): Backend {
+	const kv = createFakeKv();
+	return {
+		eval: (script, keys, args) => kv.eval(script, keys, args),
+		get: (key) => kv.get(key),
+		set: async (key, value, ttl) => {
+			await kv.set(key, value, ttl);
+		},
+		ttl: async (key) => kv._ttlSeconds(key),
+	};
+}
+
+function parseReply(out: string): unknown {
+	const text = out.trim();
+	if (text.startsWith("(error)")) throw new Error(text);
+	if (text === "(nil)") return null;
+	if (text === "OK") return text;
+	const integer = /^\(integer\) (-?\d+)$/.exec(text);
+	if (integer) return Number(integer[1]);
+	return JSON.parse(text);
+}
+
+function redisBackend(container: string): Backend {
+	const cli = (...args: string[]): unknown =>
+		parseReply(
+			execFileSync(
+				"docker",
+				["exec", container, "redis-cli", "--no-raw", ...args],
+				{
+					encoding: "utf8",
+				},
+			),
+		);
+	return {
+		eval: async (script, keys, args) =>
+			cli("EVAL", script, String(keys.length), ...keys, ...args),
+		get: async (key) => cli("GET", key) as string | null,
+		set: async (key, value, ttl) => {
+			cli("SET", key, value, "EX", String(ttl));
+		},
+		ttl: async (key) => cli("TTL", key) as number,
+	};
+}
+
+const container = process.env.REDIS_CONTAINER;
+const backends: { name: string; enabled: boolean; make: () => Backend }[] = [
+	{ name: "fake", enabled: true, make: fakeBackend },
+	{
+		name: "redis",
+		enabled: Boolean(container),
+		make: () => redisBackend(container as string),
+	},
+];
+
+const claim = (runId: string) =>
+	JSON.stringify({ runId, startedAt: "2026-12-04T00:00:00.000Z" });
+
+describe.each(backends)("kv scripts ($name)", ({ enabled, make }) => {
+	describe.skipIf(!enabled)("contract", () => {
+		const key = () => `contract:${randomUUID()}`;
+
+		it("CLAIM_ACQUIRE sets an absent claim and replies the number 1", async () => {
+			const kv = make();
+			const k = key();
+			expect(await kv.eval(CLAIM_ACQUIRE, [k], ["a", claim("a"), "100"])).toBe(
+				1,
+			);
+			expect(JSON.parse((await kv.get(k)) as string).runId).toBe("a");
+			expect(await kv.ttl(k)).toBeGreaterThan(0);
+			expect(await kv.ttl(k)).toBeLessThanOrEqual(100);
+		});
+
+		it("CLAIM_ACQUIRE by the same run refreshes the TTL, by another run refuses", async () => {
+			const kv = make();
+			const k = key();
+			await kv.eval(CLAIM_ACQUIRE, [k], ["a", claim("a"), "100"]);
+			expect(await kv.eval(CLAIM_ACQUIRE, [k], ["a", claim("a"), "500"])).toBe(
+				1,
+			);
+			expect(await kv.ttl(k)).toBeGreaterThan(100);
+			expect(await kv.eval(CLAIM_ACQUIRE, [k], ["b", claim("b"), "500"])).toBe(
+				0,
+			);
+			expect(JSON.parse((await kv.get(k)) as string).runId).toBe("a");
+		});
+
+		it("CLAIM_ACQUIRE refuses over a legacy plain-timestamp value and leaves it alone", async () => {
+			const kv = make();
+			const k = key();
+			await kv.set(k, "2026-12-04T00:00:00.000Z", 100);
+			expect(await kv.eval(CLAIM_ACQUIRE, [k], ["a", claim("a"), "100"])).toBe(
+				0,
+			);
+			expect(await kv.get(k)).toBe("2026-12-04T00:00:00.000Z");
+		});
+
+		it("CLAIM_RELEASE deletes for the owner only", async () => {
+			const kv = make();
+			const k = key();
+			await kv.eval(CLAIM_ACQUIRE, [k], ["a", claim("a"), "100"]);
+			expect(await kv.eval(CLAIM_RELEASE, [k], ["b"])).toBe(0);
+			expect(await kv.get(k)).not.toBeNull();
+			expect(await kv.eval(CLAIM_RELEASE, [k], ["a"])).toBe(1);
+			expect(await kv.get(k)).toBeNull();
+			expect(await kv.eval(CLAIM_RELEASE, [k], ["a"])).toBe(0);
+		});
+
+		it("CLAIM_RENEW extends for the owner only and ignores a legacy value", async () => {
+			const kv = make();
+			const k = key();
+			await kv.eval(CLAIM_ACQUIRE, [k], ["a", claim("a"), "100"]);
+			expect(await kv.eval(CLAIM_RENEW, [k], ["b", "500"])).toBe(0);
+			expect(await kv.ttl(k)).toBeLessThanOrEqual(100);
+			expect(await kv.eval(CLAIM_RENEW, [k], ["a", "500"])).toBe(1);
+			expect(await kv.ttl(k)).toBeGreaterThan(100);
+
+			const legacy = key();
+			await kv.set(legacy, "2026-12-04T00:00:00.000Z", 100);
+			expect(await kv.eval(CLAIM_RENEW, [legacy], ["a", "500"])).toBe(0);
+		});
+
+		it("SET_IF_HELD writes only while the lease key holds the token", async () => {
+			const kv = make();
+			const lease = key();
+			const target = key();
+			await kv.set(lease, "tok", 100);
+			expect(
+				await kv.eval(SET_IF_HELD, [lease, target], ["nope", "v", "100"]),
+			).toBe(0);
+			expect(await kv.get(target)).toBeNull();
+			expect(
+				await kv.eval(SET_IF_HELD, [lease, target], ["tok", "v", "100"]),
+			).toBe(1);
+			expect(await kv.get(target)).toBe("v");
+			expect(await kv.ttl(target)).toBeGreaterThan(0);
+		});
+
+		it("DEL_IF_EQ deletes only on an exact match", async () => {
+			const kv = make();
+			const k = key();
+			await kv.set(k, "tok", 100);
+			expect(await kv.eval(DEL_IF_EQ, [k], ["other"])).toBe(0);
+			expect(await kv.get(k)).toBe("tok");
+			expect(await kv.eval(DEL_IF_EQ, [k], ["tok"])).toBe(1);
+			expect(await kv.get(k)).toBeNull();
+		});
+
+		it("EXPIRE_IF_EQ extends only on an exact match", async () => {
+			const kv = make();
+			const k = key();
+			await kv.set(k, "tok", 100);
+			expect(await kv.eval(EXPIRE_IF_EQ, [k], ["other", "500"])).toBe(0);
+			expect(await kv.ttl(k)).toBeLessThanOrEqual(100);
+			expect(await kv.eval(EXPIRE_IF_EQ, [k], ["tok", "500"])).toBe(1);
+			expect(await kv.ttl(k)).toBeGreaterThan(100);
+		});
+
+		it.each([
+			"1.5",
+			"0",
+			"-3",
+			"abc",
+		])("rejects the TTL %s the way Redis does", async (ttl) => {
+			const kv = make();
+			const k = key();
+			await expect(
+				kv.eval(CLAIM_ACQUIRE, [k], ["a", claim("a"), ttl]),
+			).rejects.toThrow();
+			expect(await kv.get(k)).toBeNull();
+		});
+	});
+});
