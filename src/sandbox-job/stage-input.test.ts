@@ -28,6 +28,8 @@ const source: AgentStageSource = {
 	agentConcurrency: 2,
 	agentBudgetMs: 1000,
 	tier2Enabled: false,
+	requestStartedAtMs: 1_700_000_000_000,
+	diffBudgetChars: undefined,
 	repoOverrides: {
 		reviewerDisabled: false,
 		disabledSkills: new Set(["a.md"]),
@@ -35,6 +37,8 @@ const source: AgentStageSource = {
 		extraSensitivePatterns: [],
 		minSeverity: "P2",
 		ignoredKeys: [],
+		repoMinSeverity: undefined,
+		command: undefined,
 	},
 	files,
 	scopedFiles: files,
@@ -65,6 +69,18 @@ const source: AgentStageSource = {
 	ledgerSnapshot: { ledger: [], warm: true, reviewIds: [4] },
 };
 
+const withoutUndefined = (value: unknown): unknown => {
+	if (Array.isArray(value)) return value.map(withoutUndefined);
+	if (value === null || typeof value !== "object" || value instanceof Set) {
+		return value;
+	}
+	return Object.fromEntries(
+		Object.entries(value)
+			.filter(([, v]) => v !== undefined)
+			.map(([k, v]) => [k, withoutUndefined(v)]),
+	);
+};
+
 const pricing = {
 	"anthropic/m": { input: 3, cachedInput: 0.3, output: 15 },
 };
@@ -78,7 +94,12 @@ describe("AgentStageInput", () => {
 
 		const rebuilt = rebuildAgentStageContext(wire, { toolSessions });
 
-		expect(rebuilt).toEqual({ ...source, toolSessions });
+		expect(rebuilt).toStrictEqual({
+			...(withoutUndefined(source) as object),
+			toolSessions,
+		});
+		expect(rebuilt.body).toBeNull();
+		expect(rebuilt).not.toHaveProperty("standingVerdict");
 		expect(rebuilt.resolvedKeys).toBeInstanceOf(Set);
 		expect(rebuilt.repoOverrides?.disabledSkills).toBeInstanceOf(Set);
 		expect(wire.pricing).toEqual(pricing);
