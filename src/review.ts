@@ -2891,10 +2891,10 @@ export type AgentStageResult = (
  * findings the run discarded before it failed. `cause` is the original error. */
 export class AgentStageFailure extends Error {
 	constructor(
-		readonly cause: unknown,
+		cause: unknown,
 		readonly discards: Discard[],
 	) {
-		super(cause instanceof Error ? cause.message : String(cause));
+		super(cause instanceof Error ? cause.message : String(cause), { cause });
 		this.name = "AgentStageFailure";
 	}
 }

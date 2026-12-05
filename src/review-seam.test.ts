@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getConfigTree } from "./config/load.js";
 import {
 	type AgentStageContext,
+	AgentStageFailure,
 	buildReview,
 	DEFAULT_CUSTOM_PROMPT,
 	type RenderInput,
@@ -452,6 +453,38 @@ describe("runReviewAgents", () => {
 				completionTokens: expect.any(Number),
 			});
 		}
+	});
+
+	it("throws AgentStageFailure carrying the discards recorded before the failure", async () => {
+		mockGenerateObject.mockResolvedValue(
+			buildGenerateObjectResponse(
+				buildModelReview({
+					inline_comments: [
+						buildInlineComment({
+							title: "Off diff",
+							path: "src/review.ts",
+							line: 999,
+						}),
+					],
+				}),
+			),
+		);
+		const failure = new Error("late failure");
+		const log = vi.spyOn(console, "log").mockImplementation((message) => {
+			if (message === "inline comments after validation") throw failure;
+		});
+
+		const outcome = await runReviewAgents(stageContext()).catch(
+			(error: unknown) => error,
+		);
+		log.mockRestore();
+
+		expect(outcome).toBeInstanceOf(AgentStageFailure);
+		if (!(outcome instanceof AgentStageFailure)) return;
+		expect(outcome.cause).toBe(failure);
+		expect(outcome.message).toBe("late failure");
+		expect(outcome.discards.length).toBeGreaterThan(0);
+		expect(outcome.discards[0]).toMatchObject({ reason: "OFF_DIFF" });
 	});
 
 	it("returns the carry-forward verdict as data on the skip path", async () => {

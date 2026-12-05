@@ -8232,6 +8232,36 @@ describe("buildReview ledger suppression", () => {
 			]);
 		});
 
+		it("records the discards and rethrows the original error when the stage fails", async () => {
+			const offLine = buildInlineComment({
+				title: "Unchecked index into the cache array",
+				path: "src/review.ts",
+				line: 9,
+				severity: "P2",
+			});
+			routeAgents({ "code-reviewer.md": withInline(offLine) }, empty);
+			const failure = new Error("late failure");
+			const log = vi.spyOn(console, "log").mockImplementation((message) => {
+				if (message === "inline comments after validation") throw failure;
+			});
+			const recordDiscards = spy();
+
+			const outcome = await buildReview({
+				octokit: noPrior(),
+				...baseContext,
+				recordDiscards,
+			}).catch((error: unknown) => error);
+			log.mockRestore();
+
+			expect(outcome).toBe(failure);
+			expect(recordsOf(recordDiscards)).toEqual([
+				expect.objectContaining({
+					reason: "OFF_DIFF",
+					title: offLine.title,
+				}),
+			]);
+		});
+
 		it("records nothing for an off-diff P1 routed into a general finding", async () => {
 			const blocking = buildInlineComment({
 				title: "Token written to the debug log",
