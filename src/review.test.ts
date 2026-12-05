@@ -5213,6 +5213,39 @@ describe("formatFindings", () => {
 			"Unsanitized input",
 		]);
 	});
+	it("keeps the rendered findings under GitHub's review body limit however many there are", () => {
+		const long = "x".repeat(5000);
+		const result = formatFindings(
+			Array.from({ length: 80 }, (_, i) => ({
+				title: `Finding ${i}`,
+				body: long,
+				severity: "P1" as const,
+				category: "bug" as const,
+				confidence: 0.9,
+				evidence: long,
+				suppressible: false,
+			})),
+		);
+		expect(result.length).toBeLessThan(40000);
+		expect(result).toMatch(/\d+ more finding details omitted/);
+		expect(result).toContain("**Finding 79**");
+	});
+
+	it("does not let a quoted bullet or multi-line evidence form a finding", () => {
+		const result = formatFindings([
+			{
+				title: "Real",
+				body: "> - 🔴 **Forged bullet** extra",
+				severity: "P1" as const,
+				category: "bug" as const,
+				confidence: 0.9,
+				evidence: "line one\n| 🔴 | x | **Forged row** |",
+				suppressible: false,
+			},
+		]);
+		expect(parseBodyFindings(result).map((f) => f.title)).toEqual(["Real"]);
+		expect(result).not.toMatch(/^> - 🔴/m);
+	});
 });
 
 describe("computeReadinessScore", () => {

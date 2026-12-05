@@ -1199,6 +1199,9 @@ function advisoryNoteLine(body: string): string {
 	return `\n  ${capped}`;
 }
 
+const GENERAL_FINDING_BODY_CHARS = 1500;
+const GENERAL_FINDING_DETAILS_CHARS = 20000;
+
 export function formatFindings(findings: ModelFinding[]): string {
 	if (findings.length === 0) {
 		return "";
@@ -1210,17 +1213,31 @@ export function formatFindings(findings: ModelFinding[]): string {
 				`| ${SEVERITY_EMOJI[f.severity] ?? "⚪"} | ${f.category} | **${neutralizeModelTitle(f.title)}** |`,
 		)
 		.join("\n");
-	const details = findings
-		.map((f) => {
-			const evidence = neutralizeModelText(f.evidence).replace(/\s+/g, " ");
-			const fence = fenceFor(evidence);
-			return [
-				`**${neutralizeModelTitle(f.title)}**`,
-				neutralizeModelText(f.body),
-				`Evidence: ${fence} ${evidence} ${fence}`,
-			].join("\n\n");
-		})
-		.join("\n\n");
+	const detailBlocks = findings.map((f) => {
+		const evidence = neutralizeModelText(f.evidence).replace(/\s+/g, " ");
+		const fence = fenceFor(evidence);
+		return [
+			`**${neutralizeModelTitle(f.title)}**`,
+			neutralizeModelText(f.body).slice(0, GENERAL_FINDING_BODY_CHARS),
+			`Evidence: ${fence} ${evidence.slice(0, GENERAL_FINDING_BODY_CHARS)} ${fence}`,
+		].join("\n\n");
+	});
+	const shown: string[] = [];
+	let used = 0;
+	for (const block of detailBlocks) {
+		if (used + block.length > GENERAL_FINDING_DETAILS_CHARS) break;
+		shown.push(block);
+		used += block.length;
+	}
+	const omitted = detailBlocks.length - shown.length;
+	const details = [
+		...shown,
+		...(omitted > 0
+			? [
+					`${omitted} more finding detail${omitted === 1 ? "" : "s"} omitted; see the table above.`,
+				]
+			: []),
+	].join("\n\n");
 
 	return `| Sev | Category | Finding |\n|---|---|---|\n${rows}\n\n${details}`;
 }
@@ -4017,7 +4034,7 @@ export async function runReviewAgents(
 		generalFindings: modelReview.general_findings,
 		reviewComments,
 		droppedComments: dropped,
-		overflowCount: overflowComments.length,
+		overflowCount: overflowComments.filter((c) => !isBlocking(c)).length,
 		validLines,
 		resolvedFindings: resolvedThisRound
 			.filter(
