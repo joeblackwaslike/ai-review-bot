@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { isolatedEnv } from "./git-env.js";
 import { paginate } from "./paging.js";
@@ -13,6 +13,7 @@ const MAX_MATCHES = 5000;
 const MAX_LINE_CHARS = 500;
 const MAX_PER_FILE = 20;
 const MAX_STDERR_BYTES = 8 * 1024;
+const MAX_SCAN_BYTES = 1024 * 1024;
 const MAX_JSON_LINE_CHARS = 1024 * 1024;
 const SEARCH_TIMEOUT_MS = 30_000;
 const BAD_ARGS_PATTERN =
@@ -133,7 +134,10 @@ function holdsSecret(
 	if (known !== undefined) return known;
 	let found: boolean;
 	try {
-		found = containsSecret(readFileSync(join(cwd, path), "utf8"));
+		const full = join(cwd, path);
+		found =
+			statSync(full).size > MAX_SCAN_BYTES ||
+			containsSecret(readFileSync(full, "utf8"));
 	} catch (err) {
 		found = (err as NodeJS.ErrnoException).code !== "ENOENT";
 	}

@@ -152,6 +152,16 @@ describe("search", () => {
 		expect(b64.per_file).toEqual({ "ok.txt": 1 });
 	});
 
+	it("drops every match from a file over 1 MiB without reading it", async () => {
+		const { env } = await setup({
+			"big.txt": `needle\n${"x".repeat(1024 * 1024)}\n`,
+			"ok.txt": "needle\n",
+		});
+		const page = await ok(search(env, { pattern: "needle", ref: "head" }));
+		expect(page.items.map((i) => i.path)).toEqual(["ok.txt"]);
+		expect(page.total).toBe(1);
+	});
+
 	it("finds a tracked file that a .gitignore lists", async () => {
 		const { env } = await setup({
 			".gitignore": "hidden.txt\n",
