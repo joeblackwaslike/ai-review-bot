@@ -289,6 +289,17 @@ const noChecks: RenderInput["outstandingChecks"] = {
 
 function deepFreeze<T>(value: T): T {
 	if (value && typeof value === "object" && !Object.isFrozen(value)) {
+		if (value instanceof Map || value instanceof Set) {
+			for (const method of ["set", "add", "delete", "clear"] as const) {
+				if (method in value) {
+					Object.defineProperty(value, method, {
+						value: () => {
+							throw new Error(`renderDecision mutated its input via ${method}`);
+						},
+					});
+				}
+			}
+		}
 		Object.freeze(value);
 		const children =
 			value instanceof Map
@@ -301,7 +312,10 @@ function deepFreeze<T>(value: T): T {
 	return value;
 }
 
-function renderInput(stage: ReviewedStage): RenderInput {
+function renderInput(
+	stage: ReviewedStage,
+	extra: Partial<RenderInput> = {},
+): RenderInput {
 	return {
 		stage,
 		commentPrefix: baseContext.commentPrefix,
@@ -309,7 +323,20 @@ function renderInput(stage: ReviewedStage): RenderInput {
 		reviewer: baseContext.reviewer,
 		feedbackEnabled: false,
 		outstandingChecks: noChecks,
+		...extra,
 	};
+}
+
+const TRAPPED = ["octokit", "getKv", "recordDiscards"];
+
+function trapped(context: AgentStageContext): AgentStageContext {
+	return new Proxy(context, {
+		get(target, key, receiver) {
+			if (typeof key === "string" && TRAPPED.includes(key))
+				throw new Error(`stage touched ${key}`);
+			return Reflect.get(target, key, receiver);
+		},
+	});
 }
 
 describe("runReviewAgents", () => {
@@ -317,21 +344,30 @@ describe("runReviewAgents", () => {
 		mockGenerateObject.mockReset();
 		vi.useFakeTimers({ toFake: ["Date"] });
 		vi.setSystemTime(new Date("2026-12-04T00:00:00Z"));
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(() => {
+				throw new Error("stage called fetch");
+			}),
+		);
 	});
 
 	afterEach(() => {
 		vi.useRealTimers();
+		vi.unstubAllGlobals();
 	});
 
-	it("runs on plain data with no octokit and no KV on the context", async () => {
+	it("type-level: the stage context has no GitHub client or KV accessor", () => {
 		const context = stageContext();
-		expect("octokit" in context).toBe(false);
-		expect("getKv" in context).toBe(false);
-		expect("recordDiscards" in context).toBe(false);
 		// @ts-expect-error the stage context has no GitHub client
 		context.octokit;
 		// @ts-expect-error the stage context has no KV accessor
 		context.getKv;
+		// @ts-expect-error the stage context has no discard recorder
+		context.recordDiscards;
+	});
+
+	it("reviews without touching a client, KV, discard recorder or the network", async () => {
 		mockGenerateObject.mockResolvedValue(
 			buildGenerateObjectResponse(
 				buildModelReview({
@@ -348,46 +384,97 @@ describe("runReviewAgents", () => {
 			),
 		);
 
-		const result = await runReviewAgents(context);
+		const result = await runReviewAgents(trapped(stageContext()));
 
 		expect(result.kind).toBe("reviewed");
 		if (result.kind !== "reviewed") return;
-		expect(result.agentsRan).toHaveLength(5);
-		expect(result.agentsSucceeded).toHaveLength(5);
+		expect(result.finalEvent).toBe("REQUEST_CHANGES");
 		expect(result.pending).toEqual([]);
-		expect(result.findings).toContainEqual(
-			expect.objectContaining({
-				path: "src/review.ts",
-				line: 2,
-				severity: "P2",
-				text: expect.stringContaining("Valid anchor"),
-				agent: expect.stringMatching(/\.md$/),
+		expect(result.reviewComments).toHaveLength(1);
+		expect("findings" in result).toBe(false);
+		expect("finalSurvivingPrior" in result).toBe(true);
+	});
+
+	it("returns the carry-forward verdict as data on the skip path", async () => {
+		mockGenerateObject.mockResolvedValue(
+			buildGenerateObjectResponse(buildModelReview()),
+		);
+
+		const result = await runReviewAgents(
+			trapped({ ...stageContext(), hasOwnReview: true }),
+		);
+
+		expect(result).toEqual({ kind: "skip", verdict: "COMMENT" });
+	});
+
+	it("returns a rate-limit decision as data", async () => {
+		vi.useRealTimers();
+		vi.useFakeTimers();
+		mockGenerateObject.mockRejectedValue(
+			Object.assign(new Error("429"), {
+				statusCode: 429,
+				responseHeaders: {
+					"retry-after": "42",
+					"anthropic-ratelimit-input-tokens-reset": "2026-06-09T07:21:30Z",
+				},
 			}),
 		);
+
+		const promise = runReviewAgents(
+			trapped({ ...stageContext(), force: true }),
+		);
+		await vi.runAllTimersAsync();
+		const result = await promise;
+
+		expect(result).toMatchObject({
+			kind: "decision",
+			decision: {
+				event: "RATE_LIMITED",
+				rateLimitResetAt: "2026-06-09T07:21:30Z",
+			},
+		});
 	});
 
 	it("returns a skip instead of touching GitHub when every skill is disabled", async () => {
 		const context = stageContext();
-		const result = await runReviewAgents({
-			...context,
-			repoOverrides: {
-				reviewerDisabled: false,
-				disabledSkills: new Set(
-					TIER1_SKILLS.map((s) =>
-						(s.split("/").pop() ?? s).replace(/\.md$/, ""),
+		const result = await runReviewAgents(
+			trapped({
+				...context,
+				repoOverrides: {
+					reviewerDisabled: false,
+					disabledSkills: new Set(
+						TIER1_SKILLS.map((s) =>
+							(s.split("/").pop() ?? s).replace(/\.md$/, ""),
+						),
 					),
-				),
-				repoDisabledSkills: new Set(),
-				extraSensitivePatterns: [],
-				minSeverity: "P3",
-				ignoredKeys: [],
-			},
-		});
+					repoDisabledSkills: new Set(),
+					extraSensitivePatterns: [],
+					minSeverity: "P3",
+					ignoredKeys: [],
+				},
+			}),
+		);
 
 		expect(result).toEqual({ kind: "skip", verdict: null });
 		expect(mockGenerateObject).not.toHaveBeenCalled();
 	});
 });
+
+const REVIEWS = {
+	REQUEST_CHANGES: () =>
+		buildModelReview({
+			event: "REQUEST_CHANGES",
+			general_findings: [finding],
+			inline_comments: [],
+		}),
+	COMMENT: () =>
+		buildModelReview({
+			event: "COMMENT",
+			general_findings: [{ ...finding, severity: "P3" }],
+			inline_comments: [],
+		}),
+	APPROVE: () => buildModelReview(),
+} as const;
 
 describe("renderDecision", () => {
 	beforeEach(() => {
@@ -398,6 +485,8 @@ describe("renderDecision", () => {
 
 	afterEach(() => {
 		vi.useRealTimers();
+		vi.restoreAllMocks();
+		vi.unstubAllGlobals();
 	});
 
 	const stageFor = async (review: ReturnType<typeof buildModelReview>) => {
@@ -408,33 +497,60 @@ describe("renderDecision", () => {
 		return result;
 	};
 
-	it.each([
-		[
-			"REQUEST_CHANGES",
-			buildModelReview({
-				event: "REQUEST_CHANGES",
-				general_findings: [finding],
-				inline_comments: [],
-			}),
-		],
-		[
-			"COMMENT",
-			buildModelReview({
-				event: "COMMENT",
-				general_findings: [{ ...finding, severity: "P3" }],
-				inline_comments: [],
-			}),
-		],
-		["APPROVE", buildModelReview()],
-	] as const)("is pure and deterministic for the %s path", async (event, review) => {
-		const stage = deepFreeze(await stageFor(review));
+	it.each(
+		Object.entries(REVIEWS),
+	)("is pure and deterministic for the %s path", async (event, review) => {
+		const stage = deepFreeze(await stageFor(review()));
 		const input = deepFreeze(renderInput(stage));
+		const now = vi.spyOn(Date, "now");
+		const logs = (["log", "warn", "error", "info"] as const).map((m) =>
+			vi.spyOn(console, m),
+		);
+		const fetchSpy = vi.fn();
+		vi.stubGlobal("fetch", fetchSpy);
 
 		const first = renderDecision(input);
 		const second = renderDecision(input);
 
 		expect(first.event).toBe(event);
 		expect(second).toEqual(first);
+		expect(now).not.toHaveBeenCalled();
+		for (const log of logs) expect(log).not.toHaveBeenCalled();
+		expect(fetchSpy).not.toHaveBeenCalled();
 		expect(plain(first)).toMatchSnapshot();
+	});
+
+	it("renders outstanding checks and the repo note from its inputs", async () => {
+		const stage = deepFreeze(await stageFor(REVIEWS.APPROVE()));
+		const input = deepFreeze(
+			renderInput(stage, {
+				outstandingChecks: {
+					checks: ["lint (in_progress)"],
+					fetchFailed: false,
+				},
+				repoNote: "Repo config note.",
+			}),
+		);
+
+		const decision = renderDecision(input);
+
+		expect(decision.event).toBe("APPROVE");
+		expect(decision.body).toContain("1 CI check(s) still outstanding");
+		expect(decision.body).toContain("lint (in_progress)");
+		expect(decision.body).toContain("Repo config note.");
+		expect(plain(renderDecision(input))).toEqual(plain(decision));
+	});
+
+	it.each(
+		Object.entries(REVIEWS),
+	)("equals buildReview for the same mocks on the %s path", async (_event, review) => {
+		mockGenerateObject.mockResolvedValue(buildGenerateObjectResponse(review()));
+		const built = await buildReview({ octokit: octokit(), ...baseContext });
+
+		mockGenerateObject.mockClear();
+		const stage = await runReviewAgents(stageContext());
+		if (stage.kind !== "reviewed") throw new Error(`unexpected ${stage.kind}`);
+
+		expect(plain(renderDecision(renderInput(stage)))).toEqual(plain(built));
 	});
 });

@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Discard } from "./discards.js";
+import { createUpstashKv } from "./feedback/kv.js";
 import { persistPostedComments } from "./feedback/persist.js";
 import {
 	getReviewerGitHubApp,
@@ -2812,44 +2813,173 @@ describe("issue_comment review commands with a repo command", () => {
 });
 
 describe("submitReviewDecision", () => {
-	it("posts a decision produced elsewhere without building a review", async () => {
-		mockBuildReview.mockReset();
-		const requests: string[] = [];
-		const octokit = {
-			request: vi.fn(async (route: string) => {
-				requests.push(route);
-				return { data: [] };
-			}),
-		};
+	const POST_REVIEW = "POST /repos/{owner}/{repo}/pulls/{pull_number}/reviews";
+	const POST_COMMENT =
+		"POST /repos/{owner}/{repo}/issues/{issue_number}/comments";
+	const decision = (over: Record<string, unknown> = {}) =>
+		({
+			event: "COMMENT",
+			body: "Review body.",
+			summary: "s",
+			comments: [{ path: "src/x.ts", line: 10, body: "c", side: "RIGHT" }],
+			validLinesByPath: new Map(),
+			metadata: DEFAULT_METADATA,
+			...over,
+		}) as never;
+	const submitArgs = (
+		octokit: unknown,
+		config: Record<string, unknown> = {},
+	) => ({
+		octokit: octokit as never,
+		owner: "o",
+		repo: "r",
+		pullNumber: 7,
+		headSha: "sha",
+		installationId: 5,
+		config: {
+			reviewCommentPrefix: "ai-review-bot",
+			reviewer: "claude",
+			feedbackEnabled: false,
+			improveEnabled: false,
+			improveCarrierEnabled: false,
+			...config,
+		} as never,
+	});
+	const recordingOctokit = (
+		handler: (route: string) => unknown = () => ({ data: {} }),
+	) => {
+		const request = vi.fn(async (route: string, _params?: unknown) => {
+			if (route === POST_REVIEW) return { data: { id: 55 } };
+			return handler(route);
+		});
+		return { request, paginate: vi.fn(async () => []) };
+	};
+	const routesOf = (octokit: { request: ReturnType<typeof vi.fn> }) =>
+		octokit.request.mock.calls.map(([route]) => route);
 
-		const outcome = await submitReviewDecision(
-			{
-				octokit: octokit as never,
-				owner: "o",
-				repo: "r",
-				pullNumber: 7,
-				headSha: "sha",
-				installationId: 1,
-				config: {
-					reviewCommentPrefix: "ai-review-bot",
-					reviewer: "claude",
-				} as never,
-			},
-			{
-				event: "RATE_LIMITED",
-				body: "",
-				summary: "",
-				comments: [],
-				validLinesByPath: new Map(),
-				metadata: DEFAULT_METADATA,
-				rateLimitResetAt: "2026-06-09T07:21:30Z",
+	beforeEach(() => {
+		vi.mocked(persistPostedComments).mockClear();
+	});
+
+	afterEach(() => {
+		vi.useRealTimers();
+		vi.restoreAllMocks();
+	});
+
+	it("posts the rate-limit marker and reset time, and posts nothing when that comment exists", async () => {
+		const marker = rateLimitCommentMarker("anthropic");
+		const posted: string[] = [];
+		const octokit = recordingOctokit((route) => {
+			if (route === POST_COMMENT) return { data: {} };
+			return { data: [] };
+		});
+		octokit.request.mockImplementation(
+			async (route: string, params?: unknown) => {
+				if (route === POST_COMMENT)
+					posted.push((params as { body: string }).body);
+				return { data: [] };
 			},
 		);
+		const limited = decision({
+			event: "RATE_LIMITED",
+			comments: [],
+			rateLimitResetAt: "2026-06-09T07:21:30Z",
+		});
 
-		expect(outcome).toEqual({ status: "rate_limited" });
-		expect(mockBuildReview).not.toHaveBeenCalled();
-		expect(requests).toContain(
-			"POST /repos/{owner}/{repo}/issues/{issue_number}/comments",
+		const first = await submitReviewDecision(submitArgs(octokit), limited);
+
+		expect(first).toEqual({ status: "rate_limited" });
+		expect(posted).toHaveLength(1);
+		expect(posted[0]).toContain(marker);
+		expect(posted[0]).toContain("resets at 2026-06-09T07:21:30Z");
+
+		const existing = recordingOctokit();
+		existing.request.mockImplementation(async (route: string) =>
+			route === "GET /repos/{owner}/{repo}/issues/{issue_number}/comments"
+				? { data: [{ body: posted[0] }] }
+				: { data: {} },
+		);
+
+		const second = await submitReviewDecision(submitArgs(existing), limited);
+
+		expect(second).toEqual({ status: "rate_limited" });
+		expect(routesOf(existing)).not.toContain(POST_COMMENT);
+	});
+
+	it("returns skipped for an unexpected event without posting", async () => {
+		const error = vi.spyOn(console, "error").mockImplementation(() => {});
+		const octokit = recordingOctokit();
+
+		const outcome = await submitReviewDecision(
+			submitArgs(octokit),
+			decision({ event: "DISMISS" }),
+		);
+
+		expect(outcome).toEqual({
+			status: "skipped",
+			reason: "unexpected review event: DISMISS",
+		});
+		expect(routesOf(octokit)).toEqual([]);
+		expect(error).toHaveBeenCalled();
+	});
+
+	it("swallows a stale-thread resolution failure and still reports posted", async () => {
+		const error = vi.spyOn(console, "error").mockImplementation(() => {});
+		const octokit = recordingOctokit();
+
+		const outcome = await submitReviewDecision(
+			submitArgs(octokit),
+			decision({ resolvedFindings: [{ path: "src/x.ts", title: "Bug" }] }),
+		);
+
+		expect(outcome).toEqual({ status: "posted", event: "COMMENT" });
+		expect(error).toHaveBeenCalledWith(
+			"failed to resolve stale threads",
+			expect.anything(),
+		);
+	});
+
+	it("rethrows the POST error when the fallback comment also fails", async () => {
+		vi.useFakeTimers();
+		vi.spyOn(console, "error").mockImplementation(() => {});
+		vi.spyOn(console, "warn").mockImplementation(() => {});
+		const octokit = recordingOctokit();
+		octokit.request.mockImplementation(async (route: string) => {
+			if (route === POST_REVIEW) throw new Error("review POST failed");
+			if (route === POST_COMMENT) throw new Error("comment POST failed");
+			return { data: [] };
+		});
+
+		const promise = submitReviewDecision(submitArgs(octokit), decision());
+		const assertion = expect(promise).rejects.toThrow("review POST failed");
+		await vi.runAllTimersAsync();
+		await assertion;
+	});
+
+	it("drops the cached KV client on a persistence error and still reports posted", async () => {
+		vi.spyOn(console, "error").mockImplementation(() => {});
+		vi.mocked(persistPostedComments).mockRejectedValueOnce(
+			new Error("kv down"),
+		);
+		const octokit = recordingOctokit();
+		const withProvenance = decision({
+			commentProvenance: new Map([
+				["src/x.ts:10", { skills: ["x"], title: "t" }],
+			]),
+		});
+		const config = { feedbackEnabled: true };
+
+		const first = await submitReviewDecision(
+			submitArgs(octokit, config),
+			withProvenance,
+		);
+		const createdAfterFailure = vi.mocked(createUpstashKv).mock.calls.length;
+		await submitReviewDecision(submitArgs(octokit, config), withProvenance);
+
+		expect(first).toEqual({ status: "posted", event: "COMMENT" });
+		expect(persistPostedComments).toHaveBeenCalledTimes(2);
+		expect(vi.mocked(createUpstashKv).mock.calls.length).toBe(
+			createdAfterFailure + 1,
 		);
 	});
 });
