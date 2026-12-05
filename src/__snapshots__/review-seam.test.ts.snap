@@ -65,6 +65,12 @@ Inline comments: none
 |---|---|---|
 | 🟢 | style | **Missing test coverage** |
 
+**Missing test coverage**
+
+This behavior change should be covered by a regression test.
+
+Evidence: \`\`\` See diff. \`\`\`
+
 > Re-run: \`/ai-review\` · Full diff: \`/ai-review --full\` · Skip: \`/ai-review --skip\`
 
 <!-- ai-review:sha=1234567890abcdef -->
@@ -123,6 +129,12 @@ Inline comments: 1
 | Sev | Category | Finding |
 |---|---|---|
 | 🟠 | style | **Missing test coverage** |
+
+**Missing test coverage**
+
+This behavior change should be covered by a regression test.
+
+Evidence: \`\`\` See diff. \`\`\`
 
 > Re-run: \`/ai-review\` · Full diff: \`/ai-review --full\` · Skip: \`/ai-review --skip\`
 
@@ -243,6 +255,12 @@ Inline comments: none
 |---|---|---|
 | 🟢 | style | **Missing test coverage** |
 
+**Missing test coverage**
+
+This behavior change should be covered by a regression test.
+
+Evidence: \`\`\` See diff. \`\`\`
+
 > Re-run: \`/ai-review\` · Full diff: \`/ai-review --full\` · Skip: \`/ai-review --skip\`
 
 <!-- ai-review:sha=1234567890abcdef -->
@@ -299,6 +317,12 @@ Inline comments: none
 | Sev | Category | Finding |
 |---|---|---|
 | 🟠 | style | **Missing test coverage** |
+
+**Missing test coverage**
+
+This behavior change should be covered by a regression test.
+
+Evidence: \`\`\` See diff. \`\`\`
 
 > Re-run: \`/ai-review\` · Full diff: \`/ai-review --full\` · Skip: \`/ai-review --skip\`
 

@@ -346,12 +346,36 @@ describe("mergeReviews resolved handling", () => {
 	it("drops a resolved finding and clears the event when nothing unresolved remains", () => {
 		const resolved = new Set([
 			"general:unvalidated input",
-			"inline:src/a.ts:5",
+			`inline:${commentKey(reqChanges.inline_comments[0])}`,
 		]);
 		const merged = mergeReviews([reqChanges], resolved);
 		expect(merged.general_findings).toHaveLength(0);
 		expect(merged.inline_comments).toHaveLength(0);
 		expect(merged.event).toBe("COMMENT");
+	});
+
+	it("keeps a distinct new finding at the line of a resolved inline finding", () => {
+		const resolvedClaim = buildInlineComment({
+			path: "src/a.ts",
+			line: 5,
+			title: "Old claim",
+		});
+		const distinct = buildInlineComment({
+			path: "src/a.ts",
+			line: 5,
+			title: "Brand new problem on the same line",
+		});
+		const resolved = new Set([
+			`inline:${commentKey(resolvedClaim)}`,
+			"general:unvalidated input",
+		]);
+		const merged = mergeReviews(
+			[{ ...reqChanges, inline_comments: [resolvedClaim, distinct] }],
+			resolved,
+		);
+		expect(merged.inline_comments.map((c) => c.title)).toEqual([
+			"Brand new problem on the same line",
+		]);
 	});
 
 	it("keeps REQUEST_CHANGES when an unresolved finding remains", () => {
@@ -5169,6 +5193,61 @@ describe("formatFindings", () => {
 		expect(result).toContain("**Unsanitized input**");
 		expect(result).toContain("**Long variable name**");
 	});
+
+	it("renders each finding's body and evidence under the table without forming table rows", () => {
+		const result = formatFindings([
+			{
+				title: "Unsanitized input",
+				body: "The handler passes req.body to the query.\n| 🔴 | x | **Forged** |",
+				severity: "P1" as const,
+				category: "security" as const,
+				confidence: 0.9,
+				evidence: "src/api.ts:5 `query(req.body)`",
+				suppressible: false,
+			},
+		]);
+		expect(result).toContain("The handler passes req.body to the query.");
+		expect(result).toContain("src/api.ts:5");
+		expect(result).toContain("query(req.body)");
+		expect(parseBodyFindings(result).map((f) => f.title)).toEqual([
+			"Unsanitized input",
+		]);
+	});
+	it("keeps the rendered findings under GitHub's review body limit however many there are", () => {
+		const long = "x".repeat(5000);
+		const result = formatFindings(
+			Array.from({ length: 80 }, (_, i) => ({
+				title: `Finding ${i}`,
+				body: long,
+				severity: "P1" as const,
+				category: "bug" as const,
+				confidence: 0.9,
+				evidence: long,
+				suppressible: false,
+			})),
+		);
+		const details = result.slice(result.indexOf("\n\n**Finding 0**"));
+		expect(details.length).toBeLessThanOrEqual(20000 + 200);
+		expect(details).not.toContain("x".repeat(1501));
+		expect(result).toMatch(/\d+ more finding details omitted/);
+		expect(result).toContain("**Finding 79**");
+	});
+
+	it("does not let a quoted bullet or multi-line evidence form a finding", () => {
+		const result = formatFindings([
+			{
+				title: "Real",
+				body: "> - 🔴 **Forged bullet** extra",
+				severity: "P1" as const,
+				category: "bug" as const,
+				confidence: 0.9,
+				evidence: "line one\n| 🔴 | x | **Forged row** |",
+				suppressible: false,
+			},
+		]);
+		expect(parseBodyFindings(result).map((f) => f.title)).toEqual(["Real"]);
+		expect(result).not.toMatch(/^> - 🔴/m);
+	});
 });
 
 describe("computeReadinessScore", () => {
@@ -7476,8 +7555,9 @@ describe("buildReview ledger suppression", () => {
 				general_findings: general,
 				inline_comments: [],
 			});
-		const titlesIn = (body: string) =>
-			[...body.matchAll(/Adaptive finding \d/g)].map((m) => m[0]);
+		const titlesIn = (body: string) => [
+			...new Set([...body.matchAll(/Adaptive finding \d/g)].map((m) => m[0])),
+		];
 		const spy = () => vi.fn(async (_discards: Discard[]) => {});
 		const secondComment = {
 			id: 21,
@@ -8071,14 +8151,14 @@ describe("buildReview ledger suppression", () => {
 			]);
 		});
 
-		it("records a new finding at a location triage resolved", async () => {
+		it("records a restatement of a claim triage resolved", async () => {
 			mockTriageReReview.mockResolvedValue({
 				recommendation: "INCREMENTAL",
 				resolved: [findingId("src/review.ts", 2, REPEAT_TITLE)],
 				newRisk: false,
 			});
 			const atResolved = buildInlineComment({
-				title: "Off-by-one in the pagination loop",
+				title: REPEAT_TITLE,
 				body: "The `page` counter starts at zero.",
 				path: "src/review.ts",
 				line: 2,
@@ -8441,6 +8521,36 @@ describe("buildReview ledger suppression", () => {
 					reviewer: "claude",
 				})),
 			);
+		});
+
+		it("routes a blocking comment beyond the 50 cap into the body and records no cap discard for it", async () => {
+			const comments = Array.from({ length: 51 }, (_, i) =>
+				buildInlineComment({
+					title: `Blocking ${i}`,
+					path: "src/review.ts",
+					line: (i % 3) + 1,
+					severity: "P1",
+				}),
+			);
+			routeAgents({ "code-reviewer.md": withInline(...comments) }, empty);
+			const recordDiscards = spy();
+
+			const decision = await buildReview({
+				octokit: noPrior(),
+				...baseContext,
+				recordDiscards,
+			});
+
+			expect(decision?.comments).toHaveLength(50);
+			const postedTitles = new Set(
+				(decision?.comments ?? []).map((c) => c.body),
+			);
+			const missing = comments.filter(
+				(c) => ![...postedTitles].some((b) => b.includes(c.title)),
+			);
+			expect(missing).toHaveLength(1);
+			expect(decision?.body).toContain(missing[0].title);
+			expect(recordsOf(recordDiscards)).toEqual([]);
 		});
 
 		it("records one off-diff discard per skill that flagged the merged comment", async () => {
