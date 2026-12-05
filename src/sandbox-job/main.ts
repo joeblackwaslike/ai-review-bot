@@ -16,11 +16,7 @@ import { botGitconfig } from "../materialize/local-backend.js";
 import { openToolsForPr } from "../materialize/open-tools.js";
 import { layoutFor } from "../materialize/paths.js";
 import { setPriceTable } from "../pricing.js";
-import {
-	type AgentStageResult,
-	type ReviewedStage,
-	runReviewAgents,
-} from "../review.js";
+import { type AgentStageResult, runReviewAgents } from "../review.js";
 import type { ToolSession } from "../reviewer-tools/checkout-env.js";
 import {
 	AGENT_NAME,
@@ -101,10 +97,12 @@ async function cacheContextFor(input: JobInput): Promise<CacheContext> {
 const asText = (title: string, body: string): string =>
 	`**${title}**\n\n${body}`.slice(0, MAX_FINDING_TEXT);
 
+type ReviewedResult = Extract<AgentStageResult, { kind: "reviewed" }>;
+
 const agentName = (name: string | undefined): string =>
 	name !== undefined && AGENT_NAME.test(name) ? name : "reviewer";
 
-function toFindingsFile(stage: ReviewedStage): FindingsFile {
+function toFindingsFile(stage: ReviewedResult): FindingsFile {
 	const candidates = [
 		...stage.generalFindings.map((f) => ({
 			path: null,
@@ -143,7 +141,7 @@ function toFindingsFile(stage: ReviewedStage): FindingsFile {
 	});
 }
 
-function requireReview(result: AgentStageResult): ReviewedStage {
+function requireReview(result: AgentStageResult): ReviewedResult {
 	if (result.kind !== "reviewed") {
 		throw new Error(`agent stage ended with ${result.kind}, not a review`);
 	}

@@ -237,7 +237,12 @@ describe("main", () => {
 
 		await expect(
 			main(jobDir, {
-				runStage: async () => ({ kind: "skip", verdict: null, discards: [] }),
+				runStage: async () => ({
+					kind: "skip",
+					verdict: null,
+					discards: [],
+					usageByModel: {},
+				}),
 			}),
 		).rejects.toThrow(/skip/);
 
