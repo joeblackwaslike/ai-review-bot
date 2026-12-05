@@ -1350,12 +1350,17 @@ describe("audit severity badges", () => {
 		vi.clearAllMocks();
 	});
 
-	it("renders the P-level badge for each general finding in the audit markdown", async () => {
+	it.each([
+		["P0", "🔴"],
+		["P1", "🟠"],
+		["P2", "🟡"],
+		["P3", "🟢"],
+	] as const)("renders the %s badge for a general finding in the audit markdown", async (severity, emoji) => {
 		const { collectFilesFromLocal } = await import("./sources.js");
 		(collectFilesFromLocal as ReturnType<typeof vi.fn>).mockResolvedValue([
 			{ path: "a.ts", content: "x" },
 		]);
-		(runAgent as ReturnType<typeof vi.fn>).mockResolvedValue(okAgent("P0"));
+		(runAgent as ReturnType<typeof vi.fn>).mockResolvedValue(okAgent(severity));
 		const fs = await import("node:fs/promises");
 		const writeSpy = fs.writeFile as ReturnType<typeof vi.fn>;
 		writeSpy.mockResolvedValue(undefined);
@@ -1371,8 +1376,8 @@ describe("audit severity badges", () => {
 		const markdown = writeSpy.mock.calls
 			.filter(([file]) => String(file).endsWith("audit.md"))
 			.map(([, body]) => String(body))[0];
-		expect(markdown).toContain("🔴 **P0**");
-		expect(markdown).not.toContain("[P0]");
+		expect(markdown).toContain(`${emoji} **${severity}**`);
+		expect(markdown).not.toContain(`[${severity}]`);
 	});
 });
 

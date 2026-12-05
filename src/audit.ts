@@ -431,7 +431,7 @@ export async function auditRepo({
 		repo,
 		ref,
 		date,
-		fileCount: files.length,
+		fileCount: files.length - failedFiles.length,
 		notAudited,
 		skipped,
 	});
@@ -670,7 +670,7 @@ export async function runLocalAudit(opts: {
 		repo: meta.repo,
 		ref: meta.ref,
 		date: new Date().toISOString().slice(0, 10),
-		fileCount: files.length,
+		fileCount: files.length - failedFiles.size,
 		notAudited: [...failedFiles],
 	});
 	const artifacts = await writeArtifacts({
