@@ -86,7 +86,16 @@ function ownerIsLive(content: string): boolean {
 function handleFor(path: string, owner: string): LockHandle {
 	return {
 		async release() {
-			if ((await readOwner(path)) === owner) await rm(path, { force: true });
+			const current = await readOwner(path);
+			if (current === owner) {
+				await rm(path, { force: true });
+			} else if (current !== null) {
+				console.warn("lock was taken over before release", {
+					path,
+					owner,
+					current,
+				});
+			}
 			heldOwners.delete(owner);
 		},
 		retire() {
@@ -269,10 +278,10 @@ export async function withLock<T>(
 	fn: () => Promise<T>,
 	timeoutMs: number = DEFAULT_TIMEOUT_MS,
 ): Promise<T> {
-	const deadline = Date.now() + timeoutMs;
+	const deadline = performance.now() + timeoutMs;
 	let handle = await tryLock(lockDir, name);
 	while (handle === null) {
-		if (Date.now() >= deadline) {
+		if (performance.now() >= deadline) {
 			throw new LockTimeoutError(
 				join(lockDir, `${name}.lock`),
 				name,

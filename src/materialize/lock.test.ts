@@ -86,6 +86,18 @@ describe("withLock", () => {
 		await held?.release();
 	});
 
+	it("measures the timeout on a clock that wall-clock jumps cannot move", async () => {
+		const held = await tryLock(lockDir, "a");
+		const realNow = Date.now();
+		vi.spyOn(Date, "now")
+			.mockReturnValueOnce(realNow)
+			.mockReturnValue(realNow + 10 ** 9);
+		const waiting = withLock(lockDir, "a", async () => "ran", 5000);
+		await sleep(150);
+		await held?.release();
+		await expect(waiting).resolves.toBe("ran");
+	});
+
 	it("throws a LockTimeoutError carrying the path and name", async () => {
 		const held = await tryLock(lockDir, "a");
 		const err = await withLock(lockDir, "a", async () => 1, 100).catch(
@@ -129,6 +141,33 @@ describe("withLock", () => {
 		const handle = await tryLock(lockDir, "a");
 		expect(handle).not.toBeNull();
 		await handle?.release();
+	});
+});
+
+describe("release", () => {
+	it("warns and leaves the file alone when another owner took the lock", async () => {
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const path = join(lockDir, "a.lock");
+		const held = await tryLock(lockDir, "a");
+		await writeFile(path, "999999:someone-else");
+
+		await held?.release();
+
+		expect(warn).toHaveBeenCalledWith(
+			"lock was taken over before release",
+			expect.objectContaining({ path, current: "999999:someone-else" }),
+		);
+		expect(await readFile(path, "utf8")).toBe("999999:someone-else");
+	});
+
+	it("stays silent on a normal release and when the lock file is already gone", async () => {
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		const normal = await tryLock(lockDir, "a");
+		await normal?.release();
+		const vanished = await tryLock(lockDir, "b");
+		await rm(join(lockDir, "b.lock"));
+		await vanished?.release();
+		expect(warn).not.toHaveBeenCalled();
 	});
 });
 

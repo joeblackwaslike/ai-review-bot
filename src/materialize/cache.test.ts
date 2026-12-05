@@ -501,6 +501,18 @@ describe("fetchPr", { timeout: 30_000 }, () => {
 		);
 	});
 
+	it("throws when git merge-base exits 0 with no output", async () => {
+		await origin.commit({ "a.txt": "a" }, "base");
+		await ensureCache(ctx);
+		const { shimmed } = await logShim(
+			'for a in "$@"; do [ "$a" = merge-base ] && exit 0; done',
+		);
+
+		await expect(
+			resolveMergeBase(shimmed, "a".repeat(40), "b".repeat(40)),
+		).rejects.toThrow(/empty output/);
+	});
+
 	it("two concurrent fetchPr calls both succeed", async () => {
 		const base = await origin.commit({ "a.txt": "a" }, "base");
 		await ensureCache(ctx);

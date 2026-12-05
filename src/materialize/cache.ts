@@ -223,7 +223,13 @@ export async function resolveMergeBase(
 			gitDir: ctx.layout.cacheDir(ctx.repoId),
 			env: ctx.env,
 		});
-		return stdout.toString("utf8").trim() || null;
+		const mergeBase = stdout.toString("utf8").trim();
+		if (!mergeBase) {
+			throw new Error(
+				`git merge-base ${baseSha} ${headSha} succeeded with empty output`,
+			);
+		}
+		return mergeBase;
 	} catch (err) {
 		if (
 			err instanceof GitError &&
