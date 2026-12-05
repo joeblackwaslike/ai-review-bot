@@ -10,6 +10,7 @@ interface Lockfile {
 		{
 			version?: string;
 			integrity?: string;
+			optionalDependencies?: Record<string, string>;
 			libc?: string[];
 			os?: string[];
 			cpu?: string[];
@@ -23,10 +24,16 @@ function readJson<T>(relative: string): T {
 	return JSON.parse(readFileSync(path.join(root, relative), "utf8")) as T;
 }
 
-const dockerfile = readFileSync(path.join(root, "Dockerfile"), "utf8");
+const dockerfile = readFileSync(path.join(root, "Dockerfile"), "utf8")
+	.split("\n")
+	.filter((line) => !line.trimStart().startsWith("#"))
+	.join("\n");
 
 it("locks the linux x64 glibc pnpm binary the shim needs", () => {
 	const lock = readJson<Lockfile>("npm/pnpm/package-lock.json");
+	expect(
+		lock.packages["node_modules/pnpm"]?.optionalDependencies,
+	).toMatchObject({ "@pnpm/exe.linux-x64": TOOL_VERSIONS.pnpm });
 	expect(lock.packages["node_modules/@pnpm/exe.linux-x64"]).toMatchObject({
 		libc: ["glibc"],
 		os: ["linux"],
