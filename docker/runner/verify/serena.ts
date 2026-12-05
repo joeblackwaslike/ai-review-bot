@@ -27,6 +27,7 @@ export interface SerenaRun {
 	result: string;
 	isError: boolean;
 	processes: SerenaProcess[];
+	tools: string[];
 	markers: string[];
 }
 
@@ -37,6 +38,8 @@ export interface SerenaRunOptions {
 	setup?: string;
 	env?: Record<string, string>;
 	expectToolError?: boolean;
+	/** Serena's `--context`; the default context is Serena's own default, `desktop-app`. */
+	context?: string;
 	/** Runs as root, for setup that edits or moves the read-only /opt tree. */
 	asRoot?: boolean;
 }
@@ -83,6 +86,7 @@ export async function runSerena(
 					...options.env,
 				},
 			}),
+			...(options.context ? { SERENA_CONTEXT: options.context } : {}),
 			SERENA_TOOL: options.tool,
 			SERENA_ARGS: JSON.stringify(options.args),
 		},
@@ -108,6 +112,7 @@ export async function runSerena(
 		result: parsed.result,
 		isError: parsed.isError,
 		processes: parsed.processes,
+		tools: parsed.tools,
 		markers: markerList.split("\n").filter((m) => m && m !== MARKERS_SEPARATOR),
 	};
 }
@@ -116,6 +121,7 @@ interface DriverOutput {
 	result: string;
 	isError: boolean;
 	processes: SerenaProcess[];
+	tools: string[];
 }
 
 function parseDriverOutput(
