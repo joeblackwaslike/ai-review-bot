@@ -11222,6 +11222,30 @@ describe("delta scoping without KV", () => {
 			expect(decision?.event).toBe("QUOTA_EXHAUSTED");
 		});
 
+		it("a pending-only SKIP round whose skill is rate limited reports RATE_LIMITED instead of skipping quietly", async () => {
+			agents({
+				[SAST]: () => {
+					throw Object.assign(new Error("Rate limit exceeded"), {
+						statusCode: 429,
+						responseHeaders: { "retry-after": "30" },
+					});
+				},
+			});
+			mockTriageReReview.mockResolvedValue({
+				recommendation: "SKIP",
+				resolved: [],
+				newRisk: false,
+			});
+			const { octokit } = prOctokit({
+				reviews: [{ id: 11, body: withPending([SAST]) }],
+				compare: deltaB,
+			});
+
+			const decision = await buildReview({ octokit, ...baseContext });
+
+			expect(decision?.event).toBe("RATE_LIMITED");
+		});
+
 		it("a pending-only SKIP round whose skill finds something new posts, though it clears nothing", async () => {
 			const seen = agents({ [SAST]: finds() });
 			mockTriageReReview.mockResolvedValue({

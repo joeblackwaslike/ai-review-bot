@@ -220,24 +220,40 @@ async function postReviewWithRetry(
 }
 
 const FALLBACK_COMMENT_CHARS = 3000;
-const FALLBACK_INLINE_CHARS = 40000;
+const FALLBACK_TOTAL_CHARS = 60000;
+const ERROR_MESSAGE_CHARS = 500;
 
 export function buildFallbackCommentBody(
 	review: ReviewDecision,
 	err: unknown,
 	commentPrefix: string,
 ): string {
-	const errorMessage = err instanceof Error ? err.message : String(err);
+	const errorMessage = (err instanceof Error ? err.message : String(err)).slice(
+		0,
+		ERROR_MESSAGE_CHARS,
+	);
 
 	const inlineBlocks = review.comments.map((c) => {
-		const text = neutralizeModelText(c.body).slice(0, FALLBACK_COMMENT_CHARS);
+		const full = neutralizeModelText(c.body);
+		const text =
+			full.length > FALLBACK_COMMENT_CHARS
+				? `${full.slice(0, FALLBACK_COMMENT_CHARS)} … (truncated)`
+				: full;
 		const fence = fenceFor(text);
 		return ["", `\`${c.path}:${c.line}\``, fence, text, fence].join("\n");
 	});
+	const inlineBudget = Math.max(
+		0,
+		FALLBACK_TOTAL_CHARS -
+			review.body.length -
+			errorMessage.length -
+			commentPrefix.length -
+			500,
+	);
 	const shownBlocks: string[] = [];
 	let used = 0;
 	for (const block of inlineBlocks) {
-		if (used + block.length > FALLBACK_INLINE_CHARS) break;
+		if (used + block.length > inlineBudget) break;
 		shownBlocks.push(block);
 		used += block.length;
 	}

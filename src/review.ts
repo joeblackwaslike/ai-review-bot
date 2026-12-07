@@ -3593,7 +3593,11 @@ async function runStage(
 
 	if (pendingOnly && agentResults.length === 0) return skipFallback();
 
-	if (agentResults.length === 0 && skipped.length === allSkills.length) {
+	if (
+		agentResults.length === 0 &&
+		skipped.length > 0 &&
+		skipped.length === allSkills.length
+	) {
 		throw new ReviewTimeBudgetError();
 	}
 
