@@ -17,6 +17,7 @@ export function getDb(): Db {
 		throw new Error("DATABASE_URL is required for the improvement-loop corpus");
 	}
 	pool = new Pool({ connectionString: url });
+	pool.on("error", (err) => console.error("db pool idle client error:", err));
 	db = drizzle(pool, { schema });
 	return db;
 }
