@@ -218,6 +218,17 @@ describe("review-run request handling", () => {
 		expect(res.statusCode).toBe(200);
 	});
 
+	it("rejects an unverified body with 401 before parsing it", async () => {
+		verifyQStashSignature.mockResolvedValue(false);
+		for (const body of ["{nope", "null", { ...BASE, reviewer: "nope" }]) {
+			const res = await call(body);
+			expect(res.statusCode).toBe(401);
+			expect(res.body).toEqual({ error: "Invalid QStash signature" });
+		}
+		expect(getReviewerGitHubApp).not.toHaveBeenCalled();
+		expect(runScheduledReview).not.toHaveBeenCalled();
+	});
+
 	it("rejects invalid JSON with 400", async () => {
 		expect((await call("{nope")).statusCode).toBe(400);
 	});

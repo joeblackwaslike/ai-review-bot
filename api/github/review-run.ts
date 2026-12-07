@@ -62,6 +62,20 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
 	const rawBody = (await readRawBody(req)).toString("utf8");
 
+	const verified = await verifyQStashSignature(
+		{
+			qstashCurrentSigningKey: process.env.QSTASH_CURRENT_SIGNING_KEY,
+			qstashNextSigningKey: process.env.QSTASH_NEXT_SIGNING_KEY,
+			publicUrl: (await getEffectiveConfig()).config.infra.publicUrl,
+		},
+		rawBody,
+		signature,
+	);
+	if (!verified) {
+		res.status(401).json({ error: "Invalid QStash signature" });
+		return;
+	}
+
 	let parsed: unknown;
 	try {
 		parsed = JSON.parse(rawBody);
@@ -108,12 +122,6 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 			message: error instanceof Error ? error.message : "unknown error",
 		});
 		res.status(503).json({ error: "Reviewer unavailable" });
-		return;
-	}
-
-	const verified = await verifyQStashSignature(config, rawBody, signature);
-	if (!verified) {
-		res.status(401).json({ error: "Invalid QStash signature" });
 		return;
 	}
 
