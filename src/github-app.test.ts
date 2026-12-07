@@ -3147,6 +3147,17 @@ describe("fallback comment size", () => {
 		expect(body).toMatch(/\d+ more inline comments? omitted/);
 	});
 
+	it("truncates a review body that alone would pass the limit", async () => {
+		const { buildFallbackCommentBody } = await import("./github-app.js");
+		const body = buildFallbackCommentBody(
+			{ body: "s".repeat(70000), comments: [] } as never,
+			new Error("boom"),
+			"AI",
+		);
+		expect(body.length).toBeLessThan(65000);
+		expect(body).toContain("(truncated)");
+	});
+
 	it("keeps the whole comment under the limit when the review body is large too, and marks a truncated finding", async () => {
 		const { buildFallbackCommentBody } = await import("./github-app.js");
 		const body = buildFallbackCommentBody(

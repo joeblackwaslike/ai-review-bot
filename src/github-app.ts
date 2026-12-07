@@ -222,6 +222,7 @@ async function postReviewWithRetry(
 const FALLBACK_COMMENT_CHARS = 3000;
 const FALLBACK_TOTAL_CHARS = 60000;
 const ERROR_MESSAGE_CHARS = 500;
+const FALLBACK_BODY_CHARS = 40000;
 
 export function buildFallbackCommentBody(
 	review: ReviewDecision,
@@ -232,6 +233,11 @@ export function buildFallbackCommentBody(
 		0,
 		ERROR_MESSAGE_CHARS,
 	);
+
+	const reviewBody =
+		review.body.length > FALLBACK_BODY_CHARS
+			? `${review.body.slice(0, FALLBACK_BODY_CHARS)}\n\n… (truncated)`
+			: review.body;
 
 	const inlineBlocks = review.comments.map((c) => {
 		const full = neutralizeModelText(c.body);
@@ -245,7 +251,7 @@ export function buildFallbackCommentBody(
 	const inlineBudget = Math.max(
 		0,
 		FALLBACK_TOTAL_CHARS -
-			review.body.length -
+			reviewBody.length -
 			errorMessage.length -
 			commentPrefix.length -
 			500,
@@ -280,7 +286,7 @@ export function buildFallbackCommentBody(
 		"",
 		"---",
 		"",
-		review.body,
+		reviewBody,
 		...inlineSection,
 	].join("\n");
 }
