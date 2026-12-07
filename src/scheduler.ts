@@ -55,7 +55,9 @@ export function fallbackDedupId(message: ReviewRunMessage): string {
 	return `${message.runId}-fallback`.replace(/[^A-Za-z0-9_-]/g, "-");
 }
 
-export function reviewRunCallbackUrl(config: AppConfig): string {
+export function reviewRunCallbackUrl(
+	config: Pick<AppConfig, "publicUrl">,
+): string {
 	// Strip any trailing slash so the publish URL and the verify URL are
 	// byte-identical however PUBLIC_URL is written — QStash signs this exact
 	// string into the JWT, so a stray "//" would break Receiver.verify.
@@ -128,7 +130,10 @@ export async function scheduleReview(
 }
 
 export async function verifyQStashSignature(
-	config: AppConfig,
+	config: Pick<
+		AppConfig,
+		"qstashCurrentSigningKey" | "qstashNextSigningKey" | "publicUrl"
+	>,
 	rawBody: string,
 	signature: string,
 ): Promise<boolean> {
