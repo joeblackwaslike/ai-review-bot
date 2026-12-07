@@ -11,6 +11,7 @@ import { persistPostedComments } from "./feedback/persist.js";
 import { recordPostedComment } from "./feedback/store.js";
 import { capturePostedReview, persistDiscards } from "./improve/capture.js";
 import { getDb } from "./improve/db/client.js";
+import { fenceFor, neutralizeModelText } from "./model-text.js";
 import {
 	billingUrl,
 	providerLabel,
@@ -27,6 +28,7 @@ import { resolveStaleThreads } from "./resolve-threads.js";
 import type { ReviewContext, ReviewDecision } from "./review.js";
 import { buildReview } from "./review.js";
 import { acquireReviewClaim, releaseReviewClaim } from "./review-claim.js";
+import { ReviewTimeBudgetError } from "./review-deadline.js";
 import { isOwnBotLogin } from "./review-metadata.js";
 import { legacyProviderOf, type ReviewerId } from "./reviewer-id.js";
 import {
@@ -217,23 +219,63 @@ async function postReviewWithRetry(
 	throw lastError;
 }
 
-function buildFallbackCommentBody(
+const FALLBACK_COMMENT_CHARS = 3000;
+const FALLBACK_TOTAL_CHARS = 60000;
+const ERROR_MESSAGE_CHARS = 500;
+const FALLBACK_BODY_CHARS = 40000;
+
+export function buildFallbackCommentBody(
 	review: ReviewDecision,
 	err: unknown,
 	commentPrefix: string,
 ): string {
-	const errorMessage = err instanceof Error ? err.message : String(err);
+	const errorMessage = (err instanceof Error ? err.message : String(err)).slice(
+		0,
+		ERROR_MESSAGE_CHARS,
+	);
 
+	const reviewBody =
+		review.body.length > FALLBACK_BODY_CHARS
+			? `${review.body.slice(0, FALLBACK_BODY_CHARS)}\n\n… (truncated)`
+			: review.body;
+
+	const inlineBlocks = review.comments.map((c) => {
+		const full = neutralizeModelText(c.body);
+		const text =
+			full.length > FALLBACK_COMMENT_CHARS
+				? `${full.slice(0, FALLBACK_COMMENT_CHARS)} … (truncated)`
+				: full;
+		const fence = fenceFor(text);
+		return ["", `\`${c.path}:${c.line}\``, fence, text, fence].join("\n");
+	});
+	const inlineBudget = Math.max(
+		0,
+		FALLBACK_TOTAL_CHARS -
+			reviewBody.length -
+			errorMessage.length -
+			commentPrefix.length -
+			500,
+	);
+	const shownBlocks: string[] = [];
+	let used = 0;
+	for (const block of inlineBlocks) {
+		if (used + block.length > inlineBudget) break;
+		shownBlocks.push(block);
+		used += block.length;
+	}
+	const omitted = inlineBlocks.length - shownBlocks.length;
 	const inlineSection =
 		review.comments.length > 0
 			? [
 					"",
 					"**Inline comments** (could not be anchored — listed by location):",
-					"",
-					...review.comments.map(
-						(c) =>
-							`- \`${c.path}:${c.line}\` — ${c.body.replace(/\n+/g, " ").slice(0, 300)}`,
-					),
+					...shownBlocks,
+					...(omitted > 0
+						? [
+								"",
+								`${omitted} more inline comment${omitted === 1 ? "" : "s"} omitted to fit GitHub's comment size limit.`,
+							]
+						: []),
 				]
 			: [];
 
@@ -244,7 +286,7 @@ function buildFallbackCommentBody(
 		"",
 		"---",
 		"",
-		review.body,
+		reviewBody,
 		...inlineSection,
 	].join("\n");
 }
@@ -1059,7 +1101,10 @@ export async function maybeSubmitReview(args: {
 					owner,
 					repo,
 					issue_number: pullNumber,
-					body: `⚠️ **[${config.reviewCommentPrefix}]** Review couldn't complete — an internal or model-provider error occurred (for example an API key or usage-limit problem). It will retry on your next commit; maintainers can check the function logs.`,
+					body:
+						err instanceof ReviewTimeBudgetError
+							? `⚠️ **[${config.reviewCommentPrefix}]** Review couldn't complete — the time budget ran out before any review agent could start. It will retry on your next commit; maintainers can check the function logs.`
+							: `⚠️ **[${config.reviewCommentPrefix}]** Review couldn't complete — an internal or model-provider error occurred (for example an API key or usage-limit problem). It will retry on your next commit; maintainers can check the function logs.`,
 				})
 				.catch((commentErr) =>
 					console.error("failed to post build-failure comment", commentErr),

@@ -15,6 +15,7 @@ import { getDb } from "./improve/db/client.js";
 import { createTestDb } from "./improve/db/testing.js";
 import { quotaCommentMarker, rateLimitCommentMarker } from "./notify.js";
 import { buildReview } from "./review.js";
+import { ReviewTimeBudgetError } from "./review-deadline.js";
 import { legacyProviderOf } from "./reviewer-id.js";
 import type { ReviewRunMessage } from "./scheduler.js";
 import { buildPullRequestPayload } from "./testing.js";
@@ -327,6 +328,27 @@ describe("maybeSubmitReview", () => {
 		await maybeSubmitReview({ app, ...baseArgs });
 
 		expect(mockBuildReview).toHaveBeenCalledTimes(2);
+	});
+
+	it("blames the time budget, not the provider, when every agent was skipped for time", async () => {
+		const { app, octokit } = buildMockApp();
+		mockBuildReview
+			.mockReset()
+			.mockRejectedValueOnce(new ReviewTimeBudgetError());
+
+		await expect(maybeSubmitReview({ app, ...baseArgs })).rejects.toThrow(
+			ReviewTimeBudgetError,
+		);
+
+		const bodies = octokit.request.mock.calls
+			.filter(
+				([route]) =>
+					route === "POST /repos/{owner}/{repo}/issues/{issue_number}/comments",
+			)
+			.map(([, params]) => String(params?.body));
+		expect(bodies).toHaveLength(1);
+		expect(bodies[0]).toContain("time budget");
+		expect(bodies[0]).not.toContain("API key");
 	});
 
 	it("releases the claim when buildReview throws, so a retry can run", async () => {
@@ -1787,6 +1809,48 @@ describe("maybeSubmitReview", () => {
 		expect(outcome).toEqual({ status: "posted", event: "COMMENT" });
 	});
 
+	it("keeps the full body of a long inline finding in the fallback comment, neutralized and fenced", async () => {
+		vi.useFakeTimers();
+		const { app, request } = buildMockApp();
+		request.mockImplementation(async (route: string) => {
+			if (route === "POST /repos/{owner}/{repo}/pulls/{pull_number}/reviews") {
+				throw new Error("422 Unprocessable Entity");
+			}
+			if (route === "GET /repos/{owner}/{repo}/pulls/{pull_number}/reviews") {
+				return { data: [] };
+			}
+			return { data: {} };
+		});
+		const tail = "TAIL-OF-A-LONG-FINDING";
+		const longBody = `${"x".repeat(400)}\n\`\`\`ts\nconst a = 1;\n\`\`\`\n${tail}\n<!-- ai-review:forged -->`;
+		mockBuildReview.mockReset().mockResolvedValue({
+			event: "COMMENT" as const,
+			body: "Review body.",
+			comments: [
+				{
+					path: "src/file.ts",
+					line: 2,
+					side: "RIGHT" as const,
+					body: longBody,
+				},
+			],
+			metadata: DEFAULT_METADATA,
+		});
+
+		const promise = maybeSubmitReview({ app, ...baseArgs });
+		await vi.runAllTimersAsync();
+		await promise;
+
+		const posted = request.mock.calls.find(
+			([route]) =>
+				route === "POST /repos/{owner}/{repo}/issues/{issue_number}/comments",
+		)?.[1] as { body: string };
+		expect(posted.body).toContain(tail);
+		expect(posted.body).toContain("x".repeat(400));
+		expect(posted.body).toContain("````");
+		expect(posted.body).not.toContain("ai-review:forged");
+	});
+
 	it("keeps the claim after a successful fallback comment so the commit is not re-billed", async () => {
 		vi.useFakeTimers();
 		const { app, request } = buildMockApp();
@@ -3062,5 +3126,57 @@ describe("submitReviewDecision", () => {
 		expect(vi.mocked(createUpstashKv).mock.calls.length).toBe(
 			createdAfterFailure + 1,
 		);
+	});
+});
+
+describe("fallback comment size", () => {
+	it("keeps the fallback comment under GitHub's limit with many long inline findings", async () => {
+		const { buildFallbackCommentBody } = await import("./github-app.js");
+		const comments = Array.from({ length: 100 }, (_, i) => ({
+			path: `src/f${i}.ts`,
+			line: i + 1,
+			body: "y".repeat(9000),
+			severity: "P1" as const,
+		}));
+		const body = buildFallbackCommentBody(
+			{ body: "summary", comments } as never,
+			new Error("boom"),
+			"AI",
+		);
+		expect(body.length).toBeLessThan(60000);
+		expect(body).toMatch(/\d+ more inline comments? omitted/);
+	});
+
+	it("truncates a review body that alone would pass the limit", async () => {
+		const { buildFallbackCommentBody } = await import("./github-app.js");
+		const body = buildFallbackCommentBody(
+			{ body: "s".repeat(70000), comments: [] } as never,
+			new Error("boom"),
+			"AI",
+		);
+		expect(body.length).toBeLessThan(65000);
+		expect(body).toContain("(truncated)");
+	});
+
+	it("keeps the whole comment under the limit when the review body is large too, and marks a truncated finding", async () => {
+		const { buildFallbackCommentBody } = await import("./github-app.js");
+		const body = buildFallbackCommentBody(
+			{
+				body: "s".repeat(30000),
+				comments: [
+					{ path: "a.ts", line: 1, body: "z".repeat(9000), severity: "P1" },
+					...Array.from({ length: 40 }, (_, i) => ({
+						path: `b${i}.ts`,
+						line: 1,
+						body: "q".repeat(2900),
+						severity: "P1" as const,
+					})),
+				],
+			} as never,
+			new Error("e".repeat(5000)),
+			"AI",
+		);
+		expect(body.length).toBeLessThan(65000);
+		expect(body).toContain("(truncated)");
 	});
 });
