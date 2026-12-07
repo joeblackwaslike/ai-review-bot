@@ -62,15 +62,24 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
 	const rawBody = (await readRawBody(req)).toString("utf8");
 
-	const verified = await verifyQStashSignature(
-		{
-			qstashCurrentSigningKey: process.env.QSTASH_CURRENT_SIGNING_KEY,
-			qstashNextSigningKey: process.env.QSTASH_NEXT_SIGNING_KEY,
-			publicUrl: (await getEffectiveConfig()).config.infra.publicUrl,
-		},
-		rawBody,
-		signature,
-	);
+	let verified = false;
+	try {
+		verified = await verifyQStashSignature(
+			{
+				qstashCurrentSigningKey: process.env.QSTASH_CURRENT_SIGNING_KEY,
+				qstashNextSigningKey: process.env.QSTASH_NEXT_SIGNING_KEY,
+				publicUrl: (await getEffectiveConfig()).config.infra.publicUrl,
+			},
+			rawBody,
+			signature,
+		);
+	} catch (err) {
+		console.error("review-run: could not verify the QStash signature", {
+			error: err instanceof Error ? err.message : String(err),
+		});
+		res.status(503).json({ error: "Signature verification unavailable" });
+		return;
+	}
 	if (!verified) {
 		res.status(401).json({ error: "Invalid QStash signature" });
 		return;
