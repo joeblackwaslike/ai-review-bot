@@ -100,7 +100,7 @@ import {
 } from "./repo-config/merge.js";
 import type { ResolvedFindingRef } from "./resolve-threads.js";
 import { candidateFamilies, dropRetractions } from "./retraction.js";
-import { agentDeadline } from "./review-deadline.js";
+import { agentDeadline, ReviewTimeBudgetError } from "./review-deadline.js";
 import { isOwnReview, readMetadataValue } from "./review-metadata.js";
 import {
 	moreSevere,
@@ -3529,8 +3529,6 @@ async function runStage(
 					: skipVerdict,
 		};
 	};
-	if (pendingOnly && agentResults.length === 0) return skipFallback();
-
 	if (errored.length > 0) {
 		console.warn("review agents failed and were excluded from this pass", {
 			completed: agentResults.length,
@@ -3591,6 +3589,12 @@ async function runStage(
 				rateLimitRetryAfterSeconds: worst.retryAfterSeconds,
 			},
 		};
+	}
+
+	if (pendingOnly && agentResults.length === 0) return skipFallback();
+
+	if (agentResults.length === 0 && skipped.length === allSkills.length) {
+		throw new ReviewTimeBudgetError();
 	}
 
 	if (agentResults.length === 0) {

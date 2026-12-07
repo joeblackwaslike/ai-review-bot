@@ -56,6 +56,7 @@ import {
 	TIER1_SKILLS,
 	withHeld,
 } from "./review.js";
+import { ReviewTimeBudgetError } from "./review-deadline.js";
 import { readMetadataBlock } from "./review-metadata.js";
 import type { PersistedFinding } from "./review-state.js";
 import { findingId, parseBodyFindings } from "./review-state.js";
@@ -3888,18 +3889,29 @@ describe("agent time budget", () => {
 				agentBudgetMs: 600_000,
 				requestStartedAtMs: Date.now() - 750_000,
 			}).catch((error: unknown) => {
-				if (
-					!(error instanceof Error) ||
-					!error.message.includes("All review agents failed")
-				) {
-					throw error;
-				}
+				if (!(error instanceof ReviewTimeBudgetError)) throw error;
 			});
 			expect(mockGenerateObject).not.toHaveBeenCalled();
 			expect(warn).toHaveBeenCalledWith(
 				"agent skipped: review time budget exhausted",
 				expect.anything(),
 			);
+		} finally {
+			warn.mockRestore();
+		}
+	});
+
+	it("throws a time-budget error, not a provider failure, when every agent was skipped", async () => {
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		try {
+			await expect(
+				buildReview({
+					octokit: buildOctokit(),
+					...baseContext,
+					agentBudgetMs: 600_000,
+					requestStartedAtMs: Date.now() - 750_000,
+				}),
+			).rejects.toBeInstanceOf(ReviewTimeBudgetError);
 		} finally {
 			warn.mockRestore();
 		}
@@ -11184,6 +11196,30 @@ describe("delta scoping without KV", () => {
 			expect(decision?.event).toBe("APPROVE");
 			expect(pendingIn(decision?.body)).toEqual([]);
 			expect(checkRuns).toEqual([]);
+		});
+
+		it("a pending-only SKIP round whose skill is out of credits reports QUOTA_EXHAUSTED instead of skipping", async () => {
+			const seen = agents({
+				[SAST]: () => {
+					throw Object.assign(new Error("You have no credits remaining"), {
+						statusCode: 429,
+					});
+				},
+			});
+			mockTriageReReview.mockResolvedValue({
+				recommendation: "SKIP",
+				resolved: [],
+				newRisk: false,
+			});
+			const { octokit } = prOctokit({
+				reviews: [{ id: 11, body: withPending([SAST]) }],
+				compare: deltaB,
+			});
+
+			const decision = await buildReview({ octokit, ...baseContext });
+
+			expect(Object.keys(seen)).toEqual([SAST]);
+			expect(decision?.event).toBe("QUOTA_EXHAUSTED");
 		});
 
 		it("a pending-only SKIP round whose skill finds something new posts, though it clears nothing", async () => {

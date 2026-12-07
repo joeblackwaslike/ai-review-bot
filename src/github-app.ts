@@ -11,6 +11,7 @@ import { persistPostedComments } from "./feedback/persist.js";
 import { recordPostedComment } from "./feedback/store.js";
 import { capturePostedReview, persistDiscards } from "./improve/capture.js";
 import { getDb } from "./improve/db/client.js";
+import { fenceFor, neutralizeModelText } from "./model-text.js";
 import {
 	billingUrl,
 	providerLabel,
@@ -27,6 +28,7 @@ import { resolveStaleThreads } from "./resolve-threads.js";
 import type { ReviewContext, ReviewDecision } from "./review.js";
 import { buildReview } from "./review.js";
 import { acquireReviewClaim, releaseReviewClaim } from "./review-claim.js";
+import { ReviewTimeBudgetError } from "./review-deadline.js";
 import { isOwnBotLogin } from "./review-metadata.js";
 import { legacyProviderOf, type ReviewerId } from "./reviewer-id.js";
 import {
@@ -229,11 +231,11 @@ function buildFallbackCommentBody(
 			? [
 					"",
 					"**Inline comments** (could not be anchored — listed by location):",
-					"",
-					...review.comments.map(
-						(c) =>
-							`- \`${c.path}:${c.line}\` — ${c.body.replace(/\n+/g, " ").slice(0, 300)}`,
-					),
+					...review.comments.flatMap((c) => {
+						const text = neutralizeModelText(c.body);
+						const fence = fenceFor(text);
+						return ["", `\`${c.path}:${c.line}\``, fence, text, fence];
+					}),
 				]
 			: [];
 
@@ -1059,7 +1061,10 @@ export async function maybeSubmitReview(args: {
 					owner,
 					repo,
 					issue_number: pullNumber,
-					body: `⚠️ **[${config.reviewCommentPrefix}]** Review couldn't complete — an internal or model-provider error occurred (for example an API key or usage-limit problem). It will retry on your next commit; maintainers can check the function logs.`,
+					body:
+						err instanceof ReviewTimeBudgetError
+							? `⚠️ **[${config.reviewCommentPrefix}]** Review couldn't complete — the time budget ran out before any review agent could start. It will retry on your next commit; maintainers can check the function logs.`
+							: `⚠️ **[${config.reviewCommentPrefix}]** Review couldn't complete — an internal or model-provider error occurred (for example an API key or usage-limit problem). It will retry on your next commit; maintainers can check the function logs.`,
 				})
 				.catch((commentErr) =>
 					console.error("failed to post build-failure comment", commentErr),

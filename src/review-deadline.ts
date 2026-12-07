@@ -13,3 +13,11 @@ export function agentDeadline(input: {
 		input.requestStartedAtMs + VERCEL_FUNCTION_LIMIT_MS - FINISH_RESERVE_MS,
 	);
 }
+
+/** Thrown when every review agent was skipped because the time budget had already run out. */
+export class ReviewTimeBudgetError extends Error {
+	constructor() {
+		super("All review agents were skipped: the review time budget ran out");
+		this.name = "ReviewTimeBudgetError";
+	}
+}
