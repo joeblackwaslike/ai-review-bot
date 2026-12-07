@@ -3128,3 +3128,22 @@ describe("submitReviewDecision", () => {
 		);
 	});
 });
+
+describe("fallback comment size", () => {
+	it("keeps the fallback comment under GitHub's limit with many long inline findings", async () => {
+		const { buildFallbackCommentBody } = await import("./github-app.js");
+		const comments = Array.from({ length: 100 }, (_, i) => ({
+			path: `src/f${i}.ts`,
+			line: i + 1,
+			body: "y".repeat(9000),
+			severity: "P1" as const,
+		}));
+		const body = buildFallbackCommentBody(
+			{ body: "summary", comments } as never,
+			new Error("boom"),
+			"AI",
+		);
+		expect(body.length).toBeLessThan(60000);
+		expect(body).toMatch(/\d+ more inline comments? omitted/);
+	});
+});

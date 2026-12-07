@@ -219,23 +219,41 @@ async function postReviewWithRetry(
 	throw lastError;
 }
 
-function buildFallbackCommentBody(
+const FALLBACK_COMMENT_CHARS = 3000;
+const FALLBACK_INLINE_CHARS = 40000;
+
+export function buildFallbackCommentBody(
 	review: ReviewDecision,
 	err: unknown,
 	commentPrefix: string,
 ): string {
 	const errorMessage = err instanceof Error ? err.message : String(err);
 
+	const inlineBlocks = review.comments.map((c) => {
+		const text = neutralizeModelText(c.body).slice(0, FALLBACK_COMMENT_CHARS);
+		const fence = fenceFor(text);
+		return ["", `\`${c.path}:${c.line}\``, fence, text, fence].join("\n");
+	});
+	const shownBlocks: string[] = [];
+	let used = 0;
+	for (const block of inlineBlocks) {
+		if (used + block.length > FALLBACK_INLINE_CHARS) break;
+		shownBlocks.push(block);
+		used += block.length;
+	}
+	const omitted = inlineBlocks.length - shownBlocks.length;
 	const inlineSection =
 		review.comments.length > 0
 			? [
 					"",
 					"**Inline comments** (could not be anchored — listed by location):",
-					...review.comments.flatMap((c) => {
-						const text = neutralizeModelText(c.body);
-						const fence = fenceFor(text);
-						return ["", `\`${c.path}:${c.line}\``, fence, text, fence];
-					}),
+					...shownBlocks,
+					...(omitted > 0
+						? [
+								"",
+								`${omitted} more inline comment${omitted === 1 ? "" : "s"} omitted to fit GitHub's comment size limit.`,
+							]
+						: []),
 				]
 			: [];
 
