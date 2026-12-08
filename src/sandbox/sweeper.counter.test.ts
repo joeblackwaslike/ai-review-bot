@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHarness, jobInput, runInput } from "./backend.fake.js";
 import { SandboxBusyError } from "./backend.js";
 import { ProcessListTooLargeError } from "./client.js";
@@ -52,6 +52,10 @@ function firstStopHangs(harness: Harness) {
 	};
 }
 
+afterEach(() => {
+	vi.useRealTimers();
+});
+
 describe("the failure counter lives outside the sandbox record and lock", () => {
 	it("counts past a hung call that holds the lock, and stops the sandbox once the lock expires", async () => {
 		const harness = createHarness();
@@ -74,7 +78,8 @@ describe("the failure counter lives outside the sandbox record and lock", () => 
 		expect(await counter(harness, name)).toBe(3);
 		expect(await harness.kv.get(sbxKey(name))).not.toBeNull();
 
-		await harness.kv.del(lockKey(name));
+		vi.useFakeTimers({ toFake: ["Date"] });
+		vi.setSystemTime(Date.now() + 3 * MIN);
 		const fourth = await run();
 		expect(fourth.stopped).toEqual([name]);
 		expect(await harness.kv.get(sweepFailKey(name))).toBeNull();
@@ -86,7 +91,7 @@ describe("the failure counter lives outside the sandbox record and lock", () => 
 	it("never force-stops a sandbox with a fresh heartbeat", async () => {
 		const harness = createHarness();
 		const slot = await harness.backend.acquireSlot(runInput("r1", 1));
-		await harness.backend.startJob(slot, jobInput("r1"));
+		await harness.backend.startJob(slot, jobInput("r1", 1));
 		await harness.kv.set(sbxKey(slot.sandbox), "{broken");
 
 		for (let pass = 0; pass < 5; pass++) await sweep(deps(harness));
@@ -116,7 +121,7 @@ describe("the failure counter lives outside the sandbox record and lock", () => 
 	it("does not count an oversized process listing against the sandbox", async () => {
 		const harness = createHarness();
 		const slot = await harness.backend.acquireSlot(runInput("r1", 1));
-		await harness.backend.startJob(slot, jobInput("r1"));
+		await harness.backend.startJob(slot, jobInput("r1", 1));
 		harness.time.now += 20 * MIN;
 		harness.client.failListCommands(new ProcessListTooLargeError());
 
@@ -132,7 +137,7 @@ describe("the failure counter lives outside the sandbox record and lock", () => 
 	it("resets the counter after a pass that examines the sandbox", async () => {
 		const harness = createHarness();
 		const slot = await harness.backend.acquireSlot(runInput("r1", 1));
-		await harness.backend.startJob(slot, jobInput("r1"));
+		await harness.backend.startJob(slot, jobInput("r1", 1));
 		harness.time.now += 20 * MIN;
 		harness.client.failListCommands(new Error("ps failed"));
 		await sweep(deps(harness));
@@ -183,7 +188,7 @@ describe("force-stop holds the sandbox lock", () => {
 		hook: (name: string, slotSessionId: string) => Promise<void>,
 	) {
 		const slot = await harness.backend.acquireSlot(runInput("r1", 1));
-		await harness.backend.startJob(slot, jobInput("r1"));
+		await harness.backend.startJob(slot, jobInput("r1", 1));
 		const name = slot.sandbox;
 		harness.time.now += 20 * MIN;
 		harness.client.failListCommands(new Error("ps failed"));

@@ -1,6 +1,6 @@
 import type { VercelRequest, VercelResponse } from "@vercel/node";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createHarness } from "../../src/sandbox/backend.fake.js";
+import { createHarness, runInput } from "../../src/sandbox/backend.fake.js";
 import { sweepRequest } from "../../src/sandbox/sweeper.js";
 import handler from "./sandbox-reaper.js";
 
@@ -22,6 +22,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	vi.useRealTimers();
 	vi.restoreAllMocks();
 	for (const key of Object.keys(process.env)) {
 		if (!(key in SNAPSHOT)) delete process.env[key];
@@ -149,7 +150,24 @@ describe("sandbox reaper handler", () => {
 		expect(created.kv).not.toHaveBeenCalled();
 	});
 
-	it("sweeps on an authorized GET", async () => {
+	it("sweeps on an authorized GET: an idle sandbox is stopped", async () => {
+		process.env.CRON_SECRET = "cron";
+		const harness = createHarness();
+		const slot = await harness.backend.acquireSlot(runInput("r1", 1));
+		await harness.backend.releaseSlot(slot);
+		vi.useFakeTimers({ toFake: ["Date"] });
+		vi.setSystemTime(harness.time.now + 30 * 60_000);
+		created.kv.mockReturnValue(harness.kv);
+		created.client.mockReturnValue(harness.client);
+
+		const out = await call("GET", "Bearer cron");
+
+		expect(out.status).toBe(200);
+		expect(out.body).toEqual({ stopped: [slot.sandbox], failed: [] });
+		expect(harness.client.stopCalls()).toEqual([slot.sandbox]);
+	});
+
+	it("answers 200 with nothing to do when no sandbox is indexed", async () => {
 		process.env.CRON_SECRET = "cron";
 		const built = deps();
 		created.kv.mockReturnValue(built.kv);

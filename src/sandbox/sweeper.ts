@@ -198,88 +198,102 @@ async function countFailure(
 	deps: SweepDeps,
 	sandbox: string,
 ): Promise<boolean> {
-	try {
-		const failures = await deps.kv.incr(
-			sweepFailKey(sandbox),
-			FAILURE_TTL_SECONDS,
-		);
-		if (failures < (deps.maxConsecutiveFailures ?? DEFAULT_MAX_FAILURES))
-			return false;
-		return await forceStop(deps, sandbox, failures);
-	} catch (error) {
-		console.error("could not count a sweep failure", {
-			sandbox,
-			error: error instanceof Error ? error.name : "Error",
-		});
+	const failures = await deps.kv.incr(
+		sweepFailKey(sandbox),
+		FAILURE_TTL_SECONDS,
+	);
+	if (failures < (deps.maxConsecutiveFailures ?? DEFAULT_MAX_FAILURES))
 		return false;
-	}
+	return forceStop(deps, sandbox, failures);
 }
 
 async function blockedAndEligible(
 	deps: SweepDeps,
 	sandbox: string,
 ): Promise<boolean> {
-	try {
-		const record = await readSbx(deps.kv, sandbox).catch((error) => {
-			if (error instanceof CorruptSandboxRecordError) return "corrupt" as const;
-			throw error;
-		});
-		if (record === "corrupt") return true;
-		if (!record || record.state === "stopped") return false;
-		const now = deps.clock();
-		const transitional = record.state !== "running";
-		if (
-			transitional &&
-			record.state !== "draining" &&
-			now - record.updatedAt <= TRANSITION_STALE_MS
-		)
-			return false;
-		const idleSince =
-			record.lastJobEnd ?? record.sessionStartedAt ?? record.updatedAt;
-		if (now - idleSince < deps.idleMs) return false;
-		return (await freshJobs(deps.kv, sandbox, now)).length === 0;
-	} catch (error) {
-		await emitSafe(deps, {
-			type: "sandbox_sweep_failed",
-			sandbox,
-			errorName: error instanceof Error ? error.name : "Error",
-			message: (error instanceof Error ? error.message : String(error)).slice(
-				0,
-				MAX_MESSAGE_CHARS,
-			),
-		});
+	const record = await readSbx(deps.kv, sandbox).catch((error) => {
+		if (error instanceof CorruptSandboxRecordError) return "corrupt" as const;
+		throw error;
+	});
+	if (record === "corrupt") return true;
+	if (!record || record.state === "stopped") return false;
+	const now = deps.clock();
+	const transitional = record.state !== "running";
+	if (
+		transitional &&
+		record.state !== "draining" &&
+		now - record.updatedAt <= TRANSITION_STALE_MS
+	)
 		return false;
-	}
+	const idleSince =
+		record.lastJobEnd ?? record.sessionStartedAt ?? record.updatedAt;
+	if (now - idleSince < deps.idleMs) return false;
+	return (await freshJobs(deps.kv, sandbox, now)).length === 0;
 }
 
 /** One reaper pass over at most `maxSandboxesPerPass` sandboxes, least recently
- * examined first, stopping early once `passBudgetMs` is spent. Stops each
- * sandbox that has no live job and has been idle past `idleMs`, re-checking
- * under the sandbox lock, and finishes a stop an earlier sweep left half done.
- * A stale heartbeat with a live process counts as a live job. A sandbox that
- * fails or exceeds the per-sandbox timeout is reported in `failed`. Failures,
+ * examined first (the index read is bounded and timed like a sandbox), stopping
+ * early once `passBudgetMs` is spent. Stops each sandbox that has no live job
+ * and has been idle past `idleMs`, re-checking under the sandbox lock, and
+ * finishes a stop an earlier sweep left half done. A stale heartbeat with a
+ * live process counts as a live job. A sandbox that fails or exceeds the
+ * per-sandbox timeout is reported in `failed`, and so is an error while
+ * checking, counting or force-stopping a sandbox whose lock was busy. Failures,
  * and passes blocked by a lock on a sandbox that is eligible to stop, are
  * counted under `sweepfail:<sandbox>`, outside the lock and the sandbox
  * record. After the limit the sandbox is force-stopped by name and its record
  * deleted, unless it has a fresh heartbeat. A listing too large to read is
  * reported but not counted. */
 export async function sweep(deps: SweepDeps): Promise<SweepResult> {
-	const all = await deps.kv.zrangebyscore(SBX_INDEX, "-inf", "+inf");
-	const sandboxes = all.slice(
-		0,
-		deps.maxSandboxesPerPass ?? DEFAULT_MAX_PER_PASS,
+	const sandboxes = await withTimeout(
+		deps.kv.zrangebyscore(
+			SBX_INDEX,
+			"-inf",
+			"+inf",
+			deps.maxSandboxesPerPass ?? DEFAULT_MAX_PER_PASS,
+		),
+		sandboxTimeout(deps),
 	);
 	const stopped: string[] = [];
 	const failed: SweepFailure[] = [];
 	const started = deps.clock();
+	const report = async (sandbox: string, error: unknown) => {
+		const errorName = error instanceof Error ? error.name : "Error";
+		const message = (
+			error instanceof Error ? error.message : String(error)
+		).slice(0, MAX_MESSAGE_CHARS);
+		failed.push({ sandbox, errorName, message });
+		await emitSafe(deps, {
+			type: "sandbox_sweep_failed",
+			sandbox,
+			errorName,
+			message,
+		});
+	};
 	for (const sandbox of sandboxes) {
 		if (deps.clock() - started >= (deps.passBudgetMs ?? DEFAULT_PASS_BUDGET_MS))
 			break;
+		let outcome: Outcome;
 		try {
-			const outcome = await withTimeout(
+			outcome = await withTimeout(
 				sweepOne(deps, sandbox),
 				sandboxTimeout(deps),
 			);
+		} catch (error) {
+			await report(sandbox, error);
+			await moveToBack(deps, sandbox);
+			if (error instanceof ProcessListTooLargeError) continue;
+			try {
+				if (await countFailure(deps, sandbox)) stopped.push(sandbox);
+			} catch (countError) {
+				console.error("could not count a sweep failure", {
+					sandbox,
+					error: countError instanceof Error ? countError.name : "Error",
+				});
+			}
+			continue;
+		}
+		try {
 			if (outcome === "stopped") stopped.push(sandbox);
 			if (outcome === "blocked") {
 				await moveToBack(deps, sandbox);
@@ -290,23 +304,7 @@ export async function sweep(deps: SweepDeps): Promise<SweepResult> {
 					stopped.push(sandbox);
 			} else await resetCounter(deps, sandbox);
 		} catch (error) {
-			const errorName = error instanceof Error ? error.name : "Error";
-			const message = (
-				error instanceof Error ? error.message : String(error)
-			).slice(0, MAX_MESSAGE_CHARS);
-			failed.push({ sandbox, errorName, message });
-			await moveToBack(deps, sandbox);
-			await emitSafe(deps, {
-				type: "sandbox_sweep_failed",
-				sandbox,
-				errorName,
-				message,
-			});
-			if (
-				!(error instanceof ProcessListTooLargeError) &&
-				(await countFailure(deps, sandbox))
-			)
-				stopped.push(sandbox);
+			await report(sandbox, error);
 		}
 	}
 	return { stopped, failed };

@@ -254,6 +254,7 @@ describe("sweep failures", () => {
 			lastJobEnd: harness.time.now - 30 * MIN,
 		});
 		await rewrite(harness, first, { lastJobEnd: harness.time.now });
+		harness.time.now += 5000;
 		const deps = sweepDeps(harness, { maxSandboxesPerPass: 1 });
 
 		expect((await sweep(deps)).stopped).toEqual([]);
@@ -263,7 +264,7 @@ describe("sweep failures", () => {
 	it("counts consecutive failures, resets on success, and force-stops after the limit", async () => {
 		const harness = createHarness();
 		const slot = await harness.backend.acquireSlot(runInput("r1", 1));
-		await harness.backend.startJob(slot, jobInput("r1"));
+		await harness.backend.startJob(slot, jobInput("r1", 1));
 		const name = slot.sandbox;
 		harness.time.now += 20 * MIN;
 		harness.client.failListCommands(new Error("ps failed"));
@@ -296,7 +297,7 @@ describe("sweep failures", () => {
 	it("counts a fresh heartbeat as live even when the process list shows no job process", async () => {
 		const harness = createHarness();
 		const slot = await harness.backend.acquireSlot(runInput("r1", 1));
-		const job = await harness.backend.startJob(slot, jobInput("r1"));
+		const job = await harness.backend.startJob(slot, jobInput("r1", 1));
 		harness.time.now += 20 * MIN;
 		await harness.backend.pollJob(job);
 		harness.client.killProcessesMatching(

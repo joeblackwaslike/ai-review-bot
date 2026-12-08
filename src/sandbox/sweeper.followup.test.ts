@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createHarness, jobInput, runInput } from "./backend.fake.js";
 import { SandboxBusyError } from "./backend.js";
-import { lockKey, sbxKey, sweepFailKey } from "./sbx-state.js";
+import { lockKey, SBX_INDEX, sbxKey, sweepFailKey } from "./sbx-state.js";
 import { type SweepDeps, sweep } from "./sweeper.js";
 
 const MIN = 60_000;
@@ -36,7 +36,7 @@ describe("forceStop reads the record", () => {
 	it("a KV error while reading it is a failure, not a missing record", async () => {
 		const harness = createHarness();
 		const slot = await harness.backend.acquireSlot(runInput("r1", 1));
-		await harness.backend.startJob(slot, jobInput("r1"));
+		await harness.backend.startJob(slot, jobInput("r1", 1));
 		const name = slot.sandbox;
 		harness.time.now += 20 * MIN;
 		harness.client.failListCommands(new Error("ps failed"));
@@ -155,5 +155,102 @@ describe("index fairness", () => {
 		const second = await run();
 
 		expect(second.stopped).toEqual([c]);
+	});
+});
+
+describe("sweep review round", () => {
+	const lockHeld = (harness: Harness, name: string) =>
+		harness.kv.setNx(`lock:sbx:${name}`, "someone", 120);
+
+	async function idleBlocked(harness: Harness) {
+		const slot = await harness.backend.acquireSlot(runInput("r1", 1));
+		await harness.backend.releaseSlot(slot);
+		harness.time.now += 20 * MIN;
+		await lockHeld(harness, slot.sandbox);
+		return slot.sandbox;
+	}
+
+	it("reports a KV error while checking a lock-blocked sandbox as failed", async () => {
+		const harness = createHarness();
+		const name = await idleBlocked(harness);
+		const get = harness.kv.get.bind(harness.kv);
+		harness.kv.get = async (key) => {
+			if (key === `sbx:${name}`) throw new Error("kv read down");
+			return get(key);
+		};
+
+		const result = await sweep(deps(harness));
+
+		expect(result.failed).toEqual([
+			{ sandbox: name, errorName: "Error", message: "kv read down" },
+		]);
+	});
+
+	it("reports a counter error on the lock-blocked path as failed", async () => {
+		const harness = createHarness();
+		const name = await idleBlocked(harness);
+		harness.kv.incr = async () => {
+			throw new Error("counter down");
+		};
+
+		const result = await sweep(deps(harness));
+
+		expect(result.failed).toEqual([
+			{ sandbox: name, errorName: "Error", message: "counter down" },
+		]);
+	});
+
+	it("reports a force-stop error on the lock-blocked path as failed", async () => {
+		const harness = createHarness();
+		const slot = await harness.backend.acquireSlot(runInput("r1", 1));
+		await harness.backend.releaseSlot(slot);
+		harness.time.now += 20 * MIN;
+		const setNx = harness.kv.setNx.bind(harness.kv);
+		let contended = false;
+		harness.kv.setNx = async (...args) => {
+			if (!contended) {
+				contended = true;
+				return false;
+			}
+			return setNx(...args);
+		};
+		const client = {
+			...harness.client,
+			stop: async () => {
+				throw new Error("stop refused");
+			},
+		};
+
+		const result = await sweep(
+			deps(harness, { client, maxConsecutiveFailures: 1 }),
+		);
+
+		expect(result.failed).toEqual([
+			{ sandbox: slot.sandbox, errorName: "Error", message: "stop refused" },
+		]);
+	});
+
+	it("reads only the oldest entries of the index, up to the cap", async () => {
+		const harness = createHarness();
+		for (let i = 0; i < 5; i++) await harness.kv.zadd(SBX_INDEX, i, `rb-${i}`);
+		const seen: (number | undefined)[] = [];
+		const read = harness.kv.zrangebyscore.bind(harness.kv);
+		harness.kv.zrangebyscore = async (key, min, max, limit) => {
+			if (key === SBX_INDEX) seen.push(limit);
+			return read(key, min, max, limit);
+		};
+
+		await sweep(deps(harness, { maxSandboxesPerPass: 2 }));
+
+		expect(seen).toEqual([2]);
+	});
+
+	it("times out a hung index read and rejects the pass", async () => {
+		const harness = createHarness();
+		harness.kv.zrangebyscore = () => new Promise(() => {});
+
+		await expect(
+			sweep(deps(harness, { perSandboxTimeoutMs: 20 })),
+		).rejects.toThrow("timed out");
 	});
 });

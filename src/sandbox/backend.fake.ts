@@ -31,7 +31,7 @@ export function runInput(runId: string, repoId = 7): RunInput {
 	};
 }
 
-export function jobInput(runId: string): JobInput {
+export function jobInput(runId: string, repoId = 7): JobInput {
 	return JobInputSchema.parse({
 		version: 1,
 		runId,
@@ -41,7 +41,11 @@ export function jobInput(runId: string): JobInput {
 			baseSha: "b".repeat(40),
 			trusted: true,
 		},
-		repo: { id: 7, url: "https://github.com/o/r.git", defaultBranch: "main" },
+		repo: {
+			id: repoId,
+			url: "https://github.com/o/r.git",
+			defaultBranch: "main",
+		},
 		toolEnv: { home: "/h", root: ROOT, path: "/usr/bin" },
 		budgets: { jobMs: BUDGET_SECONDS * 1000 },
 		stage: JSON.parse(

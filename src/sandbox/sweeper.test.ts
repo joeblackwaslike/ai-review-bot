@@ -21,7 +21,7 @@ const sweepDeps = (harness: Harness) => ({
 
 async function finishedRun(harness: Harness, runId: string, repoId: number) {
 	const slot = await harness.backend.acquireSlot(runInput(runId, repoId));
-	await harness.backend.startJob(slot, jobInput(runId));
+	await harness.backend.startJob(slot, jobInput(runId, repoId));
 	await harness.backend.releaseSlot(slot);
 	return slot.sandbox;
 }
@@ -33,7 +33,7 @@ describe("sweep", () => {
 		harness.time.now += 6 * MIN;
 		const recent = await finishedRun(harness, "r2", 2);
 		const busySlot = await harness.backend.acquireSlot(runInput("r3", 3));
-		await harness.backend.startJob(busySlot, jobInput("r3"));
+		await harness.backend.startJob(busySlot, jobInput("r3", 3));
 		harness.time.now += 5 * MIN;
 
 		const result = await sweep(sweepDeps(harness));
@@ -48,7 +48,7 @@ describe("sweep", () => {
 	it("a live command with stale heartbeats is never stopped", async () => {
 		const harness = createHarness();
 		const slot = await harness.backend.acquireSlot(runInput("r1", 1));
-		await harness.backend.startJob(slot, jobInput("r1"));
+		await harness.backend.startJob(slot, jobInput("r1", 1));
 		harness.time.now += 60 * MIN;
 
 		const result = await sweep(sweepDeps(harness));
@@ -80,7 +80,7 @@ describe("sweep", () => {
 	it("reaps a sandbox past the maximum session age whose only live job is a stale heartbeat", async () => {
 		const harness = createHarness();
 		const slot = await harness.backend.acquireSlot(runInput("r1", 1));
-		await harness.backend.startJob(slot, jobInput("r1"));
+		await harness.backend.startJob(slot, jobInput("r1", 1));
 		harness.time.now += 25 * 60 * MIN;
 
 		const result = await sweep(sweepDeps(harness));
@@ -91,7 +91,7 @@ describe("sweep", () => {
 	it("keeps a sandbox past the maximum session age while a heartbeat is fresh", async () => {
 		const harness = createHarness();
 		const slot = await harness.backend.acquireSlot(runInput("r1", 1));
-		const job = await harness.backend.startJob(slot, jobInput("r1"));
+		const job = await harness.backend.startJob(slot, jobInput("r1", 1));
 		harness.time.now += 25 * 60 * MIN;
 		await harness.backend.pollJob(job);
 
@@ -103,7 +103,7 @@ describe("sweep", () => {
 	it("never stops a sandbox whose command listing fails", async () => {
 		const harness = createHarness();
 		const slot = await harness.backend.acquireSlot(runInput("r1", 1));
-		await harness.backend.startJob(slot, jobInput("r1"));
+		await harness.backend.startJob(slot, jobInput("r1", 1));
 		harness.time.now += 60 * MIN;
 		harness.client.failListCommands(new Error("listing unavailable"));
 
