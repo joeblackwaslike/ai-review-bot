@@ -1,0 +1,302 @@
+import { createHash, timingSafeEqual } from "node:crypto";
+import type { SandboxEvent } from "./backend.js";
+import { ProcessListTooLargeError } from "./client.js";
+import { newRunId } from "./run-id.js";
+import {
+	freshJobs,
+	liveJobs,
+	readSbx,
+	SBX_INDEX,
+	type StateDeps,
+	sbxKey,
+	stopCurrentSession,
+	sweepFailKey,
+	TRANSITION_STALE_MS,
+	tryLock,
+	unlock,
+	writeSbx,
+} from "./sbx-state.js";
+
+const DEFAULT_SANDBOX_TIMEOUT_MS = 20_000;
+const DEFAULT_PASS_BUDGET_MS = 120_000;
+const DEFAULT_MAX_PER_PASS = 50;
+const DEFAULT_MAX_FAILURES = 3;
+const FAILURE_TTL_SECONDS = 60 * 60;
+const MAX_MESSAGE_CHARS = 200;
+
+export interface SweepDeps extends StateDeps {
+	idleMs: number;
+	maxSessionAgeMs: number;
+	emit?(event: SandboxEvent): void | Promise<void>;
+	/** Longest one sandbox may take. A pass costs at most `passBudgetMs` plus one sandbox and one force-stop. */
+	perSandboxTimeoutMs?: number;
+	/** No new sandbox is started once a pass has run this long. Keep it well under the function's maxDuration. */
+	passBudgetMs?: number;
+	maxSandboxesPerPass?: number;
+	maxConsecutiveFailures?: number;
+}
+
+export interface SweepFailure {
+	sandbox: string;
+	errorName: string;
+	message: string;
+}
+
+export interface SweepResult {
+	stopped: string[];
+	failed: SweepFailure[];
+}
+
+type Outcome = "stopped" | "kept" | "blocked";
+
+async function emitSafe(deps: SweepDeps, event: SandboxEvent) {
+	try {
+		await deps.emit?.(event);
+	} catch (error) {
+		console.error("sandbox event sink failed", {
+			type: event.type,
+			error: error instanceof Error ? error.name : "Error",
+		});
+	}
+}
+
+async function withTimeout<T>(work: Promise<T>, ms: number): Promise<T> {
+	let timer: NodeJS.Timeout | undefined;
+	const timeout = new Promise<never>((_, reject) => {
+		timer = setTimeout(
+			() => reject(new Error(`sweep timed out after ${ms}ms`)),
+			ms,
+		);
+	});
+	try {
+		return await Promise.race([work, timeout]);
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
+const sandboxTimeout = (deps: SweepDeps) =>
+	deps.perSandboxTimeoutMs ?? DEFAULT_SANDBOX_TIMEOUT_MS;
+
+async function sweepOne(deps: SweepDeps, sandbox: string): Promise<Outcome> {
+	const { kv, clock } = deps;
+	const token = newRunId();
+	if (!(await tryLock(kv, sandbox, token))) return "blocked";
+	try {
+		const record = await readSbx(kv, sandbox);
+		if (!record || record.state === "stopped") {
+			await kv.zrem(SBX_INDEX, sandbox);
+			return "kept";
+		}
+		const now = clock();
+		const transitional = record.state !== "running";
+		const stuck = transitional && now - record.updatedAt > TRANSITION_STALE_MS;
+		const keep = async (): Promise<Outcome> => {
+			await kv.zadd(SBX_INDEX, Math.floor(now / 1000), sandbox);
+			return "kept";
+		};
+		if (transitional && !stuck && record.state !== "draining") return keep();
+		const idleSince =
+			record.lastJobEnd ?? record.sessionStartedAt ?? record.updatedAt;
+		const idle = now - idleSince;
+		if (record.state !== "stopping" && idle < deps.idleMs) return keep();
+		const aged =
+			record.sessionStartedAt !== undefined &&
+			now - record.sessionStartedAt > deps.maxSessionAgeMs;
+		const live = await liveJobs(deps, sandbox, record, {
+			ignoreStaleProcesses: aged,
+		});
+		if (live.length > 0) return keep();
+		await writeSbx(kv, sandbox, token, {
+			...record,
+			state: "stopping",
+			updatedAt: now,
+		});
+		await stopCurrentSession(deps.client, sandbox);
+		await writeSbx(kv, sandbox, token, {
+			...record,
+			state: "stopped",
+			updatedAt: now,
+		});
+		await kv.zrem(SBX_INDEX, sandbox);
+		await emitSafe(deps, { type: "sandbox_reaped", sandbox, idleMs: idle });
+		return "stopped";
+	} finally {
+		await unlock(kv, sandbox, token);
+	}
+}
+
+async function forceStop(
+	deps: SweepDeps,
+	sandbox: string,
+	failures: number,
+): Promise<boolean> {
+	const { kv, clock } = deps;
+	const token = newRunId();
+	if (!(await tryLock(kv, sandbox, token))) return false;
+	try {
+		const now = clock();
+		if ((await freshJobs(kv, sandbox, now)).length > 0) return false;
+		const record = await readSbx(kv, sandbox).catch(() => null);
+		if (
+			record?.lastJobEnd !== undefined &&
+			now - record.lastJobEnd < deps.idleMs
+		)
+			return false;
+		await withTimeout(
+			stopCurrentSession(deps.client, sandbox),
+			sandboxTimeout(deps),
+		);
+		await kv.del(sbxKey(sandbox), sweepFailKey(sandbox));
+		await kv.zrem(SBX_INDEX, sandbox);
+		await emitSafe(deps, { type: "sandbox_force_stopped", sandbox, failures });
+		return true;
+	} finally {
+		await unlock(kv, sandbox, token);
+	}
+}
+
+async function resetCounter(deps: SweepDeps, sandbox: string) {
+	try {
+		await deps.kv.del(sweepFailKey(sandbox));
+	} catch (error) {
+		await emitSafe(deps, {
+			type: "sandbox_counter_reset_failed",
+			sandbox,
+			errorName: error instanceof Error ? error.name : "Error",
+		});
+	}
+}
+
+async function countFailure(
+	deps: SweepDeps,
+	sandbox: string,
+): Promise<boolean> {
+	try {
+		const failures = await deps.kv.incr(
+			sweepFailKey(sandbox),
+			FAILURE_TTL_SECONDS,
+		);
+		if (failures < (deps.maxConsecutiveFailures ?? DEFAULT_MAX_FAILURES))
+			return false;
+		return await forceStop(deps, sandbox, failures);
+	} catch (error) {
+		console.error("could not count a sweep failure", {
+			sandbox,
+			error: error instanceof Error ? error.name : "Error",
+		});
+		return false;
+	}
+}
+
+async function blockedAndEligible(
+	deps: SweepDeps,
+	sandbox: string,
+): Promise<boolean> {
+	try {
+		const record = await readSbx(deps.kv, sandbox);
+		if (!record || record.state === "stopped") return false;
+		const now = deps.clock();
+		const transitional = record.state !== "running";
+		if (
+			transitional &&
+			record.state !== "draining" &&
+			now - record.updatedAt <= TRANSITION_STALE_MS
+		)
+			return false;
+		const idleSince =
+			record.lastJobEnd ?? record.sessionStartedAt ?? record.updatedAt;
+		if (now - idleSince < deps.idleMs) return false;
+		return (await freshJobs(deps.kv, sandbox, now)).length === 0;
+	} catch {
+		return false;
+	}
+}
+
+/** One reaper pass over at most `maxSandboxesPerPass` sandboxes, least recently
+ * examined first, stopping early once `passBudgetMs` is spent. Stops each
+ * sandbox that has no live job and has been idle past `idleMs`, re-checking
+ * under the sandbox lock, and finishes a stop an earlier sweep left half done.
+ * A stale heartbeat with a live process counts as a live job. A sandbox that
+ * fails or exceeds the per-sandbox timeout is reported in `failed`. Failures,
+ * and passes blocked by a lock on a sandbox that is eligible to stop, are
+ * counted under `sweepfail:<sandbox>`, outside the lock and the sandbox
+ * record. After the limit the sandbox is force-stopped by name and its record
+ * deleted, unless it has a fresh heartbeat. A listing too large to read is
+ * reported but not counted. */
+export async function sweep(deps: SweepDeps): Promise<SweepResult> {
+	const all = await deps.kv.zrangebyscore(SBX_INDEX, "-inf", "+inf");
+	const sandboxes = all.slice(
+		0,
+		deps.maxSandboxesPerPass ?? DEFAULT_MAX_PER_PASS,
+	);
+	const stopped: string[] = [];
+	const failed: SweepFailure[] = [];
+	const started = deps.clock();
+	for (const sandbox of sandboxes) {
+		if (deps.clock() - started >= (deps.passBudgetMs ?? DEFAULT_PASS_BUDGET_MS))
+			break;
+		try {
+			const outcome = await withTimeout(
+				sweepOne(deps, sandbox),
+				sandboxTimeout(deps),
+			);
+			if (outcome === "stopped") stopped.push(sandbox);
+			if (outcome === "blocked") {
+				if (
+					(await blockedAndEligible(deps, sandbox)) &&
+					(await countFailure(deps, sandbox))
+				)
+					stopped.push(sandbox);
+			} else await resetCounter(deps, sandbox);
+		} catch (error) {
+			const errorName = error instanceof Error ? error.name : "Error";
+			const message = (
+				error instanceof Error ? error.message : String(error)
+			).slice(0, MAX_MESSAGE_CHARS);
+			failed.push({ sandbox, errorName, message });
+			await emitSafe(deps, {
+				type: "sandbox_sweep_failed",
+				sandbox,
+				errorName,
+				message,
+			});
+			if (
+				!(error instanceof ProcessListTooLargeError) &&
+				(await countFailure(deps, sandbox))
+			)
+				stopped.push(sandbox);
+		}
+	}
+	return { stopped, failed };
+}
+
+const digest = (value: string) => createHash("sha256").update(value).digest();
+
+function isAuthorized(
+	authorization: string | undefined,
+	secret: string | undefined,
+): boolean {
+	if (!secret || !authorization) return false;
+	return timingSafeEqual(digest(authorization), digest(`Bearer ${secret}`));
+}
+
+/** Cron entry point. Rejects a call that lacks the cron secret (compared over
+ * sha256 digests), runs one sweep, and answers 500 when any sandbox failed. */
+export async function sweepRequest(opts: {
+	authorization: string | undefined;
+	secret: string | undefined;
+	buildDeps: () => SweepDeps;
+}): Promise<{ status: number; body: unknown }> {
+	if (!isAuthorized(opts.authorization, opts.secret))
+		return { status: 401, body: { error: "Unauthorized" } };
+	try {
+		const result = await sweep(opts.buildDeps());
+		return { status: result.failed.length > 0 ? 500 : 200, body: result };
+	} catch (err) {
+		console.error("sandbox reaper: sweep failed", {
+			error: err instanceof Error ? err.name : "Error",
+		});
+		return { status: 500, body: { error: "sweep failed" } };
+	}
+}
