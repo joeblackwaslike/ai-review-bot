@@ -105,7 +105,12 @@ async function sweepOne(deps: SweepDeps, sandbox: string): Promise<Outcome> {
 		const idleSince =
 			record.lastJobEnd ?? record.sessionStartedAt ?? record.updatedAt;
 		const idle = now - idleSince;
-		if (record.state !== "stopping" && idle < deps.idleMs) return keep();
+		if (
+			record.state !== "stopping" &&
+			record.state !== "draining" &&
+			idle < deps.idleMs
+		)
+			return keep();
 		const aged =
 			record.sessionStartedAt !== undefined &&
 			now - record.sessionStartedAt > deps.maxSessionAgeMs;
@@ -257,52 +262,74 @@ export async function sweep(deps: SweepDeps): Promise<SweepResult> {
 	const stopped: string[] = [];
 	const failed: SweepFailure[] = [];
 	const started = deps.clock();
+	const limit = sandboxTimeout(deps);
+	const bestEffort = async (
+		what: string,
+		sandbox: string,
+		work: Promise<unknown>,
+	) => {
+		try {
+			await withTimeout(work, limit);
+		} catch (error) {
+			console.error(what, {
+				sandbox,
+				error: error instanceof Error ? error.name : "Error",
+			});
+		}
+	};
 	const report = async (sandbox: string, error: unknown) => {
 		const errorName = error instanceof Error ? error.name : "Error";
 		const message = (
 			error instanceof Error ? error.message : String(error)
 		).slice(0, MAX_MESSAGE_CHARS);
 		failed.push({ sandbox, errorName, message });
-		await emitSafe(deps, {
-			type: "sandbox_sweep_failed",
+		await bestEffort(
+			"could not emit a sweep failure",
 			sandbox,
-			errorName,
-			message,
-		});
+			emitSafe(deps, {
+				type: "sandbox_sweep_failed",
+				sandbox,
+				errorName,
+				message,
+			}),
+		);
+	};
+	const afterOutcome = async (sandbox: string, outcome: Outcome) => {
+		if (outcome === "stopped") stopped.push(sandbox);
+		if (outcome === "blocked") {
+			await moveToBack(deps, sandbox);
+			if (
+				(await blockedAndEligible(deps, sandbox)) &&
+				(await countFailure(deps, sandbox))
+			)
+				stopped.push(sandbox);
+		} else await resetCounter(deps, sandbox);
 	};
 	for (const sandbox of sandboxes) {
 		if (deps.clock() - started >= (deps.passBudgetMs ?? DEFAULT_PASS_BUDGET_MS))
 			break;
 		let outcome: Outcome;
 		try {
-			outcome = await withTimeout(
-				sweepOne(deps, sandbox),
-				sandboxTimeout(deps),
-			);
+			outcome = await withTimeout(sweepOne(deps, sandbox), limit);
 		} catch (error) {
 			await report(sandbox, error);
-			await moveToBack(deps, sandbox);
+			await bestEffort(
+				"could not reorder the sweep index",
+				sandbox,
+				moveToBack(deps, sandbox),
+			);
 			if (error instanceof ProcessListTooLargeError) continue;
-			try {
-				if (await countFailure(deps, sandbox)) stopped.push(sandbox);
-			} catch (countError) {
-				console.error("could not count a sweep failure", {
-					sandbox,
-					error: countError instanceof Error ? countError.name : "Error",
-				});
-			}
+			await bestEffort(
+				"could not count a sweep failure",
+				sandbox,
+				countFailure(deps, sandbox).then((forced) => {
+					if (forced) stopped.push(sandbox);
+				}),
+			);
 			continue;
 		}
 		try {
-			if (outcome === "stopped") stopped.push(sandbox);
-			if (outcome === "blocked") {
-				await moveToBack(deps, sandbox);
-				if (
-					(await blockedAndEligible(deps, sandbox)) &&
-					(await countFailure(deps, sandbox))
-				)
-					stopped.push(sandbox);
-			} else await resetCounter(deps, sandbox);
+			await withTimeout(afterOutcome(sandbox, outcome), limit);
 		} catch (error) {
 			await report(sandbox, error);
 		}

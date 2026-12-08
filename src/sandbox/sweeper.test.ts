@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createHarness, jobInput, runInput } from "./backend.fake.js";
 import { sandboxNameOf } from "./backend.js";
-import { lockKey, sbxKey } from "./sbx-state.js";
+import { jobDirOf, lockKey, sbxKey } from "./sbx-state.js";
 import { sweep } from "./sweeper.js";
 
 const MIN = 60_000;
@@ -22,6 +22,10 @@ const sweepDeps = (harness: Harness) => ({
 async function finishedRun(harness: Harness, runId: string, repoId: number) {
 	const slot = await harness.backend.acquireSlot(runInput(runId, repoId));
 	await harness.backend.startJob(slot, jobInput(runId, repoId));
+	harness.client.killProcessesMatching(
+		slot.sandbox,
+		jobDirOf(harness.deps.root, runId),
+	);
 	await harness.backend.releaseSlot(slot);
 	return slot.sandbox;
 }
