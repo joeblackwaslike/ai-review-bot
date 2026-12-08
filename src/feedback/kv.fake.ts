@@ -7,6 +7,7 @@ import {
 	EXPIRE_IF_EQ,
 	INCR_WITH_TTL,
 	SET_IF_HELD,
+	ZREM_IF_STALE,
 } from "./kv-scripts.js";
 
 export interface FakeScriptOps {
@@ -14,6 +15,8 @@ export interface FakeScriptOps {
 	set(key: string, value: string, ttlSeconds: number): void;
 	del(key: string): number;
 	expire(key: string, ttlSeconds: number): number;
+	zscore(key: string, member: string): number | null;
+	zrem(key: string, member: string): number;
 }
 
 function assertTtl(ttlSeconds: number): void {
@@ -70,6 +73,12 @@ export function runFakeScript(
 			return ops.get(key) === args[0] ? ops.del(key) : 0;
 		case EXPIRE_IF_EQ:
 			return ops.get(key) === args[0] ? ops.expire(key, Number(args[1])) : 0;
+		case ZREM_IF_STALE: {
+			const score = ops.zscore(key, args[0] ?? "");
+			return score !== null && score < Number(args[1])
+				? ops.zrem(key, args[0] ?? "")
+				: 0;
+		}
 		case INCR_WITH_TTL: {
 			assertScriptTtl(args[0]);
 			const next = Number(ops.get(key) ?? 0) + 1;
@@ -137,6 +146,8 @@ export function createFakeKv(): FakeKv {
 	}
 
 	const scriptOps: FakeScriptOps = {
+		zscore: (key, member) => zsets.get(key)?.get(member) ?? null,
+		zrem: (key, member) => (zsets.get(key)?.delete(member) ? 1 : 0),
 		get(key) {
 			purgeIfExpired(key);
 			return strings.get(key) ?? null;

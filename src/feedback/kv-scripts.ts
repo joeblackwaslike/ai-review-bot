@@ -50,3 +50,8 @@ export const INCR_WITH_TTL = `${VALID_TTL("ARGV[1]")}
 local n = redis.call('incr', KEYS[1])
 redis.call('expire', KEYS[1], ARGV[1])
 return n`;
+
+/** KEYS[1]=sorted set. ARGV: member, cutoff. Removes the member only while its score is below the cutoff, so a heartbeat refreshed after the caller read it survives. */
+export const ZREM_IF_STALE = `local score = redis.call('zscore', KEYS[1], ARGV[1])
+if score and tonumber(score) < tonumber(ARGV[2]) then return redis.call('zrem', KEYS[1], ARGV[1]) end
+return 0`;

@@ -1,6 +1,10 @@
 import { z } from "zod";
 import type { KvClient } from "../feedback/kv.js";
-import { DEL_IF_EQ, SET_IF_HELD } from "../feedback/kv-scripts.js";
+import {
+	DEL_IF_EQ,
+	SET_IF_HELD,
+	ZREM_IF_STALE,
+} from "../feedback/kv-scripts.js";
 import { layoutFor, RUN_ID_RE } from "../materialize/paths.js";
 import {
 	type ProcessInfo,
@@ -212,13 +216,14 @@ export async function liveJobs(
 			if (!(error instanceof SessionEndedError)) throw error;
 		}
 	}
-	const refreshed = new Set(fresh);
-	const live = [...fresh];
+	const refreshed = new Set(await freshJobs(kv, sandbox, clock()));
+	const live = [...new Set([...fresh, ...refreshed])];
 	for (const runId of stale) {
 		if (refreshed.has(runId)) continue;
 		if (isRunId(runId) && jobProcessAlive(commands, jobDirOf(root, runId)))
 			live.push(runId);
-		else await kv.zrem(jobsKey(sandbox), runId);
+		else
+			await kv.eval(ZREM_IF_STALE, [jobsKey(sandbox)], [runId, String(cutoff)]);
 	}
 	return live;
 }

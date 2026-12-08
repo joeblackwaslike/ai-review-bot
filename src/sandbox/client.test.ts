@@ -3,10 +3,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	createVercelSandboxClient,
 	FileTooLargeError,
+	ProcessListTooLargeError,
 	parseProcessList,
 	SessionEndedError,
 	SessionNotReadyError,
 } from "./client.js";
+import { jobProcessAlive } from "./sbx-state.js";
 
 const sdk = vi.hoisted(() => ({ get: vi.fn(), getOrCreate: vi.fn() }));
 
@@ -75,13 +77,33 @@ describe("parseProcessList", () => {
 		);
 	});
 
-	it("drops lines that are not a process row and caps long args", () => {
-		const parsed = parseProcessList(
-			`garbage\n1 1 ${"a".repeat(5000)}\n99999999999 1 big\n`,
-		);
+	it("drops lines that are not a process row", () => {
+		const parsed = parseProcessList("garbage\n1 1 init\n99999999999 1 big\n");
 
-		expect(parsed).toHaveLength(1);
-		expect(parsed[0]?.args).toHaveLength(1000);
+		expect(parsed.map((p) => p.pid)).toEqual([1]);
+	});
+
+	it("keeps a long args line whole, so a job dir token past 1000 characters is still found", () => {
+		const dir = "/vercel/sandbox/rb/jobs/r1";
+		const parsed = parseProcessList(`7 7 node ${"x ".repeat(2000)}${dir}\n`);
+
+		expect(jobProcessAlive(parsed, dir)).toBe(true);
+	});
+
+	it("rejects a listing with more rows than the cap instead of returning part of it", () => {
+		const rows = (n: number) =>
+			Array.from({ length: n }, (_, i) => `${i + 1} 1 p`).join("\n");
+
+		expect(parseProcessList(rows(5000))).toHaveLength(5000);
+		expect(() => parseProcessList(rows(5001))).toThrow(
+			ProcessListTooLargeError,
+		);
+	});
+
+	it("counts rows it cannot parse against the cap too", () => {
+		expect(() => parseProcessList("junk\n".repeat(5001))).toThrow(
+			ProcessListTooLargeError,
+		);
 	});
 });
 
@@ -274,6 +296,33 @@ describe("listCommands", () => {
 });
 
 describe("run", () => {
+	it("starts a detached command without waiting for it or reading its output", async () => {
+		const wait = vi.fn(() => new Promise(() => {}));
+		const logs = vi.fn();
+		const runCommand = vi.fn().mockResolvedValue({ cmdId: "c9", wait, logs });
+		sdk.get.mockResolvedValue(sandboxOf(session({ runCommand })));
+
+		const result = await createVercelSandboxClient().run(REF, {
+			cmd: "setsid",
+			args: ["bash"],
+			detached: true,
+		});
+
+		expect(runCommand).toHaveBeenCalledWith({
+			cmd: "setsid",
+			args: ["bash"],
+			detached: true,
+		});
+		expect(result).toEqual({
+			commandId: "c9",
+			exitCode: null,
+			stdout: "",
+			stderr: "",
+		});
+		expect(wait).not.toHaveBeenCalled();
+		expect(logs).not.toHaveBeenCalled();
+	});
+
 	it("stops reading output at the cap and closes the stream", async () => {
 		const output = finished([
 			{ stream: "stdout", data: "x".repeat(1_500_000) },

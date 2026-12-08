@@ -8,7 +8,6 @@ import {
 
 const MAX_OUTPUT_CHARS = 1_000_000;
 const MAX_PROCESS_LINES = 5000;
-const MAX_ARGS_CHARS = 1000;
 const PS_LINE = /^\s*(\d{1,10})\s+(\d{1,10})\s+(.*)$/;
 const SNAPSHOT_EXPIRATION_MS = 90 * 24 * 60 * 60 * 1000;
 const READY_POLL_MS = 500;
@@ -126,10 +125,15 @@ export interface VercelClientOptions {
 }
 
 /** Parses `ps -eo pid=,pgid=,args=` output from inside the sandbox. Lines that
- * do not match are dropped, and the count and line length are capped. */
+ * do not match are dropped. A listing with more than `MAX_PROCESS_LINES` lines
+ * is rejected, never returned in part. Args are kept whole, because the
+ * caller matches a job dir token anywhere in them; the 1 MB output cap bounds
+ * their size. */
 export function parseProcessList(output: string): ProcessInfo[] {
+	const lines = output.split("\n").filter((line) => line.trim() !== "");
+	if (lines.length > MAX_PROCESS_LINES) throw new ProcessListTooLargeError();
 	const processes: ProcessInfo[] = [];
-	for (const line of output.split("\n").slice(0, MAX_PROCESS_LINES)) {
+	for (const line of lines) {
 		const match = PS_LINE.exec(line);
 		if (!match) continue;
 		const pid = Number(match[1]);
@@ -138,7 +142,7 @@ export function parseProcessList(output: string): ProcessInfo[] {
 		processes.push({
 			pid,
 			pgid,
-			args: (match[3] ?? "").slice(0, MAX_ARGS_CHARS),
+			args: match[3] ?? "",
 		});
 	}
 	return processes;
