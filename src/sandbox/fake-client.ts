@@ -13,6 +13,8 @@ import {
 } from "./client.js";
 
 interface FakeProcess extends ProcessInfo {
+	ignoresTerm?: boolean;
+	immortal?: boolean;
 	sessionId: string;
 }
 
@@ -56,7 +58,11 @@ export interface FakeSandboxClient extends SandboxClient {
 	/** Adds a process; `startedAt` defaults to a fresh start time. */
 	addProcess(
 		name: string,
-		process: Omit<ProcessInfo, "startedAt"> & { startedAt?: string },
+		process: Omit<ProcessInfo, "startedAt"> & {
+			startedAt?: string;
+			ignoresTerm?: boolean;
+			immortal?: boolean;
+		},
 	): void;
 	/** The pid number is reused: any process holding it is gone and an unrelated one (new start time, `args` default "sleep 1", `pgid` default the pid) holds it now. */
 	reusePid(
@@ -148,7 +154,7 @@ export function createFakeSandboxClient(): FakeSandboxClient {
 		args: string[],
 		onlySession?: string,
 	) {
-		const [jobDir = "", budget = "", entry = ""] = args.slice(
+		const [jobDir = "", budget = "", entry = "", , attempt = ""] = args.slice(
 			args.indexOf("--") + 1,
 		);
 		const session = current(sandbox);
@@ -160,7 +166,7 @@ export function createFakeSandboxClient(): FakeSandboxClient {
 			return;
 		if (launchMode === "errorFile") {
 			sandbox.files.set(
-				`${jobDir}/launch-error`,
+				`${jobDir}/launch-error.${attempt}`,
 				enc.encode(launchTextSet ? launchLog : "flock is missing"),
 			);
 			return;
@@ -173,6 +179,10 @@ export function createFakeSandboxClient(): FakeSandboxClient {
 			process.args.split(" ").includes(jobDir),
 		);
 		if (held) return;
+		for (const name of ["status.json", "findings.json", "pid", "pid.tmp"])
+			sandbox.files.delete(`${jobDir}/${name}`);
+		for (const path of [...sandbox.files.keys()])
+			if (path.startsWith(`${jobDir}/launch-error`)) sandbox.files.delete(path);
 		const pid = sandbox.nextPid++;
 		sandbox.processes.push({
 			pid,
@@ -247,13 +257,16 @@ export function createFakeSandboxClient(): FakeSandboxClient {
 			const raw = args[args.length - 1] ?? "";
 			const byGroup = raw.startsWith("-");
 			const target = Math.abs(Number(raw));
-			const survives =
+			const survives = (process: FakeProcess) =>
 				killBehavior === "immortal" ||
-				(killBehavior === "ignoreTerm" && signal === "-TERM");
-			if (!survives)
-				sandbox.processes = sandbox.processes.filter((process) =>
-					byGroup ? process.pgid !== target : process.pid !== target,
-				);
+				process.immortal === true ||
+				((killBehavior === "ignoreTerm" || process.ignoresTerm === true) &&
+					signal === "-TERM");
+			sandbox.processes = sandbox.processes.filter(
+				(process) =>
+					survives(process) ||
+					(byGroup ? process.pgid !== target : process.pid !== target),
+			);
 			return done(0);
 		}
 		if (command.cmd === "test") {
@@ -267,6 +280,11 @@ export function createFakeSandboxClient(): FakeSandboxClient {
 			if (!file) return done(1, "", "No such file");
 			const hex = createHash("sha256").update(file).digest("hex");
 			return done(0, `${hex}  ${args[0]}\n`);
+		}
+		if (command.cmd === "rm") {
+			for (const path of args.filter((arg) => !arg.startsWith("-")))
+				sandbox.files.delete(path);
+			return done(0);
 		}
 		if (command.cmd === "mv") {
 			const [, from = "", to = ""] = args;
