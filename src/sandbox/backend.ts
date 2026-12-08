@@ -1,0 +1,839 @@
+import { createHash } from "node:crypto";
+import { dirname } from "node:path";
+import { z } from "zod";
+import type { KvClient } from "../feedback/kv.js";
+import { layoutFor } from "../materialize/paths.js";
+import {
+	type JobInput,
+	JobInputSchema,
+	type JobStatus,
+	JobStatusSchema,
+} from "../sandbox-job/protocol.js";
+import {
+	FileTooLargeError,
+	type SandboxClient,
+	SessionEndedError,
+	type SessionRef,
+} from "./client.js";
+import { newRunId } from "./run-id.js";
+import {
+	assertRepoId,
+	assertRunId,
+	jobDirOf,
+	jobProcesses,
+	jobsKey,
+	liveJobs,
+	readSbx,
+	SBX_INDEX,
+	type SbxRecord,
+	sessionOf,
+	slotKey,
+	stopCurrentSession,
+	TRANSITION_STALE_MS,
+	tryLock,
+	unlock,
+	writeSbx,
+} from "./sbx-state.js";
+
+const SLOT_TTL_SECONDS = 24 * 60 * 60;
+const ROTATE_AFTER_MS = 23 * 60 * 60_000;
+const EXTEND_EVERY_MS = 60_000;
+const LAUNCH_GRACE_MS = 30_000;
+const POLL_STEP_MS = 250;
+const MAX_STATUS_BYTES = 64 * 1024;
+const MAX_FINDINGS_BYTES = 4 * 1024 * 1024;
+const MAX_PID_BYTES = 32;
+const MAX_LAUNCH_ERROR_BYTES = 512;
+const LAUNCH_LOG_TAIL_BYTES = 2000;
+const PID_FILE = /^(\d{1,10})\n?$/;
+const SHA256_LINE = /^([0-9a-f]{64})\s/;
+
+/** Runs under `bash -c`, with `$1` the job dir, `$2` the budget in seconds, `$3`
+ * the entry script and `$4` the root. The flock on fd 9 is inherited by the job,
+ * so the lock is free exactly when the job has ended. The pid file appears by
+ * atomic rename right after the lock is taken and before the cancel check, so a
+ * canceller either sees the pid file or the wrapper sees the cancel marker.
+ * Missing tools leave `launch-error` instead of exiting quietly. */
+export const LAUNCH_WRAPPER = [
+	'JOBDIR="$1"; BUDGET="$2"; ENTRY="$3"; ROOT="$4"',
+	'exec 2>>"$JOBDIR/launch.log"',
+	'for tool in flock timeout node; do command -v "$tool" >/dev/null || { echo "$tool is missing" > "$JOBDIR/launch-error"; exit 127; }; done',
+	'exec 9>"$JOBDIR/lock"',
+	"flock -n 9 || exit 0",
+	'echo "$$" > "$JOBDIR/pid.tmp" && mv -f "$JOBDIR/pid.tmp" "$JOBDIR/pid"',
+	'[ -e "$JOBDIR/cancelled" ] && exit 0',
+	'exec 2>>"$JOBDIR/job.err"',
+	'exec timeout --kill-after=30s "$BUDGET"s node "$ENTRY" "$JOBDIR" "$ROOT"',
+].join("\n");
+
+/** Mirrors `resumeCleanup` in `local-backend.ts`. Arguments: the git cache, the
+ * lock dir, and the jobs, tmp and run dirs, all taken from `layoutFor`. A job
+ * can leave read-only directories or break the cache, so each step retries
+ * after `chmod -R u+rwX` and is verified by listing the directory (some `find` builds exit 0 after a failed delete), then falls back to `rm -rf --one-file-system`; a
+ * cache whose `git worktree prune` still fails is removed whole and rebuilt by
+ * the next job. Directories that do not exist yet are skipped. Exits non-zero
+ * only when something is still in the way afterwards. */
+export const RESUME_CLEANUP = [
+	'CACHE="$1"; LOCKS="$2"; JOBS="$3"; TMP="$4"; RUN="$5"; STATUS=0',
+	'unlock() { chmod -R u+rwX "$1" 2>/dev/null; }',
+	'empty() { [ -z "$(ls -A "$1" 2>/dev/null)" ]; }',
+	'wipe() { [ -d "$1" ] || return 0; find "$1" -mindepth 1 -delete 2>/dev/null; empty "$1" && return 0; unlock "$1"; find "$1" -mindepth 1 -delete 2>/dev/null; empty "$1" && return 0; rm -rf --one-file-system "$1"/* "$1"/.[!.]* "$1"/..?* 2>/dev/null || rm -rf "$1"/* "$1"/.[!.]* "$1"/..?* 2>/dev/null; empty "$1"; }',
+	'if [ -d "$CACHE" ]; then',
+	'  find "$CACHE" -name "*.lock" -type f -delete 2>/dev/null || { unlock "$CACHE"; find "$CACHE" -name "*.lock" -type f -delete 2>/dev/null; }',
+	'  if ! git -C "$CACHE" worktree prune 2>/dev/null; then unlock "$CACHE"; rm -rf --one-file-system "$CACHE" 2>/dev/null || rm -rf "$CACHE" 2>/dev/null; [ ! -e "$CACHE" ] || STATUS=1; fi',
+	"fi",
+	'for DIR in "$LOCKS" "$JOBS" "$TMP" "$RUN"; do wipe "$DIR" || STATUS=1; done',
+	'exit "$STATUS"',
+].join("\n");
+
+export interface RunInput {
+	runId: string;
+	repoId: number;
+	owner: string;
+	repo: string;
+	private: boolean;
+	prNumber: number;
+	defaultBranch: string;
+	baseSha: string;
+	headSha: string;
+	mergeBase: string | null;
+	trust: "trusted" | "untrusted";
+	trustedSha: string | null;
+	excludePaths: string[];
+}
+
+export const slotSchema = z.object({
+	runId: z.string(),
+	repoId: z.number(),
+	sandbox: z.string(),
+	sessionId: z.string(),
+	worktree: z.string(),
+	ephemeral: z.boolean(),
+});
+
+export const jobSchema = z.object({
+	runId: z.string(),
+	slot: slotSchema,
+	commandId: z.string().nullable(),
+	pid: z.number().int().nullable(),
+	startedAt: z.number(),
+});
+
+export type SlotRecord = z.infer<typeof slotSchema>;
+export type JobRecord = z.infer<typeof jobSchema>;
+
+export type SandboxEvent =
+	| {
+			type: "sandbox_acquire";
+			runId: string;
+			sandbox: string;
+			durationMs: number;
+	  }
+	| { type: "job_start"; runId: string; sandbox: string }
+	| { type: "job_end"; runId: string; sandbox: string }
+	| { type: "run_record_corrupt"; runId: string }
+	| { type: "sandbox_extend_failed"; runId: string; errorName: string }
+	| { type: "sandbox_reaped"; sandbox: string; idleMs: number }
+	| {
+			type: "sandbox_cleanup_failed";
+			sandbox: string;
+			exitCode: number | null;
+			detail: string;
+	  }
+	| { type: "sandbox_counter_reset_failed"; sandbox: string; errorName: string }
+	| { type: "sandbox_force_stopped"; sandbox: string; failures: number }
+	| {
+			type: "sandbox_sweep_failed";
+			sandbox: string;
+			errorName: string;
+			message: string;
+	  };
+
+export interface BackendDeps {
+	kv: KvClient;
+	client: SandboxClient;
+	clock(): number;
+	sleep(ms: number): Promise<void>;
+	emit?(event: SandboxEvent): void | Promise<void>;
+	root: string;
+	image?: string;
+	sessionTimeoutMs: number;
+	jobBudgetSeconds: number;
+	jobEntry: string;
+	bundle?: { content(): Promise<Uint8Array> };
+	waitMs?: number;
+	maxAttempts?: number;
+	killGraceMs?: number;
+	launchWaitMs?: number;
+	pidWaitMs?: number;
+}
+
+export class SandboxBusyError extends Error {
+	constructor(sandbox: string) {
+		super(`sandbox ${sandbox} is busy`);
+		this.name = "SandboxBusyError";
+	}
+}
+
+/** The job could not be started. The message carries the wrapper's launch log tail. */
+export class LaunchError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = "LaunchError";
+	}
+}
+
+const storedRunSchema = z.object({
+	slot: slotSchema,
+	job: jobSchema.optional(),
+	lastExtendedAt: z.number().optional(),
+});
+
+type StoredRun = z.infer<typeof storedRunSchema>;
+
+export const sandboxNameOf = (repoId: number) => `rb-${repoId}`;
+const refOf = (slot: SlotRecord): SessionRef => ({
+	sandbox: slot.sandbox,
+	sessionId: slot.sessionId,
+});
+const decode = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
+const MAX_LAUNCH_TEXT_CHARS = 500;
+/** Text from inside the sandbox, made safe for an error message or a log line:
+ * ANSI sequences and control characters removed, length capped. */
+export function sanitizeLaunchText(text: string): string {
+	let out = "";
+	for (let i = 0; i < text.length && out.length < MAX_LAUNCH_TEXT_CHARS; i++) {
+		const code = text.charCodeAt(i);
+		if (code === 0x1b) {
+			if (text[i + 1] === "[") {
+				i += 2;
+				while (
+					i < text.length &&
+					!(text.charCodeAt(i) >= 0x40 && text.charCodeAt(i) <= 0x7e)
+				)
+					i++;
+			} else i += 1;
+			continue;
+		}
+		const keep =
+			code === 9 || code === 10 || (code >= 32 && code < 127) || code > 159;
+		if (keep) out += text[i];
+	}
+	return out;
+}
+const sha256 = (bytes: Uint8Array) =>
+	createHash("sha256").update(bytes).digest("hex");
+
+/** Backend over Vercel Sandbox with its state in Redis. Every method is safe to
+ * re-enter with the same run id after a crash at any point. */
+export class SandboxBackend {
+	constructor(private readonly deps: BackendDeps) {}
+
+	private get waitMs() {
+		return this.deps.waitMs ?? 2000;
+	}
+
+	private async emit(event: SandboxEvent) {
+		try {
+			await this.deps.emit?.(event);
+		} catch (error) {
+			console.error("sandbox event sink failed", {
+				type: event.type,
+				error: error instanceof Error ? error.name : "Error",
+			});
+		}
+	}
+
+	private async loadRun(runId: string): Promise<StoredRun | null> {
+		const raw = await this.deps.kv.get(slotKey(runId));
+		if (raw === null) return null;
+		try {
+			const parsed = storedRunSchema.safeParse(JSON.parse(raw));
+			if (parsed.success) return parsed.data;
+		} catch {
+			await this.emit({ type: "run_record_corrupt", runId });
+			return null;
+		}
+		await this.emit({ type: "run_record_corrupt", runId });
+		return null;
+	}
+
+	private saveRun(run: StoredRun) {
+		return this.deps.kv.set(
+			slotKey(run.slot.runId),
+			JSON.stringify(run),
+			SLOT_TTL_SECONDS,
+		);
+	}
+
+	private async withSandboxLock<T>(
+		sandbox: string,
+		work: (token: string) => Promise<T | null>,
+	): Promise<T> {
+		const attempts = this.deps.maxAttempts ?? 30;
+		for (let attempt = 0; attempt < attempts; attempt++) {
+			const token = newRunId();
+			if (await tryLock(this.deps.kv, sandbox, token)) {
+				try {
+					const result = await work(token);
+					if (result !== null) return result;
+				} finally {
+					await unlock(this.deps.kv, sandbox, token);
+				}
+			}
+			await this.deps.sleep(this.waitMs);
+		}
+		throw new SandboxBusyError(sandbox);
+	}
+
+	private async stopQuietly(ref: SessionRef) {
+		try {
+			await this.deps.client.stop(ref);
+		} catch (error) {
+			console.error("could not stop a session after a failed start", {
+				error: error instanceof Error ? error.name : "Error",
+			});
+		}
+	}
+
+	private async resumeAndClean(
+		sandbox: string,
+		repoId: number,
+	): Promise<{ sessionId: string }> {
+		const { client, root } = this.deps;
+		const layout = layoutFor(root);
+		const info = await client.getOrCreate(sandbox, {
+			timeoutMs: this.deps.sessionTimeoutMs,
+			...(this.deps.image === undefined ? {} : { image: this.deps.image }),
+		});
+		const ref = { sandbox, sessionId: info.sessionId };
+		try {
+			const running = await client.listCommands(ref);
+			if (jobsRunning(running, layout.jobsDir))
+				return { sessionId: info.sessionId };
+			const cleaned = await client.run(ref, {
+				cmd: "bash",
+				args: [
+					"-c",
+					RESUME_CLEANUP,
+					"--",
+					layout.cacheDir(repoId),
+					layout.lockDir,
+					layout.jobsDir,
+					layout.tmpDir,
+					layout.runDir,
+				],
+			});
+			if (cleaned.exitCode !== 0)
+				await this.emit({
+					type: "sandbox_cleanup_failed",
+					sandbox,
+					exitCode: cleaned.exitCode,
+					detail: sanitizeLaunchText(cleaned.stderr),
+				});
+		} catch (error) {
+			await this.stopQuietly(ref);
+			throw error;
+		}
+		return { sessionId: info.sessionId };
+	}
+
+	private async startSession(
+		input: RunInput,
+		sandbox: string,
+		now: number,
+		record: SbxRecord,
+		write: (next: SbxRecord) => Promise<void>,
+	): Promise<SbxRecord> {
+		await write({ ...record, state: "starting", updatedAt: now });
+		let started: { sessionId: string };
+		try {
+			started = await this.resumeAndClean(sandbox, input.repoId);
+		} catch (error) {
+			try {
+				await write({ ...record, state: "stopped", updatedAt: now });
+			} catch (writeError) {
+				if (error instanceof Error && error.cause === undefined)
+					error.cause = writeError;
+			}
+			throw error;
+		}
+		return {
+			...record,
+			state: "running",
+			sessionId: started.sessionId,
+			sessionStartedAt: now,
+			updatedAt: now,
+			lastJobEnd: now,
+		};
+	}
+
+	/** Admission under the sandbox lock. Null means "wait and retry". */
+	private async admit(
+		input: RunInput,
+		sandbox: string,
+		token: string,
+	): Promise<SlotRecord | null> {
+		const { kv, client, clock, root } = this.deps;
+		const now = clock();
+		const seconds = Math.floor(now / 1000);
+		await kv.zadd(SBX_INDEX, seconds, sandbox);
+		let record: SbxRecord = (await readSbx(kv, sandbox)) ?? {
+			state: "stopped",
+			updatedAt: now,
+		};
+		const write = (next: SbxRecord) => writeSbx(kv, sandbox, token, next);
+
+		if (
+			record.state === "starting" ||
+			record.state === "stopping" ||
+			record.state === "maintenance"
+		) {
+			if (now - record.updatedAt <= TRANSITION_STALE_MS) return null;
+			record = { ...record, state: "stopped", updatedAt: now };
+		}
+
+		if (record.state === "running" || record.state === "draining") {
+			const current = await client.currentSession(sandbox);
+			const sameSession =
+				current?.status === "running" && current.sessionId === record.sessionId;
+			if (!sameSession) {
+				record = { ...record, state: "stopped", updatedAt: now };
+			} else {
+				const due = now - (record.sessionStartedAt ?? now) >= ROTATE_AFTER_MS;
+				if (record.state === "draining" || due) {
+					const live = await liveJobs(this.deps, sandbox, record);
+					if (live.length > 0) {
+						if (record.state !== "draining")
+							await write({ ...record, state: "draining", updatedAt: now });
+						return null;
+					}
+					await stopCurrentSession(client, sandbox);
+					record = { ...record, state: "stopped", updatedAt: now };
+				}
+			}
+		}
+
+		record =
+			record.state === "running"
+				? { ...record, lastJobEnd: now }
+				: await this.startSession(input, sandbox, now, record, write);
+		await kv.zadd(jobsKey(sandbox), seconds, input.runId);
+		await write(record);
+		return {
+			runId: input.runId,
+			repoId: input.repoId,
+			sandbox,
+			sessionId: sessionOf(record),
+			worktree: `${root}/wt/${input.repoId}`,
+			ephemeral: false,
+		};
+	}
+
+	/** Admits the run to its repo's sandbox, creating or resuming it. Returns the
+	 * existing slot when the run already has one. */
+	async acquireSlot(input: RunInput): Promise<SlotRecord> {
+		assertRunId(input.runId);
+		assertRepoId(input.repoId);
+		if (input.trust !== "trusted")
+			throw new Error("untrusted runs do not use a persistent sandbox slot");
+		const existing = await this.loadRun(input.runId);
+		if (existing) return existing.slot;
+		const sandbox = sandboxNameOf(input.repoId);
+		const started = this.deps.clock();
+		const slot = await this.withSandboxLock(sandbox, (token) =>
+			this.admit(input, sandbox, token),
+		);
+		await this.saveRun({ slot });
+		await this.emit({
+			type: "sandbox_acquire",
+			runId: input.runId,
+			sandbox,
+			durationMs: this.deps.clock() - started,
+		});
+		return slot;
+	}
+
+	private async readPid(ref: SessionRef, jobDir: string) {
+		let bytes: Uint8Array | null;
+		try {
+			bytes = await this.deps.client.readFile(
+				ref,
+				`${jobDir}/pid`,
+				MAX_PID_BYTES,
+			);
+		} catch (error) {
+			if (error instanceof FileTooLargeError) return null;
+			throw error;
+		}
+		if (bytes === null) return null;
+		const match = PID_FILE.exec(decode(bytes));
+		return match ? Number(match[1]) : null;
+	}
+
+	private async runChecked(
+		ref: SessionRef,
+		cmd: string,
+		args: string[],
+		what: string,
+	) {
+		const result = await this.deps.client.run(ref, { cmd, args });
+		if (result.exitCode !== 0)
+			throw new LaunchError(
+				`${what} exited with ${result.exitCode}: ${sanitizeLaunchText(result.stderr)}`,
+			);
+		return result;
+	}
+
+	/** Installs the job bundle when the file on the sandbox is missing or its
+	 * sha256 differs. The check detects a stale or corrupt bundle; it is not a
+	 * boundary against a hostile job that rewrites the file while another job
+	 * runs. */
+	private async ensureBundle(ref: SessionRef) {
+		const { bundle, client, jobEntry } = this.deps;
+		if (!bundle) return;
+		const content = await bundle.content();
+		const present = await client.run(ref, {
+			cmd: "sha256sum",
+			args: [jobEntry],
+		});
+		const actual =
+			present.exitCode === 0
+				? SHA256_LINE.exec(present.stdout)?.[1]
+				: undefined;
+		if (actual === sha256(content)) return;
+		const staged = `${jobEntry}.${newRunId()}.tmp`;
+		await this.runChecked(
+			ref,
+			"mkdir",
+			["-p", dirname(jobEntry)],
+			"mkdir for the job bundle",
+		);
+		await client.writeFiles(ref, [{ path: staged, content }]);
+		await this.runChecked(
+			ref,
+			"mv",
+			["-f", staged, jobEntry],
+			"bundle install",
+		);
+	}
+
+	private async awaitLaunch(ref: SessionRef, jobDir: string) {
+		const { client, clock, sleep } = this.deps;
+		const waitMs = this.deps.launchWaitMs ?? 10_000;
+		const deadline = clock() + waitMs;
+		for (;;) {
+			const launchError = await client.readFile(
+				ref,
+				`${jobDir}/launch-error`,
+				MAX_LAUNCH_ERROR_BYTES,
+			);
+			if (launchError !== null)
+				throw new LaunchError(
+					`launch failed: ${sanitizeLaunchText(decode(launchError))}`,
+				);
+			if ((await this.readPid(ref, jobDir)) !== null) return;
+			if (jobProcesses(await client.listCommands(ref), jobDir).length > 0)
+				return;
+			if (clock() >= deadline) break;
+			await sleep(POLL_STEP_MS);
+		}
+		const log = await client.run(ref, {
+			cmd: "tail",
+			args: ["-c", String(LAUNCH_LOG_TAIL_BYTES), `${jobDir}/launch.log`],
+		});
+		throw new LaunchError(
+			`job did not start within ${waitMs}ms; launch log (tail exit ${log.exitCode}): ${sanitizeLaunchText(log.stdout)}`,
+		);
+	}
+
+	/** Writes `input.json` and launches the job detached. Adopts a job whose pid
+	 * file names a process and never relaunches one that already ran. Relaunches
+	 * when the pid file is absent or unparseable (the wrapper's flock makes a
+	 * racing duplicate exit at once), resetting `startedAt`, and throws a
+	 * LaunchError with the launch log when no pid file or job process appears. */
+	async startJob(slot: SlotRecord, input: JobInput): Promise<JobRecord> {
+		assertRunId(slot.runId);
+		const parsed = JobInputSchema.parse(input);
+		if (parsed.runId !== slot.runId) throw new Error("run id mismatch");
+		const { client, root, clock } = this.deps;
+		const ref = refOf(slot);
+		const jobDir = jobDirOf(root, slot.runId);
+		const run = (await this.loadRun(slot.runId)) ?? { slot };
+		const pid = await this.readPid(ref, jobDir);
+		if (pid !== null) {
+			const job = run.job ?? {
+				runId: slot.runId,
+				slot,
+				commandId: null,
+				pid,
+				startedAt: clock(),
+			};
+			await this.saveRun({ ...run, job: { ...job, pid } });
+			return { ...job, pid };
+		}
+		await this.ensureBundle(ref);
+		await this.runChecked(
+			ref,
+			"mkdir",
+			["-p", jobDir],
+			"mkdir for the job dir",
+		);
+		await client.writeFiles(ref, [
+			{ path: `${jobDir}/input.json`, content: JSON.stringify(parsed) },
+		]);
+		await this.runChecked(
+			ref,
+			"test",
+			["-s", `${jobDir}/input.json`],
+			"input.json check",
+		);
+		const launched = await client.run(ref, {
+			cmd: "setsid",
+			args: [
+				"bash",
+				"-c",
+				LAUNCH_WRAPPER,
+				"--",
+				jobDir,
+				String(this.deps.jobBudgetSeconds),
+				this.deps.jobEntry,
+				root,
+			],
+			detached: true,
+		});
+		await this.awaitLaunch(ref, jobDir);
+		const job: JobRecord = {
+			runId: slot.runId,
+			slot,
+			commandId: launched.commandId,
+			pid: await this.readPid(ref, jobDir),
+			startedAt: clock(),
+		};
+		await this.saveRun({ ...run, job });
+		await this.emit({
+			type: "job_start",
+			runId: slot.runId,
+			sandbox: slot.sandbox,
+		});
+		return job;
+	}
+
+	private async heartbeat(job: JobRecord) {
+		const { kv, client, clock } = this.deps;
+		const now = clock();
+		await kv.zadd(jobsKey(job.slot.sandbox), Math.floor(now / 1000), job.runId);
+		const run = await this.loadRun(job.runId);
+		if (now - (run?.lastExtendedAt ?? 0) < EXTEND_EVERY_MS) return;
+		try {
+			await client.extendTimeout(refOf(job.slot), EXTEND_EVERY_MS);
+			if (run) await this.saveRun({ ...run, lastExtendedAt: now });
+		} catch (error) {
+			await this.emit({
+				type: "sandbox_extend_failed",
+				runId: job.runId,
+				errorName: error instanceof Error ? error.name : "Error",
+			});
+		}
+	}
+
+	private failed(job: JobRecord, error: string): JobStatus {
+		const now = new Date(this.deps.clock()).toISOString();
+		return {
+			state: "failed",
+			startedAt: new Date(job.startedAt).toISOString(),
+			updatedAt: now,
+			error,
+		};
+	}
+
+	private running(job: JobRecord): JobStatus {
+		return {
+			state: "running",
+			startedAt: new Date(job.startedAt).toISOString(),
+			updatedAt: new Date(this.deps.clock()).toISOString(),
+		};
+	}
+
+	/** Reads `status.json` and process liveness. A status file that fails the
+	 * schema is a failed job with a short reason. A missing status while the
+	 * process lives means running, and a dead process with no final status means
+	 * failed. A lost session is a failed job, never a resume. */
+	async pollJob(job: JobRecord): Promise<JobStatus> {
+		assertRunId(job.runId);
+		const { client, root, clock } = this.deps;
+		const ref = refOf(job.slot);
+		const jobDir = jobDirOf(root, job.runId);
+		try {
+			let raw: Uint8Array | null;
+			try {
+				raw = await client.readFile(
+					ref,
+					`${jobDir}/status.json`,
+					MAX_STATUS_BYTES,
+				);
+			} catch (error) {
+				if (error instanceof FileTooLargeError)
+					return this.failed(job, "status.json is too large");
+				throw error;
+			}
+			let status: JobStatus | null = null;
+			if (raw !== null) {
+				let json: unknown;
+				try {
+					json = JSON.parse(decode(raw));
+				} catch {
+					return this.failed(job, "invalid status.json: not JSON");
+				}
+				const parsed = JobStatusSchema.safeParse(json);
+				if (!parsed.success)
+					return this.failed(
+						job,
+						`invalid status.json: ${parsed.error.issues
+							.map((issue) => issue.path.join(".") || "(root)")
+							.join(", ")
+							.slice(0, 200)}`,
+					);
+				status = parsed.data;
+			}
+			if (status && status.state !== "running") return status;
+			const alive =
+				jobProcesses(
+					await client.listCommands(ref),
+					jobDir,
+					job.pid ?? undefined,
+				).length > 0;
+			if (alive) {
+				await this.heartbeat(job);
+				return status ?? this.running(job);
+			}
+			if (
+				!status &&
+				job.pid === null &&
+				clock() - job.startedAt < LAUNCH_GRACE_MS &&
+				(await this.readPid(ref, jobDir)) === null
+			)
+				return this.running(job);
+			return this.failed(job, "job exited without a final status");
+		} catch (error) {
+			if (error instanceof SessionEndedError)
+				return this.failed(job, "sandbox session ended");
+			throw error;
+		}
+	}
+
+	/** The bytes of `findings.json`. They are untrusted: the validator parses them. */
+	async collect(job: JobRecord): Promise<Uint8Array> {
+		assertRunId(job.runId);
+		const bytes = await this.deps.client.readFile(
+			refOf(job.slot),
+			`${jobDirOf(this.deps.root, job.runId)}/findings.json`,
+			MAX_FINDINGS_BYTES,
+		);
+		if (bytes === null) throw new Error("findings.json is missing");
+		return bytes;
+	}
+
+	/** Marks the job cancelled so a launch still in flight exits, then kills the
+	 * job's processes and confirms they are gone. The pid file is written by the
+	 * job's own sandbox, so it is never used to pick or filter processes: the
+	 * recorded `job.pid` is trusted when set, and otherwise processes are matched
+	 * by the job dir token. A process group of 0 or 1 is never signalled; such a
+	 * process is signalled by its own pid. With no pid on record it waits briefly
+	 * for one to appear. A session that already ended has nothing to kill. */
+	async cancelJob(job: JobRecord): Promise<void> {
+		assertRunId(job.runId);
+		const { client, root, clock, sleep } = this.deps;
+		const ref = refOf(job.slot);
+		const jobDir = jobDirOf(root, job.runId);
+		try {
+			await this.runChecked(ref, "mkdir", ["-p", jobDir], "mkdir for cancel");
+			await client.writeFiles(ref, [
+				{ path: `${jobDir}/cancelled`, content: "1" },
+			]);
+			const find = async () =>
+				jobProcesses(
+					await client.listCommands(ref),
+					jobDir,
+					job.pid ?? undefined,
+				);
+			let processes = await find();
+			if (processes.length === 0 && job.pid === null) {
+				const deadline = clock() + (this.deps.pidWaitMs ?? 1000);
+				while (clock() < deadline) {
+					await sleep(POLL_STEP_MS);
+					processes = await find();
+					if (
+						processes.length > 0 ||
+						(await this.readPid(ref, jobDir)) !== null
+					)
+						break;
+				}
+			}
+			if (processes.length === 0) return;
+			for (const signal of ["-TERM", "-KILL"]) {
+				for (const target of signalTargets(processes))
+					await client.run(ref, {
+						cmd: "kill",
+						args: [signal, "--", target],
+					});
+				const deadline = clock() + (this.deps.killGraceMs ?? 10_000);
+				do {
+					processes = await find();
+					if (processes.length === 0) return;
+					await sleep(500);
+				} while (clock() < deadline);
+			}
+			throw new Error(`job ${job.runId} did not exit after SIGKILL`);
+		} catch (error) {
+			if (!(error instanceof SessionEndedError)) throw error;
+		}
+	}
+
+	/** Compensation: always cancels (from a synthetic job when the run record is
+	 * missing or corrupt), drops the run from the sandbox's job set and stamps
+	 * `last_job_end`. Safe to call again. */
+	async releaseSlot(slot: SlotRecord): Promise<void> {
+		assertRunId(slot.runId);
+		const { kv, clock } = this.deps;
+		const run = await this.loadRun(slot.runId);
+		await this.cancelJob(
+			run?.job ?? {
+				runId: slot.runId,
+				slot,
+				commandId: null,
+				pid: null,
+				startedAt: clock(),
+			},
+		);
+		await this.withSandboxLock(slot.sandbox, async (token) => {
+			await kv.zrem(jobsKey(slot.sandbox), slot.runId);
+			const record = await readSbx(kv, slot.sandbox);
+			if (record)
+				await writeSbx(kv, slot.sandbox, token, {
+					...record,
+					lastJobEnd: clock(),
+				});
+			return true;
+		});
+		await kv.del(slotKey(slot.runId));
+		await this.emit({
+			type: "job_end",
+			runId: slot.runId,
+			sandbox: slot.sandbox,
+		});
+	}
+}
+
+function signalTargets(processes: { pid: number; pgid: number }[]): string[] {
+	const targets = new Set<string>();
+	for (const { pid, pgid } of processes) {
+		if (pgid > 1) targets.add(`-${pgid}`);
+		else if (pid > 1) targets.add(String(pid));
+	}
+	return [...targets];
+}
+
+function jobsRunning(commands: { args: string }[], jobsDir: string): boolean {
+	return commands.some((command) => command.args.includes(`${jobsDir}/`));
+}
