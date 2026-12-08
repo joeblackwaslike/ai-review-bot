@@ -207,11 +207,24 @@ describe.each(backends)("kv scripts ($name)", ({ enabled, make }) => {
 			expect(await kv.get(k)).toBe("2");
 		});
 
+		it("INCR_WITH_TTL refuses a stored value that is not an integer and leaves it", async () => {
+			const kv = make();
+			const k = key();
+			await kv.set(k, "abc", 100);
+
+			await expect(kv.eval(INCR_WITH_TTL, [k], ["100"])).rejects.toThrow();
+
+			expect(await kv.get(k)).toBe("abc");
+		});
+
 		it.each([
 			"0",
 			"-1",
 			"1.5",
 			"abc",
+			"4294967296",
+			"99999999999999999999",
+			"9223372036854775807",
 		])("INCR_WITH_TTL rejects the TTL %s and leaves the counter alone", async (ttl) => {
 			const kv = make();
 			const k = key();

@@ -10,6 +10,7 @@ import {
 	type ProcessInfo,
 	type SandboxClient,
 	SessionEndedError,
+	SessionNotReadyError,
 } from "./client.js";
 
 export const SBX_INDEX = "sbx-index";
@@ -18,6 +19,8 @@ export const HEARTBEAT_STALE_MS = 3 * 60_000;
 export const TRANSITION_STALE_MS = 5 * 60_000;
 const SBX_TTL_SECONDS = 30 * 24 * 60 * 60;
 const MAX_RUN_ID_CHARS = 128;
+const PENDING_POLL_MS = 500;
+const PENDING_WAIT_MS = 30_000;
 const DEFAULT_SANDBOX_ROOT = "/vercel/sandbox/rb";
 
 export const sbxKey = (sandbox: string) => `sbx:${sandbox}`;
@@ -25,12 +28,22 @@ export const jobsKey = (sandbox: string) => `jobs:${sandbox}`;
 export const lockKey = (sandbox: string) => `lock:sbx:${sandbox}`;
 export const sweepFailKey = (sandbox: string) => `sweepfail:${sandbox}`;
 export const slotKey = (runId: string) => `run-slot:${runId}`;
+/** Process args reach us as one flattened string, so a job dir token can only
+ * be matched when the root has no whitespace. The root must also be absolute. */
+export function assertSandboxRoot(root: string): string {
+	if (!/^\/\S*$/.test(root))
+		throw new Error(
+			`invalid sandbox root ${JSON.stringify(root)}: it must be absolute and contain no whitespace`,
+		);
+	return root;
+}
+
 export const jobDirOf = (root: string, runId: string) =>
-	layoutFor(root).jobDir(runId);
+	layoutFor(assertSandboxRoot(root)).jobDir(runId);
 
 /** The sandbox filesystem root the job layer works under. One source for the backend wiring and the reaper. */
 export const sandboxRoot = (): string =>
-	process.env.SANDBOX_ROOT || DEFAULT_SANDBOX_ROOT;
+	assertSandboxRoot(process.env.SANDBOX_ROOT || DEFAULT_SANDBOX_ROOT);
 
 const isRunId = (runId: string) =>
 	RUN_ID_RE.test(runId) &&
@@ -144,8 +157,23 @@ export async function unlock(
 export async function stopCurrentSession(
 	client: SandboxClient,
 	sandbox: string,
+	options: { sleep?: (ms: number) => Promise<void>; waitMs?: number } = {},
 ): Promise<void> {
-	const current = await client.currentSession(sandbox);
+	const sleep =
+		options.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
+	const attempts = Math.ceil(
+		(options.waitMs ?? PENDING_WAIT_MS) / PENDING_POLL_MS,
+	);
+	let current = await client.currentSession(sandbox);
+	for (let attempt = 0; current?.status === "pending"; attempt++) {
+		if (attempt >= attempts)
+			throw new SessionNotReadyError({
+				sandbox,
+				sessionId: current.sessionId,
+			});
+		await sleep(PENDING_POLL_MS);
+		current = await client.currentSession(sandbox);
+	}
 	if (!current || current.status === "ended") return;
 	try {
 		await client.stop({ sandbox, sessionId: current.sessionId });
@@ -205,16 +233,19 @@ export async function liveJobs(
 	const stale = await kv.zrangebyscore(jobsKey(sandbox), "-inf", `(${cutoff}`);
 	const fresh = await kv.zrangebyscore(jobsKey(sandbox), cutoff, "+inf");
 	if (stale.length === 0 || options.ignoreStaleProcesses) return fresh;
-	let commands: ProcessInfo[] = [];
-	if (record?.sessionId) {
-		try {
-			commands = await client.listCommands({
-				sandbox,
-				sessionId: record.sessionId,
-			});
-		} catch (error) {
-			if (!(error instanceof SessionEndedError)) throw error;
-		}
+	const unknown = () => [...new Set([...fresh, ...stale])];
+	if (!record?.sessionId) return unknown();
+	const current = await client.currentSession(sandbox);
+	if (!current || current.status !== "running") return unknown();
+	let commands: ProcessInfo[];
+	try {
+		commands = await client.listCommands({
+			sandbox,
+			sessionId: current.sessionId,
+		});
+	} catch (error) {
+		if (error instanceof SessionEndedError) return unknown();
+		throw error;
 	}
 	const refreshed = new Set(await freshJobs(kv, sandbox, clock()));
 	const live = [...new Set([...fresh, ...refreshed])];

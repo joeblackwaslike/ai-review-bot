@@ -81,7 +81,11 @@ export function runFakeScript(
 		}
 		case INCR_WITH_TTL: {
 			assertScriptTtl(args[0]);
-			const next = Number(ops.get(key) ?? 0) + 1;
+			if (Number(args[0]) > 4294967295) throw new Error("ERR invalid TTL");
+			const stored = ops.get(key);
+			if (stored !== null && !/^-?\d+$/.test(stored))
+				throw new Error("ERR value is not an integer or out of range");
+			const next = Number(stored ?? 0) + 1;
 			ops.set(key, String(next), Number(args[0]));
 			return next;
 		}

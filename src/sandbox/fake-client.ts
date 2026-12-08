@@ -8,6 +8,7 @@ import {
 	type SandboxClient,
 	SessionEndedError,
 	type SessionInfo,
+	SessionNotReadyError,
 	type SessionRef,
 } from "./client.js";
 
@@ -20,7 +21,7 @@ interface FakeSandbox {
 	files: Map<string, Uint8Array>;
 	processes: FakeProcess[];
 	pendingFiles: [string, Uint8Array][];
-	deferredLaunches: string[][];
+	deferredLaunches: { args: string[]; sessionId: string }[];
 	nextPid: number;
 }
 
@@ -54,11 +55,13 @@ export interface FakeSandboxClient extends SandboxClient {
 	hangStop(hang: boolean): void;
 	/** A sandbox's current session reports itself as another id (a platform wake). */
 	wakeSession(name: string): SessionInfo;
+	/** `currentSession` reports the session as pending for the next `polls` calls, and pinned calls refuse it meanwhile. */
+	holdPending(name: string, polls: number): void;
 }
 
 const enc = new TextEncoder();
 const bytesOf = (content: string | Uint8Array) =>
-	typeof content === "string" ? enc.encode(content) : content;
+	typeof content === "string" ? enc.encode(content) : new Uint8Array(content);
 
 /** In-memory SandboxClient. Files outlive a session the way a snapshot does,
  * processes do not, and a detached launch behaves like the real wrapper script:
@@ -80,6 +83,7 @@ export function createFakeSandboxClient(): FakeSandboxClient {
 	let launchTextSet = false;
 	let psOutput: "normal" | "empty" = "normal";
 	let hangingStop = false;
+	const pending = new Map<string, number>();
 
 	const current = (sandbox: FakeSandbox) =>
 		sandbox.sessions[sandbox.sessions.length - 1];
@@ -100,6 +104,8 @@ export function createFakeSandboxClient(): FakeSandboxClient {
 			!session.running
 		)
 			throw new SessionEndedError(ref);
+		if ((pending.get(ref.sandbox) ?? 0) > 0)
+			throw new SessionNotReadyError(ref);
 		return sandbox;
 	}
 
@@ -117,12 +123,21 @@ export function createFakeSandboxClient(): FakeSandboxClient {
 		sandbox.pendingFiles = [];
 	}
 
-	function execLaunch(sandbox: FakeSandbox, args: string[]) {
+	function execLaunch(
+		sandbox: FakeSandbox,
+		args: string[],
+		onlySession?: string,
+	) {
 		const [jobDir = "", budget = "", entry = ""] = args.slice(
 			args.indexOf("--") + 1,
 		);
 		const session = current(sandbox);
 		if (!session) return;
+		if (
+			onlySession !== undefined &&
+			(session.id !== onlySession || !session.running)
+		)
+			return;
 		if (launchMode === "errorFile") {
 			sandbox.files.set(
 				`${jobDir}/launch-error`,
@@ -156,7 +171,11 @@ export function createFakeSandboxClient(): FakeSandboxClient {
 	}
 
 	function launch(sandbox: FakeSandbox, args: string[]): CommandOutcome {
-		if (deferLaunch) sandbox.deferredLaunches.push(args);
+		if (deferLaunch)
+			sandbox.deferredLaunches.push({
+				args,
+				sessionId: current(sandbox)?.id ?? "",
+			});
 		else execLaunch(sandbox, args);
 		return {
 			commandId: `cmd-${sandbox.nextPid}`,
@@ -248,6 +267,11 @@ export function createFakeSandboxClient(): FakeSandboxClient {
 			const sandbox = sandboxes.get(name);
 			const session = sandbox && current(sandbox);
 			if (!session) return null;
+			const left = pending.get(name) ?? 0;
+			if (left > 0) {
+				pending.set(name, left - 1);
+				return { sandbox: name, sessionId: session.id, status: "pending" };
+			}
 			return {
 				sandbox: name,
 				sessionId: session.id,
@@ -272,7 +296,7 @@ export function createFakeSandboxClient(): FakeSandboxClient {
 			if (!content) return null;
 			if (content.length > maxBytes)
 				throw new FileTooLargeError(path, maxBytes);
-			return content;
+			return new Uint8Array(content);
 		},
 		async stop(ref) {
 			const sandbox = pinned(ref);
@@ -289,6 +313,11 @@ export function createFakeSandboxClient(): FakeSandboxClient {
 		async listCommands(ref) {
 			const sandbox = pinned(ref);
 			if (listFailure) throw listFailure;
+			const psFailure = failures.get("ps");
+			if (psFailure)
+				throw new Error(
+					`ps exited with ${psFailure.exitCode}: ${psFailure.stderr}`,
+				);
 			const listed = [
 				{ pid: 1, pgid: 1, args: "init" },
 				...sandbox.processes.map(({ pid, pgid, args }) => ({
@@ -342,7 +371,8 @@ export function createFakeSandboxClient(): FakeSandboxClient {
 			if (!sandbox) return;
 			const queued = sandbox.deferredLaunches;
 			sandbox.deferredLaunches = [];
-			for (const args of queued) execLaunch(sandbox, args);
+			for (const { args, sessionId } of queued)
+				execLaunch(sandbox, args, sessionId);
 		},
 		setKillBehavior(behavior) {
 			killBehavior = behavior;
@@ -372,7 +402,11 @@ export function createFakeSandboxClient(): FakeSandboxClient {
 		wakeSession(name) {
 			const sandbox = sandboxes.get(name);
 			if (!sandbox) throw new Error("no such sandbox");
+			endCurrent(sandbox);
 			return newSession(name, sandbox);
+		},
+		holdPending(name, polls) {
+			pending.set(name, polls);
 		},
 	};
 }

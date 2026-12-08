@@ -6,7 +6,7 @@ import {
 	type Session,
 } from "@vercel/sandbox";
 
-const MAX_OUTPUT_CHARS = 1_000_000;
+const MAX_OUTPUT_BYTES = 1_000_000;
 const MAX_PROCESS_LINES = 5000;
 const PS_LINE = /^\s*(\d{1,10})\s+(\d{1,10})\s+(.*)$/;
 const SNAPSHOT_EXPIRATION_MS = 90 * 24 * 60 * 60 * 1000;
@@ -84,6 +84,14 @@ export class ProcessListTooLargeError extends Error {
 	constructor() {
 		super("process list too large");
 		this.name = "ProcessListTooLargeError";
+	}
+}
+
+/** A command printed more than the output cap, so the part we read is not its output. */
+export class CommandOutputTooLargeError extends Error {
+	constructor(readonly maxBytes: number) {
+		super(`command output is larger than ${maxBytes} bytes`);
+		this.name = "CommandOutputTooLargeError";
 	}
 }
 
@@ -193,18 +201,22 @@ async function pinned(ref: SessionRef): Promise<Session> {
 	return session;
 }
 
-async function boundedOutput(command: Command, maxChars: number) {
+/** Reads a finished command's output through the log stream. The cap counts
+ * bytes across both streams together. Past it, reading stops and `truncated`
+ * is set; the text read so far is not the whole output. */
+async function boundedOutput(command: Command, maxBytes: number) {
 	const out = { stdout: "", stderr: "", truncated: false };
+	let total = 0;
 	const logs = command.logs();
 	try {
 		for await (const line of logs) {
-			const stream = line.stream === "stdout" ? "stdout" : "stderr";
-			const room = maxChars - out[stream].length;
-			out[stream] += line.data.slice(0, Math.max(room, 0));
-			if (line.data.length > room) {
+			total += Buffer.byteLength(line.data);
+			if (total > maxBytes) {
 				out.truncated = true;
 				break;
 			}
+			if (line.stream === "stdout") out.stdout += line.data;
+			else out.stderr += line.data;
 		}
 	} finally {
 		logs.close();
@@ -243,7 +255,7 @@ export function createVercelSandboxClient(
 			};
 		}
 		const finished = await session.runCommand(params);
-		const output = await boundedOutput(finished, MAX_OUTPUT_CHARS);
+		const output = await boundedOutput(finished, MAX_OUTPUT_BYTES);
 		return {
 			commandId: finished.cmdId,
 			exitCode: finished.exitCode,
@@ -289,10 +301,8 @@ export function createVercelSandboxClient(
 			}
 		},
 		async run(ref, command) {
-			const { truncated: _truncated, ...outcome } = await runChecked(
-				ref,
-				command,
-			);
+			const { truncated, ...outcome } = await runChecked(ref, command);
+			if (truncated) throw new CommandOutputTooLargeError(MAX_OUTPUT_BYTES);
 			return outcome;
 		},
 		async writeFiles(ref, files) {

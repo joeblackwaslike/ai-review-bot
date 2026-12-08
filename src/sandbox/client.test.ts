@@ -1,6 +1,7 @@
 import { Readable } from "node:stream";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+	CommandOutputTooLargeError,
 	createVercelSandboxClient,
 	FileTooLargeError,
 	ProcessListTooLargeError,
@@ -26,9 +27,12 @@ const { APIError } = await import("@vercel/sandbox");
 const REF = { sandbox: "rb-1", sessionId: "s1" };
 
 function logs(lines: { stream: string; data: string }[]) {
-	const state = { closed: false };
+	const state = { closed: false, consumed: 0 };
 	const generator = (async function* () {
-		for (const line of lines) yield line;
+		for (const line of lines) {
+			state.consumed += 1;
+			yield line;
+		}
 	})();
 	return Object.assign(generator, {
 		close() {
@@ -148,6 +152,9 @@ describe("getOrCreate", () => {
 
 		expect(info.status).toBe("running");
 		expect(sleep).toHaveBeenCalledTimes(2);
+		expect(sdk.get).toHaveBeenCalledTimes(2);
+		expect(sdk.get).toHaveBeenNthCalledWith(1, { name: "rb-1", resume: false });
+		expect(sdk.get).toHaveBeenNthCalledWith(2, { name: "rb-1", resume: false });
 	});
 
 	it("gives up on a session that stays pending", async () => {
@@ -156,16 +163,22 @@ describe("getOrCreate", () => {
 		);
 		sdk.get.mockResolvedValue(sandboxOf(session({ status: "pending" })));
 		let clock = 0;
+		const slept: number[] = [];
 
 		await expect(
 			createVercelSandboxClient({
 				sleep: async (ms) => {
+					slept.push(ms);
 					clock += ms;
 				},
 				now: () => clock,
 				readyTimeoutMs: 1000,
 			}).getOrCreate("rb-1", { timeoutMs: 1 }),
 		).rejects.toBeInstanceOf(SessionNotReadyError);
+
+		expect(clock).toBeGreaterThanOrEqual(1000);
+		expect(slept.length).toBeGreaterThan(1);
+		expect(sdk.get.mock.calls.length).toBeGreaterThan(1);
 	});
 
 	it("throws when the session ended instead of resuming", async () => {
@@ -323,19 +336,58 @@ describe("run", () => {
 		expect(logs).not.toHaveBeenCalled();
 	});
 
-	it("stops reading output at the cap and closes the stream", async () => {
+	const runWith = (output: ReturnType<typeof finished>) => {
+		sdk.get.mockResolvedValue(
+			sandboxOf(session({ runCommand: vi.fn().mockResolvedValue(output) })),
+		);
+		return createVercelSandboxClient().run(REF, { cmd: "ls" });
+	};
+
+	it("throws instead of returning truncated output, and stops reading at the cap", async () => {
 		const output = finished([
 			{ stream: "stdout", data: "x".repeat(1_500_000) },
 			{ stream: "stdout", data: "never read" },
 		]);
-		sdk.get.mockResolvedValue(
-			sandboxOf(session({ runCommand: vi.fn().mockResolvedValue(output) })),
+
+		await expect(runWith(output)).rejects.toBeInstanceOf(
+			CommandOutputTooLargeError,
 		);
 
-		const result = await createVercelSandboxClient().run(REF, { cmd: "ls" });
-
-		expect(result.stdout).toHaveLength(1_000_000);
+		expect(output.output.state.consumed).toBe(1);
 		expect(output.output.state.closed).toBe(true);
+	});
+
+	it("counts bytes, not characters: multibyte text over the cap is rejected", async () => {
+		const output = finished([
+			{ stream: "stdout", data: "\u00e9".repeat(600_000) },
+		]);
+
+		await expect(runWith(output)).rejects.toBeInstanceOf(
+			CommandOutputTooLargeError,
+		);
+	});
+
+	it("counts both streams together against one cap", async () => {
+		const output = finished([
+			{ stream: "stdout", data: "a".repeat(600_000) },
+			{ stream: "stderr", data: "b".repeat(600_000) },
+		]);
+
+		await expect(runWith(output)).rejects.toBeInstanceOf(
+			CommandOutputTooLargeError,
+		);
+	});
+
+	it("returns output that fits the cap exactly", async () => {
+		const result = await runWith(
+			finished([
+				{ stream: "stdout", data: "a".repeat(500_000) },
+				{ stream: "stderr", data: "b".repeat(500_000) },
+			]),
+		);
+
+		expect(result.stdout).toHaveLength(500_000);
+		expect(result.stderr).toHaveLength(500_000);
 	});
 });
 
