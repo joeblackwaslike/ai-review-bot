@@ -138,14 +138,14 @@ describe("startJob", () => {
 		expect(client.liveProcesses(NAME)).toHaveLength(1);
 	});
 
-	it("never launches a job that was cancelled before it started", async () => {
+	it("clears a stale cancel marker so a relaunch really runs the job", async () => {
 		const { backend, client } = createHarness();
 		const slot = await backend.acquireSlot(runInput("r1"));
 		client.putFile(NAME, `${jobDirOf(ROOT, "r1")}/cancelled`, "1");
 
 		await backend.startJob(slot, jobInput("r1"));
 
-		expect(client.liveProcesses(NAME)).toHaveLength(0);
+		expect(client.liveProcesses(NAME)).toHaveLength(1);
 	});
 
 	it("treats a hostile pid file as absent", async () => {
@@ -411,9 +411,10 @@ describe("an unreliable process list", () => {
 		await client.getOrCreate(NAME, { timeoutMs: 1 });
 		client.failListCommands(new Error("ps failed"));
 
-		await expect(backend.acquireSlot(runInput("r1"))).rejects.toThrow(
-			"ps failed",
-		);
+		await expect(backend.acquireSlot(runInput("r1"))).rejects.toMatchObject({
+			name: "SandboxBusyError",
+			cause: { message: "ps failed" },
+		});
 
 		expect(
 			client.commandLog().filter((command) => command.cmd === "bash"),

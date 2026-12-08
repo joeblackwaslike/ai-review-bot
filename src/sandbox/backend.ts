@@ -46,6 +46,15 @@ const MAX_PID_BYTES = 32;
 const MAX_LAUNCH_ERROR_BYTES = 512;
 const LAUNCH_LOG_TAIL_BYTES = 2000;
 const PID_FILE = /^(\d{1,10})\n?$/;
+const STALE_ATTEMPT_FILES = [
+	"status.json",
+	"findings.json",
+	"cancelled",
+	"launch-error",
+	"pid",
+	"pid.tmp",
+];
+const WRAPPER_SHAPE = /^(timeout|bash|setsid)\s/;
 const SHA256_LINE = /^([0-9a-f]{64})\s/;
 
 /** Runs under `bash -c`, with `$1` the job dir, `$2` the budget in seconds, `$3`
@@ -53,14 +62,15 @@ const SHA256_LINE = /^([0-9a-f]{64})\s/;
  * so the lock is free exactly when the job has ended. The pid file appears by
  * atomic rename right after the lock is taken and before the cancel check, so a
  * canceller either sees the pid file or the wrapper sees the cancel marker.
- * Missing tools leave `launch-error` instead of exiting quietly. */
+ * Missing tools, or a pid file that cannot be written, leave `launch-error`
+ * and a non-zero exit instead of running the job unrecorded. */
 export const LAUNCH_WRAPPER = [
 	'JOBDIR="$1"; BUDGET="$2"; ENTRY="$3"; ROOT="$4"',
 	'exec 2>>"$JOBDIR/launch.log"',
 	'for tool in flock timeout node; do command -v "$tool" >/dev/null || { echo "$tool is missing" > "$JOBDIR/launch-error"; exit 127; }; done',
 	'exec 9>"$JOBDIR/lock"',
 	"flock -n 9 || exit 0",
-	'echo "$$" > "$JOBDIR/pid.tmp" && mv -f "$JOBDIR/pid.tmp" "$JOBDIR/pid"',
+	'echo "$$" > "$JOBDIR/pid.tmp" && mv -f "$JOBDIR/pid.tmp" "$JOBDIR/pid" || { echo "cannot write the pid file" > "$JOBDIR/launch-error"; exit 126; }',
 	'[ -e "$JOBDIR/cancelled" ] && exit 0',
 	'exec 2>>"$JOBDIR/job.err"',
 	'exec timeout --kill-after=30s "$BUDGET"s node "$ENTRY" "$JOBDIR" "$ROOT"',
@@ -76,7 +86,7 @@ export const LAUNCH_WRAPPER = [
 export const RESUME_CLEANUP = [
 	'CACHE="$1"; LOCKS="$2"; JOBS="$3"; TMP="$4"; RUN="$5"; STATUS=0',
 	'unlock() { chmod -R u+rwX "$1" 2>/dev/null; }',
-	'empty() { [ -z "$(ls -A "$1" 2>/dev/null)" ]; }',
+	'empty() { out=$(ls -A "$1" 2>/dev/null) || return 1; [ -z "$out" ]; }',
 	'wipe() { [ -d "$1" ] || return 0; find "$1" -mindepth 1 -delete 2>/dev/null; empty "$1" && return 0; unlock "$1"; find "$1" -mindepth 1 -delete 2>/dev/null; empty "$1" && return 0; rm -rf --one-file-system "$1"/* "$1"/.[!.]* "$1"/..?* 2>/dev/null || rm -rf "$1"/* "$1"/.[!.]* "$1"/..?* 2>/dev/null; empty "$1"; }',
 	'if [ -d "$CACHE" ]; then',
 	'  find "$CACHE" -name "*.lock" -type f -delete 2>/dev/null || { unlock "$CACHE"; find "$CACHE" -name "*.lock" -type f -delete 2>/dev/null; }',
@@ -169,8 +179,8 @@ export interface BackendDeps {
 }
 
 export class SandboxBusyError extends Error {
-	constructor(sandbox: string) {
-		super(`sandbox ${sandbox} is busy`);
+	constructor(sandbox: string, options?: ErrorOptions) {
+		super(`sandbox ${sandbox} is busy`, options);
 		this.name = "SandboxBusyError";
 	}
 }
@@ -302,11 +312,14 @@ export class SandboxBackend {
 	): Promise<{ sessionId: string }> {
 		const { client, root } = this.deps;
 		const layout = layoutFor(root);
+		const before = await client.currentSession(sandbox);
 		const info = await client.getOrCreate(sandbox, {
 			timeoutMs: this.deps.sessionTimeoutMs,
 			...(this.deps.image === undefined ? {} : { image: this.deps.image }),
 		});
 		const ref = { sandbox, sessionId: info.sessionId };
+		const shared =
+			before?.status === "running" && before.sessionId === info.sessionId;
 		try {
 			const running = await client.listCommands(ref);
 			if (jobsRunning(running, layout.jobsDir))
@@ -332,6 +345,7 @@ export class SandboxBackend {
 					detail: sanitizeLaunchText(cleaned.stderr),
 				});
 		} catch (error) {
+			if (shared) throw new SandboxBusyError(sandbox, { cause: error });
 			await this.stopQuietly(ref);
 			throw error;
 		}
@@ -351,7 +365,11 @@ export class SandboxBackend {
 			started = await this.resumeAndClean(sandbox, input.repoId);
 		} catch (error) {
 			try {
-				await write({ ...record, state: "stopped", updatedAt: now });
+				await write(
+					error instanceof SandboxBusyError
+						? record
+						: { ...record, state: "stopped", updatedAt: now },
+				);
 			} catch (writeError) {
 				if (error instanceof Error && error.cause === undefined)
 					error.cause = writeError;
@@ -518,16 +536,35 @@ export class SandboxBackend {
 		);
 	}
 
+	private async readLaunchError(ref: SessionRef, jobDir: string) {
+		try {
+			return await this.deps.client.readFile(
+				ref,
+				`${jobDir}/launch-error`,
+				MAX_LAUNCH_ERROR_BYTES,
+			);
+		} catch (error) {
+			if (error instanceof FileTooLargeError) return null;
+			throw error;
+		}
+	}
+
+	/** The pid of the wrapper or job process for `jobDir`, taken from the process
+	 * listing and never from the job-writable pid file. */
+	private async pidFromListing(ref: SessionRef, jobDir: string) {
+		const listing = await this.deps.client.listCommands(ref);
+		const found = jobProcesses(listing, jobDir).find((process) =>
+			WRAPPER_SHAPE.test(process.args),
+		);
+		return found?.pid ?? null;
+	}
+
 	private async awaitLaunch(ref: SessionRef, jobDir: string) {
 		const { client, clock, sleep } = this.deps;
 		const waitMs = this.deps.launchWaitMs ?? 10_000;
 		const deadline = clock() + waitMs;
 		for (;;) {
-			const launchError = await client.readFile(
-				ref,
-				`${jobDir}/launch-error`,
-				MAX_LAUNCH_ERROR_BYTES,
-			);
+			const launchError = await this.readLaunchError(ref, jobDir);
 			if (launchError !== null)
 				throw new LaunchError(
 					`launch failed: ${sanitizeLaunchText(decode(launchError))}`,
@@ -560,17 +597,19 @@ export class SandboxBackend {
 		const ref = refOf(slot);
 		const jobDir = jobDirOf(root, slot.runId);
 		const run = (await this.loadRun(slot.runId)) ?? { slot };
-		const pid = await this.readPid(ref, jobDir);
-		if (pid !== null) {
-			const job = run.job ?? {
-				runId: slot.runId,
-				slot,
-				commandId: null,
+		if ((await this.readPid(ref, jobDir)) !== null) {
+			const pid = run.job?.pid ?? (await this.pidFromListing(ref, jobDir));
+			const job = {
+				...(run.job ?? {
+					runId: slot.runId,
+					slot,
+					commandId: null,
+					startedAt: clock(),
+				}),
 				pid,
-				startedAt: clock(),
 			};
-			await this.saveRun({ ...run, job: { ...job, pid } });
-			return { ...job, pid };
+			await this.saveRun({ ...run, job });
+			return job;
 		}
 		await this.ensureBundle(ref);
 		await this.runChecked(
@@ -578,6 +617,12 @@ export class SandboxBackend {
 			"mkdir",
 			["-p", jobDir],
 			"mkdir for the job dir",
+		);
+		await this.runChecked(
+			ref,
+			"rm",
+			["-f", ...STALE_ATTEMPT_FILES.map((name) => `${jobDir}/${name}`)],
+			"clearing the previous attempt",
 		);
 		await client.writeFiles(ref, [
 			{ path: `${jobDir}/input.json`, content: JSON.stringify(parsed) },
@@ -607,7 +652,7 @@ export class SandboxBackend {
 			runId: slot.runId,
 			slot,
 			commandId: launched.commandId,
-			pid: await this.readPid(ref, jobDir),
+			pid: await this.pidFromListing(ref, jobDir),
 			startedAt: clock(),
 		};
 		await this.saveRun({ ...run, job });
@@ -738,56 +783,74 @@ export class SandboxBackend {
 	 * job's processes and confirms they are gone. The pid file is written by the
 	 * job's own sandbox, so it is never used to pick or filter processes: the
 	 * recorded `job.pid` is trusted when set, and otherwise processes are matched
-	 * by the job dir token. A process group of 0 or 1 is never signalled; such a
-	 * process is signalled by its own pid. With no pid on record it waits briefly
-	 * for one to appear. A session that already ended has nothing to kill. */
+	 * by the job dir token. Process groups seen are tracked, so a child that
+	 * outlives the leader (and does not carry the token) keeps the escalation
+	 * going. A group of 0 or 1 is never signalled; such a process is signalled by
+	 * its own pid. Failing to write the marker does not stop the signals; it is
+	 * rethrown afterwards. With no pid on record it waits briefly for one to
+	 * appear. A session that already ended has nothing to kill. */
 	async cancelJob(job: JobRecord): Promise<void> {
 		assertRunId(job.runId);
-		const { client, root, clock, sleep } = this.deps;
+		const { client, root } = this.deps;
 		const ref = refOf(job.slot);
 		const jobDir = jobDirOf(root, job.runId);
 		try {
-			await this.runChecked(ref, "mkdir", ["-p", jobDir], "mkdir for cancel");
-			await client.writeFiles(ref, [
-				{ path: `${jobDir}/cancelled`, content: "1" },
-			]);
-			const find = async () =>
-				jobProcesses(
-					await client.listCommands(ref),
-					jobDir,
-					job.pid ?? undefined,
-				);
-			let processes = await find();
-			if (processes.length === 0 && job.pid === null) {
-				const deadline = clock() + (this.deps.pidWaitMs ?? 1000);
-				while (clock() < deadline) {
-					await sleep(POLL_STEP_MS);
-					processes = await find();
-					if (
-						processes.length > 0 ||
-						(await this.readPid(ref, jobDir)) !== null
-					)
-						break;
-				}
+			let prepError: unknown;
+			try {
+				await this.runChecked(ref, "mkdir", ["-p", jobDir], "mkdir for cancel");
+				await client.writeFiles(ref, [
+					{ path: `${jobDir}/cancelled`, content: "1" },
+				]);
+			} catch (error) {
+				if (error instanceof SessionEndedError) throw error;
+				prepError = error;
 			}
-			if (processes.length === 0) return;
-			for (const signal of ["-TERM", "-KILL"]) {
-				for (const target of signalTargets(processes))
-					await client.run(ref, {
-						cmd: "kill",
-						args: [signal, "--", target],
-					});
-				const deadline = clock() + (this.deps.killGraceMs ?? 10_000);
-				do {
-					processes = await find();
-					if (processes.length === 0) return;
-					await sleep(500);
-				} while (clock() < deadline);
-			}
-			throw new Error(`job ${job.runId} did not exit after SIGKILL`);
+			await this.killJobProcesses(job, ref, jobDir);
+			if (prepError !== undefined) throw prepError;
 		} catch (error) {
 			if (!(error instanceof SessionEndedError)) throw error;
 		}
+	}
+
+	private async killJobProcesses(
+		job: JobRecord,
+		ref: SessionRef,
+		jobDir: string,
+	) {
+		const { client, clock, sleep } = this.deps;
+		const groups = new Set<number>();
+		const find = async () => {
+			const listing = await client.listCommands(ref);
+			const matched = jobProcesses(listing, jobDir, job.pid ?? undefined);
+			for (const process of matched)
+				if (process.pgid > 1) groups.add(process.pgid);
+			const found = new Map(matched.map((process) => [process.pid, process]));
+			for (const process of listing)
+				if (groups.has(process.pgid)) found.set(process.pid, process);
+			return [...found.values()];
+		};
+		let processes = await find();
+		if (processes.length === 0 && job.pid === null) {
+			const deadline = clock() + (this.deps.pidWaitMs ?? 1000);
+			while (clock() < deadline) {
+				await sleep(POLL_STEP_MS);
+				processes = await find();
+				if (processes.length > 0 || (await this.readPid(ref, jobDir)) !== null)
+					break;
+			}
+		}
+		if (processes.length === 0) return;
+		for (const signal of ["-TERM", "-KILL"]) {
+			for (const target of signalTargets(processes))
+				await client.run(ref, { cmd: "kill", args: [signal, "--", target] });
+			const deadline = clock() + (this.deps.killGraceMs ?? 10_000);
+			do {
+				processes = await find();
+				if (processes.length === 0) return;
+				await sleep(500);
+			} while (clock() < deadline);
+		}
+		throw new Error(`job ${job.runId} did not exit after SIGKILL`);
 	}
 
 	/** Compensation: always cancels (from a synthetic job when the run record is

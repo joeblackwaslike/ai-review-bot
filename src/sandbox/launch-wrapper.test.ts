@@ -41,10 +41,16 @@ function scratch() {
 	return { dir, jobDir };
 }
 
-function toolbox(dir: string, tools: ("flock" | "timeout" | "node")[]) {
+function toolbox(
+	dir: string,
+	tools: ("flock" | "timeout" | "node")[],
+	options: { failingMv?: boolean } = {},
+) {
 	const bin = join(dir, "bin");
 	mkdirSync(bin);
-	if (mv) symlinkSync(mv, join(bin, "mv"));
+	if (options.failingMv)
+		writeFileSync(join(bin, "mv"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+	else if (mv) symlinkSync(mv, join(bin, "mv"));
 	if (sleep) symlinkSync(sleep, join(bin, "sleep"));
 	if (tools.includes("flock") && flock) symlinkSync(flock, join(bin, "flock"));
 	if (tools.includes("timeout")) {
@@ -153,6 +159,22 @@ describe.skipIf(!flock || !bash)("launch wrapper under a real shell", () => {
 	});
 });
 
+describe.skipIf(!flock || !bash)("a pid file that cannot be written", () => {
+	it("aborts with launch-error and never runs the job", async () => {
+		const { dir, jobDir } = scratch();
+		const bin = toolbox(dir, ["flock", "timeout", "node"], { failingMv: true });
+
+		const { exited } = launch(bin, jobDir);
+
+		expect(await exited).not.toBe(0);
+		expect(readFileSync(join(jobDir, "launch-error"), "utf8")).toBe(
+			"cannot write the pid file\n",
+		);
+		expect(existsSync(join(jobDir, "pid"))).toBe(false);
+		expect(existsSync(join(jobDir, "ran"))).toBe(false);
+	});
+});
+
 describe.skipIf(!flock || !bash)("job stderr", () => {
 	it("goes to job.err and leaves launch.log for the wrapper's own output", async () => {
 		const { dir, jobDir } = scratch();
@@ -229,6 +251,19 @@ describe.skipIf(!bash)("resume cleanup under a real shell", () => {
 			mkdirSync(locked);
 			writeFileSync(join(locked, "file"), "x");
 			chmodSync(locked, 0o555);
+
+			const result = run(dir, join(dir, "git", "7.git"));
+
+			expect(result.status).toBe(0);
+			expect(readdirSync(join(dir, "jobs"))).toEqual([]);
+		},
+	);
+
+	it.skipIf(process.getuid?.() === 0)(
+		"clears a directory it cannot list (mode 000) instead of reading it as empty",
+		() => {
+			const dir = layout();
+			chmodSync(join(dir, "jobs"), 0o000);
 
 			const result = run(dir, join(dir, "git", "7.git"));
 
