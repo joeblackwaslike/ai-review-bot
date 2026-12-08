@@ -464,6 +464,10 @@ export class SandboxBackend {
 		token: string,
 	): Promise<SlotRecord | null> {
 		const { kv, client, clock, root } = this.deps;
+		const earlier = await this.loadRun(input.runId);
+		if (earlier && (await this.sessionIsLive(earlier.slot)))
+			return earlier.slot;
+
 		const now = clock();
 		const seconds = Math.floor(now / 1000);
 		await kv.zadd(SBX_INDEX, seconds, sandbox);
@@ -698,19 +702,26 @@ export class SandboxBackend {
 	}
 
 	private async hasTerminalStatus(ref: SessionRef, jobDir: string) {
+		let raw: Uint8Array | null;
 		try {
-			const raw = await this.deps.client.readFile(
+			raw = await this.deps.client.readFile(
 				ref,
 				`${jobDir}/status.json`,
 				MAX_STATUS_BYTES,
 			);
-			if (raw === null) return false;
-			const parsed = JobStatusSchema.safeParse(JSON.parse(decode(raw)));
-			return parsed.success && parsed.data.state !== "running";
 		} catch (error) {
-			if (error instanceof SessionEndedError) throw error;
+			if (error instanceof FileTooLargeError) return false;
+			throw error;
+		}
+		if (raw === null) return false;
+		let json: unknown;
+		try {
+			json = JSON.parse(decode(raw));
+		} catch {
 			return false;
 		}
+		const parsed = JobStatusSchema.safeParse(json);
+		return parsed.success && parsed.data.state !== "running";
 	}
 
 	private async awaitLaunch(
@@ -791,7 +802,7 @@ export class SandboxBackend {
 						commandId: null,
 						startedAt: clock(),
 					}),
-					pid: run.job?.pid ?? seen.pid,
+					pid: seen.pid ?? run.job?.pid ?? null,
 					seen: mergeSeen(run.job?.seen, seen.seen),
 				};
 				await this.saveRun({ ...run, job });
@@ -877,7 +888,7 @@ export class SandboxBackend {
 		const run = await this.loadRun(job.runId);
 		const merged = mergeSeen(run?.job?.seen, members);
 		let next = run;
-		if (run?.job && merged.length !== (run.job.seen ?? []).length)
+		if (run?.job && !sameSeen(merged, run.job.seen ?? []))
 			next = { ...run, job: { ...run.job, seen: merged } };
 		if (now - (run?.lastExtendedAt ?? 0) >= EXTEND_EVERY_MS) {
 			try {
@@ -1092,6 +1103,7 @@ export class SandboxBackend {
 	): Promise<boolean> {
 		const { client, clock, sleep } = this.deps;
 		let known = await this.knownSeen(job);
+		const killResults: string[] = [];
 		const scan = async () => {
 			const found = await this.verifiedTargets(ref, jobDir, known);
 			known = mergeSeen(known, found.processes.map(toSeen));
@@ -1111,7 +1123,14 @@ export class SandboxBackend {
 		for (const signal of ["-TERM", "-KILL"]) {
 			for (const target of (await scan()).targets) {
 				if (!(await scan()).targets.includes(target)) continue;
-				await client.run(ref, { cmd: "kill", args: [signal, "--", target] });
+				const result = await client.run(ref, {
+					cmd: "kill",
+					args: [signal, "--", target],
+				});
+				if (result.exitCode !== 0)
+					killResults.push(
+						`kill ${signal} ${target} exited ${result.exitCode}: ${sanitizeLaunchText(result.stderr)}`,
+					);
 			}
 			const deadline = clock() + (this.deps.killGraceMs ?? 10_000);
 			do {
@@ -1119,7 +1138,13 @@ export class SandboxBackend {
 				await sleep(500);
 			} while (clock() < deadline);
 		}
-		throw new Error(`job ${job.runId} did not exit after SIGKILL`);
+		throw new Error(
+			`job ${job.runId} did not exit after SIGKILL${
+				killResults.length > 0
+					? `; ${killResults.slice(-4).join("; ").slice(0, 1000)}`
+					: ""
+			}`,
+		);
 	}
 
 	/** Compensation: always cancels (from a synthetic job when the run record is
@@ -1165,6 +1190,13 @@ const toSeen = ({ pid, pgid, startedAt }: ProcessInfo): SeenProcess => ({
 	pgid,
 	startedAt,
 });
+
+const sameSeen = (a: SeenProcess[], b: SeenProcess[]) =>
+	a.length === b.length &&
+	a.every(
+		(entry, i) =>
+			entry.pid === b[i]?.pid && entry.startedAt === b[i]?.startedAt,
+	);
 
 function mergeSeen(...lists: (SeenProcess[] | undefined)[]): SeenProcess[] {
 	const byIdentity = new Map<string, SeenProcess>();

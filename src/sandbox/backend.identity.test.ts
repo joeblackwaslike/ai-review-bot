@@ -319,3 +319,98 @@ describe("descendants that cannot be found", () => {
 		expect((await readSbx(kv, NAME))?.state).toBe("draining");
 	});
 });
+
+describe("review round four", () => {
+	it("does not relaunch when reading the status fails and a terminal status is present", async () => {
+		const { backend, client, slot } = await started();
+		client.killProcessesMatching(NAME, DIR);
+		client.putFile(NAME, `${DIR}/status.json`, DONE);
+		const read = client.readFile.bind(client);
+		client.readFile = async (ref, path, max) => {
+			if (path.endsWith("/status.json")) throw new Error("transport down");
+			return read(ref, path, max);
+		};
+		const before = launches(client);
+
+		await expect(backend.startJob(slot, jobInput("r1"))).rejects.toThrow(
+			"transport down",
+		);
+
+		expect(launches(client)).toBe(before);
+		expect(client.hasFile(NAME, `${DIR}/status.json`)).toBe(true);
+	});
+
+	it("reads a schema-invalid status as no terminal status and relaunches", async () => {
+		const { backend, client, slot } = await started();
+		client.killProcessesMatching(NAME, DIR);
+		client.putFile(NAME, `${DIR}/status.json`, '{"state":"nonsense"}');
+		const before = launches(client);
+
+		await backend.startJob(slot, jobInput("r1"));
+
+		expect(launches(client)).toBe(before + 1);
+	});
+
+	it("adopts a live replacement wrapper when the recorded pid is dead", async () => {
+		const { backend, client, slot, job } = await started();
+		client.killProcessesMatching(NAME, DIR);
+		client.addProcess(NAME, { pid: 777, pgid: 777, args: WRAPPER_ARGS });
+		client.putFile(NAME, `${DIR}/pid`, "777\n");
+		const before = launches(client);
+
+		const retry = await backend.startJob(slot, jobInput("r1"));
+
+		expect(retry.pid).toBe(777);
+		expect(retry.pid).not.toBe(job.pid);
+		expect(retry.seen?.map((entry) => entry.pid)).toContain(777);
+		expect(launches(client)).toBe(before);
+	});
+
+	it("does not let a second same-run acquire overwrite the first one's job record", async () => {
+		const { backend, kv, slot } = await started();
+		let first = true;
+		const get = kv.get.bind(kv);
+		kv.get = async (key) => {
+			if (key === "run-slot:r1" && first) {
+				first = false;
+				return null;
+			}
+			return get(key);
+		};
+
+		const again = await backend.acquireSlot(runInput("r1"));
+
+		expect(again).toEqual(slot);
+		expect(JSON.parse((await get("run-slot:r1")) ?? "{}").job).toBeDefined();
+	});
+
+	it("persists a full seen history that changed and keeps the newest 64", async () => {
+		const { backend, kv, client, job } = await started();
+		const stored = JSON.parse((await kv.get("run-slot:r1")) ?? "{}");
+		stored.job.seen = Array.from({ length: 64 }, (_, i) => ({
+			pid: 2000 + i,
+			pgid: 2000 + i,
+			startedAt: `old${i}`,
+		}));
+		await kv.set("run-slot:r1", JSON.stringify(stored));
+		client.addProcess(NAME, { pid: 950, pgid: 950, args: `node x ${DIR}` });
+
+		await backend.pollJob(job);
+
+		const after = JSON.parse((await kv.get("run-slot:r1")) ?? "{}").job.seen;
+		expect(after).toHaveLength(64);
+		expect(after.map((entry: { pid: number }) => entry.pid)).toContain(950);
+		expect(after.map((entry: { pid: number }) => entry.pid)).not.toContain(
+			2000,
+		);
+	});
+
+	it("keeps the kill command's exit code and stderr in the survivor error", async () => {
+		const { backend, client, job } = await started();
+		client.failCommand("kill", 1, "Operation not permitted");
+
+		await expect(backend.cancelJob(job)).rejects.toThrow(
+			/did not exit after SIGKILL; .*exited 1: Operation not permitted/,
+		);
+	});
+});
