@@ -7,9 +7,11 @@ import {
 	CLAIM_RELEASE,
 	CLAIM_RENEW,
 	DEL_IF_EQ,
+	DEL_RECORD_IF_HELD,
 	EXPIRE_IF_EQ,
 	INCR_WITH_TTL,
 	SET_IF_HELD,
+	ZREM_IF_HELD,
 	ZREM_IF_STALE,
 } from "./kv-scripts.js";
 
@@ -207,6 +209,22 @@ describe.each(backends)("kv scripts ($name)", ({ enabled, make }) => {
 			expect(await kv.get(k)).toBe("2");
 		});
 
+		it.each([
+			"01",
+			"00",
+			"+1",
+			" 1",
+			"-0",
+		])("INCR_WITH_TTL refuses the non-canonical counter %j and leaves it", async (stored) => {
+			const kv = make();
+			const k = key();
+			await kv.set(k, stored, 100);
+
+			await expect(kv.eval(INCR_WITH_TTL, [k], ["100"])).rejects.toThrow();
+
+			expect(await kv.get(k)).toBe(stored);
+		});
+
 		it("INCR_WITH_TTL refuses a stored value that is not an integer and leaves it", async () => {
 			const kv = make();
 			const k = key();
@@ -247,6 +265,88 @@ describe.each(backends)("kv scripts ($name)", ({ enabled, make }) => {
 			await kv.zadd(k, 200, "b");
 			expect(await kv.eval(ZREM_IF_STALE, [k], ["b", "200"])).toBe(0);
 			expect(await kv.eval(ZREM_IF_STALE, [k], ["missing", "200"])).toBe(0);
+		});
+
+		it("DEL_RECORD_IF_HELD clears the record, counter and index entry and bumps the generation only while the lock token matches", async () => {
+			const kv = make();
+			const [lock, record, counter, index, generation] = [
+				key(),
+				key(),
+				key(),
+				key(),
+				key(),
+			];
+			const keys = [lock, record, counter, index, generation];
+			await kv.set(lock, "tok", 100);
+			await kv.set(record, "r", 100);
+			await kv.set(counter, "2", 100);
+			await kv.zadd(index, 1, "sb");
+			await kv.zadd(index, 2, "other");
+
+			expect(await kv.eval(DEL_RECORD_IF_HELD, keys, ["x", "sb"])).toBe(0);
+			expect(await kv.get(record)).toBe("r");
+			expect(await kv.get(counter)).toBe("2");
+			expect(await kv.zscore(index, "sb")).toBe("1");
+			expect(await kv.get(generation)).toBeNull();
+
+			expect(await kv.eval(DEL_RECORD_IF_HELD, keys, ["tok", "sb"])).toBe(1);
+			expect(await kv.get(record)).toBeNull();
+			expect(await kv.get(counter)).toBeNull();
+			expect(await kv.zscore(index, "sb")).toBeNull();
+			expect(await kv.zscore(index, "other")).toBe("2");
+			expect(await kv.get(generation)).toBe("1");
+			expect(await kv.eval(DEL_RECORD_IF_HELD, keys, ["tok", "sb"])).toBe(1);
+			expect(await kv.get(generation)).toBe("2");
+		});
+
+		it.each([
+			"not-a-number",
+			"01",
+			"00",
+			"-1",
+			" 1",
+			"+1",
+			"1.5",
+			"99999999999999999999",
+		])("DEL_RECORD_IF_HELD repairs a corrupt generation (%s) before it deletes anything", async (corrupt) => {
+			const kv = make();
+			const [lock, record, counter, index, generation] = [
+				key(),
+				key(),
+				key(),
+				key(),
+				key(),
+			];
+			await kv.set(lock, "tok", 100);
+			await kv.set(record, "r", 100);
+			await kv.set(counter, "2", 100);
+			await kv.zadd(index, 1, "sb");
+			await kv.set(generation, corrupt, 100);
+
+			expect(
+				await kv.eval(
+					DEL_RECORD_IF_HELD,
+					[lock, record, counter, index, generation],
+					["tok", "sb"],
+				),
+			).toBe(1);
+
+			expect(await kv.get(record)).toBeNull();
+			expect(await kv.get(counter)).toBeNull();
+			expect(await kv.zscore(index, "sb")).toBeNull();
+			expect(await kv.get(generation)).toBe("1");
+		});
+
+		it("ZREM_IF_HELD removes the member only while the lock token matches", async () => {
+			const kv = make();
+			const [lock, index] = [key(), key()];
+			await kv.set(lock, "tok", 100);
+			await kv.zadd(index, 1, "sb");
+
+			expect(await kv.eval(ZREM_IF_HELD, [lock, index], ["x", "sb"])).toBe(0);
+			expect(await kv.zscore(index, "sb")).toBe("1");
+			expect(await kv.eval(ZREM_IF_HELD, [lock, index], ["tok", "sb"])).toBe(1);
+			expect(await kv.zscore(index, "sb")).toBeNull();
 		});
 
 		it("DEL_IF_EQ deletes only on an exact match", async () => {

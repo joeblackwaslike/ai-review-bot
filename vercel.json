@@ -26,6 +26,10 @@
 		{
 			"path": "/api/cron/improve",
 			"schedule": "0 6 * * 1"
+		},
+		{
+			"path": "/api/github/sandbox-reaper",
+			"schedule": "*/5 * * * *"
 		}
 	]
 }

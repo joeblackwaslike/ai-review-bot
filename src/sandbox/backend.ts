@@ -163,6 +163,7 @@ export type SandboxEvent =
 	  }
 	| { type: "sandbox_counter_reset_failed"; sandbox: string; errorName: string }
 	| { type: "sandbox_force_stopped"; sandbox: string; failures: number }
+	| { type: "sandbox_force_stop_cleanup_lost"; sandbox: string; detail: string }
 	| {
 			type: "sandbox_sweep_failed";
 			sandbox: string;
