@@ -158,6 +158,7 @@ export type SandboxEvent =
 	| { type: "job_start"; runId: string; sandbox: string }
 	| { type: "job_end"; runId: string; sandbox: string }
 	| { type: "run_record_corrupt"; runId: string }
+	| { type: "sandbox_policy_job_dropped"; runId: string; sandbox: string }
 	| { type: "sandbox_extend_failed"; runId: string; errorName: string }
 	| { type: "sandbox_reaped"; sandbox: string; idleMs: number }
 	| {
@@ -363,6 +364,10 @@ export class SandboxBackend {
 		const shared =
 			before?.status === "running" && before.sessionId === info.sessionId;
 		try {
+			if (!shared && before !== null)
+				await this.policy.apply(ref, [], {
+					guard: this.lockGuard(sandbox, holdsLock),
+				});
 			const running = await client.listCommands(ref);
 			if (jobsRunning(running, layout.jobsDir))
 				return { sessionId: info.sessionId, created: !shared };
@@ -462,7 +467,11 @@ export class SandboxBackend {
 			await this.deps.kv.zrem(jobsKey(sandbox), runId);
 			if (!(await holdsLock())) return;
 			if (saved) await this.deps.kv.del(slotKey(runId));
-			if (before.state === "running") return;
+			if (before.state === "running") {
+				const { error } = await this.narrow(sandbox, before, holdsLock);
+				if (error !== undefined) throw error;
+				return;
+			}
 			if (created && started.sessionId !== undefined)
 				await this.stopQuietly({ sandbox, sessionId: started.sessionId });
 			await write(
@@ -485,29 +494,75 @@ export class SandboxBackend {
 		for (const runId of await liveJobs(this.deps, sandbox, record)) {
 			if (jobs.has(runId)) continue;
 			const slot = (await this.loadRun(runId))?.slot;
-			if (slot?.repoName !== undefined)
-				jobs.set(runId, {
-					runId,
-					repoName: slot.repoName,
-					providers: slot.providers ?? [],
-				});
+			if (slot?.repoName === undefined) {
+				await this.emit({ type: "sandbox_policy_job_dropped", runId, sandbox });
+				continue;
+			}
+			jobs.set(runId, {
+				runId,
+				repoName: slot.repoName,
+				providers: slot.providers ?? [],
+			});
 		}
 		return [...jobs.values()];
+	}
+
+	private lockGuard(sandbox: string, holdsLock: () => Promise<boolean>) {
+		return async () => {
+			if (!(await holdsLock()))
+				throw new SandboxBusyError(sandbox, {
+					cause: new Error("the lock was lost before the policy update"),
+				});
+		};
+	}
+
+	private holdsLockWith(sandbox: string, token: string) {
+		return async () => (await this.deps.kv.get(lockKey(sandbox))) === token;
 	}
 
 	private async withPolicy(
 		sandbox: string,
 		record: SbxRecord,
-		extra?: ActiveJob,
+		holdsLock: () => Promise<boolean>,
+		options: { extra?: ActiveJob; narrow?: boolean } = {},
 	): Promise<SbxRecord> {
 		if (record.state !== "running" && record.state !== "draining")
 			return record;
 		const mintedAt = await this.policy.apply(
 			{ sandbox, sessionId: sessionOf(record) },
-			await this.activeJobs(sandbox, record, extra),
+			await this.activeJobs(sandbox, record, options.extra),
+			{
+				guard: this.lockGuard(sandbox, holdsLock),
+				...(options.narrow ? { narrow: true } : {}),
+			},
 		);
 		const { tokenMintedAt: _previous, ...rest } = record;
 		return mintedAt === undefined ? rest : { ...rest, tokenMintedAt: mintedAt };
+	}
+
+	/** Recomputes the policy after a job left. When that fails, ended jobs must not keep their
+	 * credentials: the sandbox is taken to deny-all, or its session is stopped when that also
+	 * fails. The error is returned for the caller to raise once its bookkeeping is done. */
+	private async narrow(
+		sandbox: string,
+		record: SbxRecord,
+		holdsLock: () => Promise<boolean>,
+	): Promise<{ record: SbxRecord; error?: unknown }> {
+		try {
+			return {
+				record: await this.withPolicy(sandbox, record, holdsLock, {
+					narrow: true,
+				}),
+			};
+		} catch (error) {
+			if (error instanceof SessionEndedError) return { record };
+			if (!(error instanceof SandboxBusyError))
+				await this.policy.failClosed({
+					sandbox,
+					sessionId: sessionOf(record),
+				});
+			return { record, error };
+		}
 	}
 
 	/** Recomputes the sandbox's policy from its live jobs and records when the token was minted.
@@ -520,7 +575,11 @@ export class SandboxBackend {
 				this.deps.kv,
 				sandbox,
 				token,
-				await this.withPolicy(sandbox, record),
+				await this.withPolicy(
+					sandbox,
+					record,
+					this.holdsLockWith(sandbox, token),
+				),
 			);
 		} catch (error) {
 			if (!(error instanceof SessionEndedError)) throw error;
@@ -606,10 +665,12 @@ export class SandboxBackend {
 		let saved = false;
 		try {
 			await kv.zadd(jobsKey(sandbox), seconds, input.runId);
-			record = await this.withPolicy(sandbox, record, {
-				runId: input.runId,
-				repoName: input.repo,
-				providers: input.providers,
+			record = await this.withPolicy(sandbox, record, holdsLock, {
+				extra: {
+					runId: input.runId,
+					repoName: input.repo,
+					providers: input.providers,
+				},
 			});
 			await write(record);
 			await this.saveRun({ slot });
@@ -1157,6 +1218,7 @@ export class SandboxBackend {
 	private async drainAfterCancel(job: JobRecord) {
 		const { kv, clock } = this.deps;
 		const { sandbox } = job.slot;
+		let policyError: unknown;
 		await this.withSandboxLock(sandbox, async (token) => {
 			await kv.zrem(jobsKey(sandbox), job.runId);
 			const record = await readSbx(kv, sandbox);
@@ -1164,22 +1226,21 @@ export class SandboxBackend {
 				record?.state === "running" &&
 				record.sessionId === job.slot.sessionId
 			) {
-				let next: SbxRecord = record;
-				let policyError: unknown;
-				try {
-					next = await this.withPolicy(sandbox, record);
-				} catch (error) {
-					policyError = error;
-				}
+				const narrowed = await this.narrow(
+					sandbox,
+					record,
+					this.holdsLockWith(sandbox, token),
+				);
+				policyError = narrowed.error;
 				await writeSbx(kv, sandbox, token, {
-					...next,
+					...narrowed.record,
 					state: "draining",
 					updatedAt: clock(),
 				});
-				if (policyError !== undefined) throw policyError;
 			}
 			return true;
 		});
+		if (policyError !== undefined) throw policyError;
 	}
 
 	private async knownSeen(job: JobRecord): Promise<SeenProcess[]> {
@@ -1280,18 +1341,19 @@ export class SandboxBackend {
 				startedAt: clock(),
 			},
 		);
+		let policyError: unknown;
 		await this.withSandboxLock(slot.sandbox, async (token) => {
 			await kv.zrem(jobsKey(slot.sandbox), slot.runId);
 			const record = await readSbx(kv, slot.sandbox);
 			if (record) {
-				let next = record;
-				try {
-					next = await this.withPolicy(slot.sandbox, record);
-				} catch (error) {
-					if (!(error instanceof SessionEndedError)) throw error;
-				}
+				const narrowed = await this.narrow(
+					slot.sandbox,
+					record,
+					this.holdsLockWith(slot.sandbox, token),
+				);
+				policyError = narrowed.error;
 				await writeSbx(kv, slot.sandbox, token, {
-					...next,
+					...narrowed.record,
 					lastJobEnd: clock(),
 				});
 			}
@@ -1303,6 +1365,7 @@ export class SandboxBackend {
 			runId: slot.runId,
 			sandbox: slot.sandbox,
 		});
+		if (policyError !== undefined) throw policyError;
 	}
 }
 

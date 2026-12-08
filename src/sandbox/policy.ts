@@ -94,28 +94,30 @@ export const githubTokenMinter =
 		(await mintRepoToken(app, installationId, repoName)).token;
 
 /** The complete egress policy for the jobs live in one sandbox: allow-listed hosts only,
- * with credentials injected as request headers. Package registries answer writes with 403.
+ * with credentials injected as request headers. Without a GitHub token the GitHub hosts are
+ * left out. Package registries answer writes with 403.
  * Throws when a needed provider has no key, so a policy is never built that quietly lacks one.
  * No live job means no access at all. */
 export function buildPolicy(
 	jobs: ActiveJob[],
-	tokens: { github: string },
+	tokens: { github?: string },
 	keys: Record<string, string>,
 ): NetworkPolicy {
 	if (jobs.length === 0) return "deny-all";
-	const basic = Buffer.from(`x-access-token:${tokens.github}`).toString(
-		"base64",
-	);
-	const allow: Record<string, NetworkPolicyRule[]> = {
-		"github.com": [
+	const allow: Record<string, NetworkPolicyRule[]> = {};
+	if (tokens.github !== undefined) {
+		const basic = Buffer.from(`x-access-token:${tokens.github}`).toString(
+			"base64",
+		);
+		allow["github.com"] = [
 			{ transform: [{ headers: { authorization: `Basic ${basic}` } }] },
-		],
-		"api.github.com": [
+		];
+		allow["api.github.com"] = [
 			{
 				transform: [{ headers: { authorization: `Bearer ${tokens.github}` } }],
 			},
-		],
-	};
+		];
+	}
 	for (const host of PACKAGE_HOSTS) allow[host] = READ_ONLY;
 	for (const provider of new Set(jobs.flatMap((job) => job.providers))) {
 		const key = keys[provider];
@@ -124,6 +126,14 @@ export function buildPolicy(
 		allow[access.host] = [{ transform: [{ headers: access.headers(key) }] }];
 	}
 	return { allow };
+}
+
+export interface ApplyOptions {
+	/** Throws unless the caller still holds the sandbox lock. It runs right before the update. */
+	guard(): Promise<void>;
+	/** The change only removes access. A GitHub token is never minted for it: the cached one is
+	 * kept, or the GitHub hosts are dropped, but the keys of ended jobs always go. */
+	narrow?: boolean;
 }
 
 /** Applies the network policy for a sandbox's live jobs and keeps the GitHub token in
@@ -141,24 +151,57 @@ export class PolicyManager {
 	) {}
 
 	/** Replaces the session's whole policy with the union over `jobs`. Returns when the
-	 * token in use was minted, or undefined when no job is live. The caller holds the
-	 * sandbox lock. Any failure leaves the previous policy in place and throws. */
+	 * token in use was minted, or undefined when no job is live or none is in use. The caller
+	 * holds the sandbox lock. Any failure leaves the previous policy in place and throws. */
 	async apply(
 		session: SessionRef,
 		jobs: ActiveJob[],
+		options: ApplyOptions,
 	): Promise<number | undefined> {
 		const first = jobs[0];
 		if (!first) {
 			this.tokens.delete(session.sandbox);
+			await options.guard();
 			await this.update(session, "deny-all");
 			return undefined;
 		}
-		const token = await this.token(session.sandbox, first.repoName);
-		await this.update(
-			session,
-			buildPolicy(jobs, { github: token.value }, this.deps.providerKeys()),
+		const token = options.narrow
+			? await this.cachedOrFresh(session.sandbox, first.repoName)
+			: await this.token(session.sandbox, first.repoName);
+		const policy = buildPolicy(
+			jobs,
+			token ? { github: token.value } : {},
+			this.deps.providerKeys(),
 		);
-		return token.mintedAt;
+		await options.guard();
+		await this.update(session, policy);
+		return token?.mintedAt;
+	}
+
+	/** Takes the sandbox to deny-all, or stops its session when even that fails: a stopped
+	 * sandbox has no network, and its next session starts at deny-all. */
+	async failClosed(session: SessionRef): Promise<void> {
+		this.tokens.delete(session.sandbox);
+		try {
+			await this.client.update(session, { networkPolicy: "deny-all" });
+		} catch {
+			try {
+				await this.client.stop(session);
+			} catch (error) {
+				console.error("could not stop a session with a stale network policy", {
+					error: errorName(error),
+				});
+			}
+		}
+	}
+
+	private async cachedOrFresh(sandbox: string, repoName: string) {
+		try {
+			return await this.token(sandbox, repoName);
+		} catch (error) {
+			if (error instanceof TokenMintError) return this.tokens.get(sandbox);
+			throw error;
+		}
 	}
 
 	private async token(sandbox: string, repoName: string) {

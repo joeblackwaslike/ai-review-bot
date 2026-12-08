@@ -291,17 +291,16 @@ describe("policy through the backend", () => {
 		expect(client.policyOf(NAME)).toBe("deny-all");
 	});
 
-	it("a failed update at release surfaces and the slot is kept for a retry", async () => {
+	it("a failed update at release surfaces after the bookkeeping, and a retry is safe", async () => {
 		const { backend, client, kv } = createHarness();
 		const slot = await backend.acquireSlot(runInput("r1"));
-		client.failUpdate(new Error("down"));
+		client.failUpdate(new Error("down"), 1);
 
 		await expect(backend.releaseSlot(slot)).rejects.toBeInstanceOf(
 			PolicyUpdateError,
 		);
-		expect(await kv.get("run-slot:r1")).not.toBeNull();
+		expect(await kv.get("run-slot:r1")).toBeNull();
 
-		client.failUpdate(null);
 		await backend.releaseSlot(slot);
 		expect(client.policyOf(NAME)).toBe("deny-all");
 	});

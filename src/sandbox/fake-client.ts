@@ -82,8 +82,8 @@ export interface FakeSandboxClient extends SandboxClient {
 	policyOf(name: string): NetworkPolicy | undefined;
 	/** How many times `update` was called, failed calls included. */
 	updateCount(): number;
-	/** The next `update` calls throw this error until it is set to null. */
-	failUpdate(error: Error | null): void;
+	/** The next `times` `update` calls throw this error; null clears it. */
+	failUpdate(error: Error | null, times?: number): void;
 }
 
 const enc = new TextEncoder();
@@ -115,6 +115,8 @@ export function createFakeSandboxClient(): FakeSandboxClient {
 	const policies = new Map<string, NetworkPolicy>();
 	let updates = 0;
 	let updateFailure: Error | null = null;
+	let updateFailures = 0;
+	const creationPolicies = new Map<string, NetworkPolicy>();
 	const commandResults = new Map<
 		string,
 		{ exitCode: number | null; stderr: string }
@@ -325,13 +327,18 @@ export function createFakeSandboxClient(): FakeSandboxClient {
 					nextPid: 100,
 				};
 				sandboxes.set(name, sandbox);
-				if (options.networkPolicy !== undefined)
+				if (options.networkPolicy !== undefined) {
 					policies.set(name, options.networkPolicy);
+					creationPolicies.set(name, options.networkPolicy);
+				}
 				return newSession(name, sandbox);
 			}
 			const session = current(sandbox);
 			if (session?.running)
 				return { sandbox: name, sessionId: session.id, status: "running" };
+			const creation = creationPolicies.get(name);
+			if (creation === undefined) policies.delete(name);
+			else policies.set(name, creation);
 			return newSession(name, sandbox);
 		},
 		async currentSession(name) {
@@ -378,7 +385,10 @@ export function createFakeSandboxClient(): FakeSandboxClient {
 		async update(ref, change) {
 			pinned(ref);
 			updates += 1;
-			if (updateFailure) throw updateFailure;
+			if (updateFailure && updateFailures > 0) {
+				updateFailures -= 1;
+				throw updateFailure;
+			}
 			policies.set(ref.sandbox, change.networkPolicy);
 		},
 		async extendTimeout(ref) {
@@ -504,8 +514,9 @@ export function createFakeSandboxClient(): FakeSandboxClient {
 		},
 		policyOf: (name) => policies.get(name),
 		updateCount: () => updates,
-		failUpdate(error) {
+		failUpdate(error, times = Number.POSITIVE_INFINITY) {
 			updateFailure = error;
+			updateFailures = error ? times : 0;
 		},
 	};
 }
