@@ -5,6 +5,7 @@ import {
 	CLAIM_RENEW,
 	DEL_IF_EQ,
 	EXPIRE_IF_EQ,
+	INCR_WITH_TTL,
 	SET_IF_HELD,
 } from "./kv-scripts.js";
 
@@ -69,6 +70,12 @@ export function runFakeScript(
 			return ops.get(key) === args[0] ? ops.del(key) : 0;
 		case EXPIRE_IF_EQ:
 			return ops.get(key) === args[0] ? ops.expire(key, Number(args[1])) : 0;
+		case INCR_WITH_TTL: {
+			assertScriptTtl(args[0]);
+			const next = Number(ops.get(key) ?? 0) + 1;
+			ops.set(key, String(next), Number(args[0]));
+			return next;
+		}
 		case SET_IF_HELD:
 			if (ops.get(key) !== args[0]) return 0;
 			ops.set(target, args[1] ?? "", Number(args[2]));
@@ -188,6 +195,17 @@ export function createFakeKv(): FakeKv {
 				}
 			}
 			return n;
+		},
+		async zrem(key, member) {
+			return zsets.get(key)?.delete(member) ? 1 : 0;
+		},
+		async incr(key, ttlSeconds) {
+			return runFakeScript(
+				scriptOps,
+				INCR_WITH_TTL,
+				[key],
+				[String(ttlSeconds)],
+			);
 		},
 		async set(key, value, ttlSeconds) {
 			if (ttlSeconds !== undefined) assertTtl(ttlSeconds);

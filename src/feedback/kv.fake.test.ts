@@ -60,6 +60,31 @@ describe("createFakeKv", () => {
 		expect(await kv.zrangebyscore("z", "-inf", "+inf")).toEqual(["b"]);
 	});
 
+	it("zrem removes one member and reports whether it existed", async () => {
+		const kv = createFakeKv();
+		await kv.zadd("z", 1, "a");
+		expect(await kv.zrem("z", "a")).toBe(1);
+		expect(await kv.zrem("z", "a")).toBe(0);
+		expect(await kv.zrangebyscore("z", "-inf", "+inf")).toEqual([]);
+	});
+
+	it("incr counts from one, keeps counting, and expires with its ttl", async () => {
+		vi.useFakeTimers();
+		try {
+			const kv = createFakeKv();
+
+			expect(await kv.incr("c", 60)).toBe(1);
+			expect(await kv.incr("c", 60)).toBe(2);
+			expect(kv._ttlSeconds("c")).toBe(60);
+
+			vi.advanceTimersByTime(61_000);
+			expect(await kv.get("c")).toBeNull();
+			expect(await kv.incr("c", 60)).toBe(1);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it("lpush prepends", async () => {
 		const kv = createFakeKv();
 		await kv.lpush("l", "x");

@@ -1,4 +1,5 @@
 import { Redis } from "@upstash/redis";
+import { INCR_WITH_TTL } from "./kv-scripts.js";
 
 /** The minimal Redis surface the feedback store needs. Score bounds accept numbers or the
  * Redis tokens "-inf"/"+inf"/"(123" (exclusive). Values are opaque strings (callers JSON-encode). */
@@ -14,6 +15,9 @@ export interface KvClient {
 		min: number | string,
 		max: number | string,
 	): Promise<number>;
+	zrem(key: string, member: string): Promise<number>;
+	/** Atomic counter: adds one, returns the new value, and refreshes the TTL. */
+	incr(key: string, ttlSeconds: number): Promise<number>;
 	set(key: string, value: string, ttlSeconds?: number): Promise<unknown>;
 	/** Atomic claim: set key to value only if it does not already exist, with a TTL.
 	 * Returns true if the key was set (claim acquired), false if it already existed. */
@@ -56,6 +60,9 @@ export function createUpstashKv(): KvClient {
 				min as number | `(${number}` | "-inf" | "+inf",
 				max as number | `(${number}` | "-inf" | "+inf",
 			),
+		zrem: (key, member) => redis.zrem(key, member),
+		incr: async (key, ttlSeconds) =>
+			(await redis.eval(INCR_WITH_TTL, [key], [String(ttlSeconds)])) as number,
 		set: (key, value, ttlSeconds) =>
 			ttlSeconds === undefined
 				? redis.set(key, value)

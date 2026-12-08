@@ -1,6 +1,7 @@
 import { join } from "node:path";
 
-const RUN_ID_RE = /^[A-Za-z0-9._-]+$/;
+/** What a run id may contain. It is a path segment, so `.` and `..` are rejected separately. */
+export const RUN_ID_RE = /^[A-Za-z0-9._-]+$/;
 const ENVKEY_RE = /^[0-9a-f]{16}$/;
 
 function assertIndex(label: string, value: number): void {
@@ -19,6 +20,8 @@ export interface Layout {
 	jobDir(runId: string): string;
 	pyEnvsRoot(repoId: number): string;
 	pyEnvDir(repoId: number, envkey: string): string;
+	jobsDir: string;
+	runDir: string;
 	tmpDir: string;
 	lockDir: string;
 }
@@ -43,7 +46,7 @@ export function layoutFor(root: string): Layout {
 			if (!RUN_ID_RE.test(runId) || runId === "." || runId === "..") {
 				throw new Error(`invalid run id ${JSON.stringify(runId)}`);
 			}
-			return join(root, "jobs", runId);
+			return join(layout.jobsDir, runId);
 		},
 		pyEnvsRoot: (repoId) => {
 			assertIndex("repoId", repoId);
@@ -55,6 +58,8 @@ export function layoutFor(root: string): Layout {
 			}
 			return join(layout.pyEnvsRoot(repoId), envkey);
 		},
+		jobsDir: join(root, "jobs"),
+		runDir: join(root, "run"),
 		tmpDir: join(root, "tmp"),
 		lockDir: join(root, "locks"),
 	};

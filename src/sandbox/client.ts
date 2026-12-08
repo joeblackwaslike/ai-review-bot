@@ -1,0 +1,335 @@
+import {
+	APIError,
+	type Command,
+	type NetworkPolicy,
+	Sandbox,
+	type Session,
+} from "@vercel/sandbox";
+
+const MAX_OUTPUT_CHARS = 1_000_000;
+const MAX_PROCESS_LINES = 5000;
+const MAX_ARGS_CHARS = 1000;
+const PS_LINE = /^\s*(\d{1,10})\s+(\d{1,10})\s+(.*)$/;
+const SNAPSHOT_EXPIRATION_MS = 90 * 24 * 60 * 60 * 1000;
+const READY_POLL_MS = 500;
+const READY_TIMEOUT_MS = 30_000;
+
+export interface SessionRef {
+	sandbox: string;
+	sessionId: string;
+}
+
+export interface SessionInfo extends SessionRef {
+	status: "running" | "pending" | "ended";
+}
+
+export interface CommandSpec {
+	cmd: string;
+	args?: string[];
+	cwd?: string;
+	env?: Record<string, string>;
+	detached?: boolean;
+}
+
+/** `exitCode` is null for a detached command, which has not finished. */
+export interface CommandOutcome {
+	commandId: string;
+	exitCode: number | null;
+	stdout: string;
+	stderr: string;
+}
+
+/** One process in the sandbox. Its `args` come from inside the VM and are untrusted. */
+export interface ProcessInfo {
+	pid: number;
+	pgid: number;
+	args: string;
+}
+
+export interface CreateOptions {
+	image?: string;
+	timeoutMs: number;
+	networkPolicy?: NetworkPolicy;
+}
+
+/** Thrown when a pinned session is no longer the sandbox's running session.
+ * The caller treats it as "job lost"; it never resumes the sandbox. */
+export class SessionEndedError extends Error {
+	constructor(readonly session: SessionRef) {
+		super(`session ${session.sessionId} of ${session.sandbox} is not running`);
+		this.name = "SessionEndedError";
+	}
+}
+
+/** Thrown when a session exists but has not started yet. Retry later. */
+export class SessionNotReadyError extends Error {
+	constructor(readonly session: SessionRef) {
+		super(`session ${session.sessionId} of ${session.sandbox} is not ready`);
+		this.name = "SessionNotReadyError";
+	}
+}
+
+/** Thrown when a file is larger than the caller allowed. The file is not buffered past that size. */
+export class FileTooLargeError extends Error {
+	constructor(
+		readonly path: string,
+		readonly maxBytes: number,
+	) {
+		super(`${path} is larger than ${maxBytes} bytes`);
+		this.name = "FileTooLargeError";
+	}
+}
+
+/** The process listing is larger than the cap, so it cannot say whether a job is live. This is a property of the sandbox's contents, not a sign that the sweep itself is broken. */
+export class ProcessListTooLargeError extends Error {
+	constructor() {
+		super("process list too large");
+		this.name = "ProcessListTooLargeError";
+	}
+}
+
+/** The only surface the orchestrator uses on Vercel Sandbox. Every call except
+ * `getOrCreate` is pinned to a session id and fails with `SessionEndedError`
+ * instead of waking a stopped sandbox. */
+export interface SandboxClient {
+	/** Finds the named persistent sandbox or creates it, resumes it and waits until it runs.
+	 * `options` apply only when the sandbox is created; an existing sandbox keeps its settings. */
+	getOrCreate(name: string, options: CreateOptions): Promise<SessionInfo>;
+	/** Reads the sandbox's current session without resuming it; null when the sandbox does not exist. */
+	currentSession(name: string): Promise<SessionInfo | null>;
+	run(session: SessionRef, command: CommandSpec): Promise<CommandOutcome>;
+	writeFiles(
+		session: SessionRef,
+		files: { path: string; content: string | Uint8Array }[],
+	): Promise<void>;
+	/** Null when the file does not exist; throws FileTooLargeError past `maxBytes`, reading at most one chunk beyond. */
+	readFile(
+		session: SessionRef,
+		path: string,
+		maxBytes: number,
+	): Promise<Uint8Array | null>;
+	stop(session: SessionRef): Promise<void>;
+	update(
+		session: SessionRef,
+		change: { networkPolicy: NetworkPolicy },
+	): Promise<void>;
+	extendTimeout(session: SessionRef, durationMs: number): Promise<void>;
+	/** Processes running in the session. The Sandbox SDK has no command-listing call, so this reads `ps`.
+	 * Throws when `ps` fails or prints nothing: an empty list is never an answer. */
+	listCommands(session: SessionRef): Promise<ProcessInfo[]>;
+}
+
+export interface VercelClientOptions {
+	sleep?(ms: number): Promise<void>;
+	now?(): number;
+	readyTimeoutMs?: number;
+}
+
+/** Parses `ps -eo pid=,pgid=,args=` output from inside the sandbox. Lines that
+ * do not match are dropped, and the count and line length are capped. */
+export function parseProcessList(output: string): ProcessInfo[] {
+	const processes: ProcessInfo[] = [];
+	for (const line of output.split("\n").slice(0, MAX_PROCESS_LINES)) {
+		const match = PS_LINE.exec(line);
+		if (!match) continue;
+		const pid = Number(match[1]);
+		const pgid = Number(match[2]);
+		if (!Number.isSafeInteger(pid) || !Number.isSafeInteger(pgid)) continue;
+		processes.push({
+			pid,
+			pgid,
+			args: (match[3] ?? "").slice(0, MAX_ARGS_CHARS),
+		});
+	}
+	return processes;
+}
+
+function statusOf(raw: string): SessionInfo["status"] {
+	if (raw === "running") return "running";
+	if (raw === "pending") return "pending";
+	return "ended";
+}
+
+function isNotFound(error: unknown): boolean {
+	return error instanceof APIError && error.response.status === 404;
+}
+
+function infoOf(sandbox: Sandbox): SessionInfo | null {
+	let session: Session;
+	try {
+		session = sandbox.currentSession();
+	} catch {
+		return null;
+	}
+	return {
+		sandbox: sandbox.name,
+		sessionId: session.sessionId,
+		status: statusOf(session.status),
+	};
+}
+
+async function pinned(ref: SessionRef): Promise<Session> {
+	let sandbox: Sandbox;
+	try {
+		sandbox = await Sandbox.get({ name: ref.sandbox, resume: false });
+	} catch (error) {
+		if (isNotFound(error)) throw new SessionEndedError(ref);
+		throw error;
+	}
+	let session: Session;
+	try {
+		session = sandbox.currentSession();
+	} catch {
+		throw new SessionEndedError(ref);
+	}
+	if (session.sessionId !== ref.sessionId) throw new SessionEndedError(ref);
+	const status = statusOf(session.status);
+	if (status === "pending") throw new SessionNotReadyError(ref);
+	if (status !== "running") throw new SessionEndedError(ref);
+	return session;
+}
+
+async function boundedOutput(command: Command, maxChars: number) {
+	const out = { stdout: "", stderr: "", truncated: false };
+	const logs = command.logs();
+	try {
+		for await (const line of logs) {
+			const stream = line.stream === "stdout" ? "stdout" : "stderr";
+			const room = maxChars - out[stream].length;
+			out[stream] += line.data.slice(0, Math.max(room, 0));
+			if (line.data.length > room) {
+				out.truncated = true;
+				break;
+			}
+		}
+	} finally {
+		logs.close();
+	}
+	return out;
+}
+
+/** SandboxClient over `@vercel/sandbox`. The SDK is imported nowhere else. */
+export function createVercelSandboxClient(
+	options: VercelClientOptions = {},
+): SandboxClient {
+	const sleep =
+		options.sleep ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));
+	const now = options.now ?? Date.now;
+	const readyTimeoutMs = options.readyTimeoutMs ?? READY_TIMEOUT_MS;
+
+	async function runChecked(
+		ref: SessionRef,
+		command: CommandSpec,
+	): Promise<CommandOutcome & { truncated: boolean }> {
+		const session = await pinned(ref);
+		const params = {
+			cmd: command.cmd,
+			...(command.args === undefined ? {} : { args: command.args }),
+			...(command.cwd === undefined ? {} : { cwd: command.cwd }),
+			...(command.env === undefined ? {} : { env: command.env }),
+		};
+		if (command.detached) {
+			const started = await session.runCommand({ ...params, detached: true });
+			return {
+				commandId: started.cmdId,
+				exitCode: null,
+				stdout: "",
+				stderr: "",
+				truncated: false,
+			};
+		}
+		const finished = await session.runCommand(params);
+		const output = await boundedOutput(finished, MAX_OUTPUT_CHARS);
+		return {
+			commandId: finished.cmdId,
+			exitCode: finished.exitCode,
+			...output,
+		};
+	}
+
+	return {
+		async getOrCreate(name, create) {
+			const sandbox = await Sandbox.getOrCreate({
+				name,
+				persistent: true,
+				resume: true,
+				timeout: create.timeoutMs,
+				...(create.image === undefined ? {} : { image: create.image }),
+				...(create.networkPolicy === undefined
+					? {}
+					: { networkPolicy: create.networkPolicy }),
+				snapshotExpiration: SNAPSHOT_EXPIRATION_MS,
+				keepLastSnapshots: { count: 2, deleteEvicted: true },
+			});
+			let info = infoOf(sandbox);
+			const deadline = now() + readyTimeoutMs;
+			while (info?.status === "pending") {
+				if (now() >= deadline)
+					throw new SessionNotReadyError({
+						sandbox: name,
+						sessionId: info.sessionId,
+					});
+				await sleep(READY_POLL_MS);
+				info = infoOf(await Sandbox.get({ name, resume: false }));
+			}
+			if (info?.status !== "running")
+				throw new Error(`sandbox ${name} did not resume`);
+			return info;
+		},
+		async currentSession(name) {
+			try {
+				return infoOf(await Sandbox.get({ name, resume: false }));
+			} catch (error) {
+				if (isNotFound(error)) return null;
+				throw error;
+			}
+		},
+		async run(ref, command) {
+			const { truncated: _truncated, ...outcome } = await runChecked(
+				ref,
+				command,
+			);
+			return outcome;
+		},
+		async writeFiles(ref, files) {
+			await (await pinned(ref)).writeFiles(files);
+		},
+		async readFile(ref, path, maxBytes) {
+			const stream = await (await pinned(ref)).readFile({ path });
+			if (stream === null) return null;
+			const chunks: Buffer[] = [];
+			let total = 0;
+			for await (const chunk of stream as AsyncIterable<Buffer | string>) {
+				const buffer = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
+				total += buffer.length;
+				if (total > maxBytes) {
+					(stream as { destroy?: () => void }).destroy?.();
+					throw new FileTooLargeError(path, maxBytes);
+				}
+				chunks.push(buffer);
+			}
+			return new Uint8Array(Buffer.concat(chunks));
+		},
+		async stop(ref) {
+			await (await pinned(ref)).stop();
+		},
+		async update(ref, change) {
+			await (await pinned(ref)).update(change);
+		},
+		async extendTimeout(ref, durationMs) {
+			await (await pinned(ref)).extendTimeout(durationMs);
+		},
+		async listCommands(ref) {
+			const listing = await runChecked(ref, {
+				cmd: "ps",
+				args: ["-eo", "pid=,pgid=,args="],
+			});
+			if (listing.exitCode !== 0)
+				throw new Error(`ps exited with ${listing.exitCode}`);
+			if (listing.truncated) throw new ProcessListTooLargeError();
+			const processes = parseProcessList(listing.stdout);
+			if (processes.length === 0) throw new Error("ps listed no processes");
+			return processes;
+		},
+	};
+}

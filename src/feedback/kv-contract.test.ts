@@ -8,6 +8,7 @@ import {
 	CLAIM_RENEW,
 	DEL_IF_EQ,
 	EXPIRE_IF_EQ,
+	INCR_WITH_TTL,
 	SET_IF_HELD,
 } from "./kv-scripts.js";
 
@@ -179,6 +180,30 @@ describe.each(backends)("kv scripts ($name)", ({ enabled, make }) => {
 			).toBe(1);
 			expect(await kv.get(target)).toBe("v");
 			expect(await kv.ttl(target)).toBeGreaterThan(0);
+		});
+
+		it("INCR_WITH_TTL counts from one, keeps counting, and sets the TTL each time", async () => {
+			const kv = make();
+			const k = key();
+			expect(await kv.eval(INCR_WITH_TTL, [k], ["100"])).toBe(1);
+			expect(await kv.ttl(k)).toBeGreaterThan(0);
+			expect(await kv.ttl(k)).toBeLessThanOrEqual(100);
+			expect(await kv.eval(INCR_WITH_TTL, [k], ["500"])).toBe(2);
+			expect(await kv.ttl(k)).toBeGreaterThan(100);
+			expect(await kv.get(k)).toBe("2");
+		});
+
+		it.each([
+			"0",
+			"-1",
+			"1.5",
+			"abc",
+		])("INCR_WITH_TTL rejects the TTL %s and leaves the counter alone", async (ttl) => {
+			const kv = make();
+			const k = key();
+			await kv.eval(INCR_WITH_TTL, [k], ["100"]);
+			await expect(kv.eval(INCR_WITH_TTL, [k], [ttl])).rejects.toThrow();
+			expect(await kv.get(k)).toBe("1");
 		});
 
 		it("DEL_IF_EQ deletes only on an exact match", async () => {

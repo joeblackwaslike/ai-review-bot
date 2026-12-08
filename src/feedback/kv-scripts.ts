@@ -44,3 +44,9 @@ export const SET_IF_HELD = `if redis.call('get', KEYS[1]) == ARGV[1] then
   return 1
 end
 return 0`;
+
+/** KEYS[1]=counter. ARGV: ttl seconds. Adds one, sets the TTL in the same step, and returns the new count. */
+export const INCR_WITH_TTL = `${VALID_TTL("ARGV[1]")}
+local n = redis.call('incr', KEYS[1])
+redis.call('expire', KEYS[1], ARGV[1])
+return n`;

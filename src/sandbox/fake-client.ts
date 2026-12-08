@@ -1,0 +1,378 @@
+import { createHash } from "node:crypto";
+import {
+	type CommandOutcome,
+	type CommandSpec,
+	type CreateOptions,
+	FileTooLargeError,
+	type ProcessInfo,
+	type SandboxClient,
+	SessionEndedError,
+	type SessionInfo,
+	type SessionRef,
+} from "./client.js";
+
+interface FakeProcess extends ProcessInfo {
+	sessionId: string;
+}
+
+interface FakeSandbox {
+	sessions: { id: string; running: boolean }[];
+	files: Map<string, Uint8Array>;
+	processes: FakeProcess[];
+	pendingFiles: [string, Uint8Array][];
+	deferredLaunches: string[][];
+	nextPid: number;
+}
+
+export type KillBehavior = "normal" | "ignoreTerm" | "immortal";
+export type LaunchMode = "normal" | "errorFile" | "silentFailure";
+
+export interface FakeSandboxClient extends SandboxClient {
+	sessionsCreated(name: string): number;
+	stopCalls(): string[];
+	/** The platform ends the session (timeout or crash) without the orchestrator asking. */
+	endSession(name: string): void;
+	killProcessesMatching(name: string, token: string): void;
+	putFile(name: string, path: string, content: string): void;
+	getFile(name: string, path: string): string | null;
+	hasFile(name: string, path: string): boolean;
+	liveProcesses(name: string): ProcessInfo[];
+	commandLog(): CommandSpec[];
+	failListCommands(error: Error | null): void;
+	/** A launched job's pid file becomes visible only after the next file read. */
+	delayPidFile(delay: boolean): void;
+	/** A detached launch does nothing until `runDeferredLaunches`. */
+	deferLaunches(defer: boolean): void;
+	runDeferredLaunches(name: string): void;
+	setKillBehavior(behavior: KillBehavior): void;
+	setLaunchMode(mode: LaunchMode, launchLog?: string): void;
+	/** `empty` makes `ps` print nothing, which the real client reports as an error. */
+	setPsOutput(output: "normal" | "empty"): void;
+	addProcess(name: string, process: ProcessInfo): void;
+	failCommand(cmd: string, exitCode: number, stderr?: string): void;
+	/** A getOrCreate that hangs forever, to exercise timeouts. */
+	hangStop(hang: boolean): void;
+	/** A sandbox's current session reports itself as another id (a platform wake). */
+	wakeSession(name: string): SessionInfo;
+}
+
+const enc = new TextEncoder();
+const bytesOf = (content: string | Uint8Array) =>
+	typeof content === "string" ? enc.encode(content) : content;
+
+/** In-memory SandboxClient. Files outlive a session the way a snapshot does,
+ * processes do not, and a detached launch behaves like the real wrapper script:
+ * it exits at once if the job directory already has a live process, writes the
+ * pid file, then exits if a `cancelled` marker exists, and otherwise keeps a
+ * process running. Calls on a missing sandbox or an ended session throw
+ * SessionEndedError, as the pinned real client does. */
+export function createFakeSandboxClient(): FakeSandboxClient {
+	const sandboxes = new Map<string, FakeSandbox>();
+	const stops: string[] = [];
+	const log: CommandSpec[] = [];
+	const failures = new Map<string, { exitCode: number; stderr: string }>();
+	let listFailure: Error | null = null;
+	let delayPid = false;
+	let deferLaunch = false;
+	let killBehavior: KillBehavior = "normal";
+	let launchMode: LaunchMode = "normal";
+	let launchLog = "bash: boom";
+	let launchTextSet = false;
+	let psOutput: "normal" | "empty" = "normal";
+	let hangingStop = false;
+
+	const current = (sandbox: FakeSandbox) =>
+		sandbox.sessions[sandbox.sessions.length - 1];
+
+	function newSession(name: string, sandbox: FakeSandbox): SessionInfo {
+		const id = `${name}-s${sandbox.sessions.length + 1}`;
+		sandbox.sessions.push({ id, running: true });
+		return { sandbox: name, sessionId: id, status: "running" };
+	}
+
+	function pinned(ref: SessionRef): FakeSandbox {
+		const sandbox = sandboxes.get(ref.sandbox);
+		const session = sandbox && current(sandbox);
+		if (
+			!sandbox ||
+			!session ||
+			session.id !== ref.sessionId ||
+			!session.running
+		)
+			throw new SessionEndedError(ref);
+		return sandbox;
+	}
+
+	function endCurrent(sandbox: FakeSandbox) {
+		const session = current(sandbox);
+		if (session) session.running = false;
+		sandbox.processes = sandbox.processes.filter(
+			(process) => process.sessionId !== session?.id,
+		);
+	}
+
+	function flushPending(sandbox: FakeSandbox) {
+		for (const [path, content] of sandbox.pendingFiles)
+			sandbox.files.set(path, content);
+		sandbox.pendingFiles = [];
+	}
+
+	function execLaunch(sandbox: FakeSandbox, args: string[]) {
+		const [jobDir = "", budget = "", entry = ""] = args.slice(
+			args.indexOf("--") + 1,
+		);
+		const session = current(sandbox);
+		if (!session) return;
+		if (launchMode === "errorFile") {
+			sandbox.files.set(
+				`${jobDir}/launch-error`,
+				enc.encode(launchTextSet ? launchLog : "flock is missing"),
+			);
+			return;
+		}
+		if (launchMode === "silentFailure") {
+			sandbox.files.set(`${jobDir}/launch.log`, enc.encode(launchLog));
+			return;
+		}
+		const held = sandbox.processes.some((process) =>
+			process.args.split(" ").includes(jobDir),
+		);
+		if (held) return;
+		const pid = sandbox.nextPid++;
+		sandbox.processes.push({
+			pid,
+			pgid: pid,
+			sessionId: session.id,
+			args: `timeout --kill-after=30s ${budget}s node ${entry} ${jobDir}`,
+		});
+		const pidFile: [string, Uint8Array] = [
+			`${jobDir}/pid`,
+			enc.encode(`${pid}\n`),
+		];
+		if (delayPid) sandbox.pendingFiles.push(pidFile);
+		else sandbox.files.set(...pidFile);
+		if (sandbox.files.has(`${jobDir}/cancelled`))
+			sandbox.processes = sandbox.processes.filter((p) => p.pid !== pid);
+	}
+
+	function launch(sandbox: FakeSandbox, args: string[]): CommandOutcome {
+		if (deferLaunch) sandbox.deferredLaunches.push(args);
+		else execLaunch(sandbox, args);
+		return {
+			commandId: `cmd-${sandbox.nextPid}`,
+			exitCode: null,
+			stdout: "",
+			stderr: "",
+		};
+	}
+
+	function runPlain(
+		sandbox: FakeSandbox,
+		command: CommandSpec,
+	): CommandOutcome {
+		const args = command.args ?? [];
+		const done = (
+			exitCode: number,
+			stdout = "",
+			stderr = "",
+		): CommandOutcome => ({
+			commandId: "cmd",
+			exitCode,
+			stdout,
+			stderr,
+		});
+		const injected = failures.get(command.cmd);
+		if (injected) return done(injected.exitCode, "", injected.stderr);
+		if (command.cmd === "kill") {
+			const signal = args[0];
+			const raw = args[args.length - 1] ?? "";
+			const byGroup = raw.startsWith("-");
+			const target = Math.abs(Number(raw));
+			const survives =
+				killBehavior === "immortal" ||
+				(killBehavior === "ignoreTerm" && signal === "-TERM");
+			if (!survives)
+				sandbox.processes = sandbox.processes.filter((process) =>
+					byGroup ? process.pgid !== target : process.pid !== target,
+				);
+			return done(0);
+		}
+		if (command.cmd === "test") {
+			const file = sandbox.files.get(args[1] ?? "");
+			const ok =
+				args[0] === "-s" ? (file?.length ?? 0) > 0 : file !== undefined;
+			return done(ok ? 0 : 1);
+		}
+		if (command.cmd === "sha256sum") {
+			const file = sandbox.files.get(args[0] ?? "");
+			if (!file) return done(1, "", "No such file");
+			const hex = createHash("sha256").update(file).digest("hex");
+			return done(0, `${hex}  ${args[0]}\n`);
+		}
+		if (command.cmd === "mv") {
+			const [, from = "", to = ""] = args;
+			const file = sandbox.files.get(from);
+			if (!file) return done(1, "", "No such file");
+			sandbox.files.set(to, file);
+			sandbox.files.delete(from);
+			return done(0);
+		}
+		if (command.cmd === "tail") {
+			const file = sandbox.files.get(args[2] ?? "");
+			return done(file ? 0 : 1, file ? new TextDecoder().decode(file) : "");
+		}
+		return done(0);
+	}
+
+	return {
+		async getOrCreate(name, _options: CreateOptions) {
+			let sandbox = sandboxes.get(name);
+			if (!sandbox) {
+				sandbox = {
+					sessions: [],
+					files: new Map(),
+					processes: [],
+					pendingFiles: [],
+					deferredLaunches: [],
+					nextPid: 100,
+				};
+				sandboxes.set(name, sandbox);
+				return newSession(name, sandbox);
+			}
+			const session = current(sandbox);
+			if (session?.running)
+				return { sandbox: name, sessionId: session.id, status: "running" };
+			return newSession(name, sandbox);
+		},
+		async currentSession(name) {
+			const sandbox = sandboxes.get(name);
+			const session = sandbox && current(sandbox);
+			if (!session) return null;
+			return {
+				sandbox: name,
+				sessionId: session.id,
+				status: session.running ? "running" : "ended",
+			};
+		},
+		async run(ref, command) {
+			const sandbox = pinned(ref);
+			log.push(command);
+			if (command.detached) return launch(sandbox, command.args ?? []);
+			return runPlain(sandbox, command);
+		},
+		async writeFiles(ref, files) {
+			const sandbox = pinned(ref);
+			for (const file of files)
+				sandbox.files.set(file.path, bytesOf(file.content));
+		},
+		async readFile(ref, path, maxBytes) {
+			const sandbox = pinned(ref);
+			const content = sandbox.files.get(path);
+			flushPending(sandbox);
+			if (!content) return null;
+			if (content.length > maxBytes)
+				throw new FileTooLargeError(path, maxBytes);
+			return content;
+		},
+		async stop(ref) {
+			const sandbox = pinned(ref);
+			if (hangingStop) await new Promise(() => {});
+			stops.push(ref.sandbox);
+			endCurrent(sandbox);
+		},
+		async update(ref) {
+			pinned(ref);
+		},
+		async extendTimeout(ref) {
+			pinned(ref);
+		},
+		async listCommands(ref) {
+			const sandbox = pinned(ref);
+			if (listFailure) throw listFailure;
+			const listed = [
+				{ pid: 1, pgid: 1, args: "init" },
+				...sandbox.processes.map(({ pid, pgid, args }) => ({
+					pid,
+					pgid,
+					args,
+				})),
+			];
+			if (psOutput === "empty") throw new Error("ps listed no processes");
+			return listed;
+		},
+		sessionsCreated: (name) => sandboxes.get(name)?.sessions.length ?? 0,
+		stopCalls: () => [...stops],
+		endSession(name) {
+			const sandbox = sandboxes.get(name);
+			if (sandbox) endCurrent(sandbox);
+		},
+		killProcessesMatching(name, token) {
+			const sandbox = sandboxes.get(name);
+			if (sandbox)
+				sandbox.processes = sandbox.processes.filter(
+					(process) => !process.args.split(" ").includes(token),
+				);
+		},
+		putFile(name, path, content) {
+			sandboxes.get(name)?.files.set(path, enc.encode(content));
+		},
+		getFile(name, path) {
+			const file = sandboxes.get(name)?.files.get(path);
+			return file ? new TextDecoder().decode(file) : null;
+		},
+		hasFile: (name, path) => sandboxes.get(name)?.files.has(path) ?? false,
+		liveProcesses: (name) =>
+			(sandboxes.get(name)?.processes ?? []).map(({ pid, pgid, args }) => ({
+				pid,
+				pgid,
+				args,
+			})),
+		commandLog: () => [...log],
+		failListCommands(error) {
+			listFailure = error;
+		},
+		delayPidFile(delay) {
+			delayPid = delay;
+		},
+		deferLaunches(defer) {
+			deferLaunch = defer;
+		},
+		runDeferredLaunches(name) {
+			const sandbox = sandboxes.get(name);
+			if (!sandbox) return;
+			const queued = sandbox.deferredLaunches;
+			sandbox.deferredLaunches = [];
+			for (const args of queued) execLaunch(sandbox, args);
+		},
+		setKillBehavior(behavior) {
+			killBehavior = behavior;
+		},
+		setLaunchMode(mode, text) {
+			launchMode = mode;
+			if (text !== undefined) {
+				launchLog = text;
+				launchTextSet = true;
+			}
+		},
+		setPsOutput(output) {
+			psOutput = output;
+		},
+		addProcess(name, process) {
+			const sandbox = sandboxes.get(name);
+			const session = sandbox && current(sandbox);
+			if (sandbox && session)
+				sandbox.processes.push({ ...process, sessionId: session.id });
+		},
+		failCommand(cmd, exitCode, stderr = "") {
+			failures.set(cmd, { exitCode, stderr });
+		},
+		hangStop(hang) {
+			hangingStop = hang;
+		},
+		wakeSession(name) {
+			const sandbox = sandboxes.get(name);
+			if (!sandbox) throw new Error("no such sandbox");
+			return newSession(name, sandbox);
+		},
+	};
+}
