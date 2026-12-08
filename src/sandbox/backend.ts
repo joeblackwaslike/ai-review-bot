@@ -379,8 +379,15 @@ export class SandboxBackend {
 				shared &&
 				!live &&
 				(await freshJobs(this.deps.kv, sandbox, this.deps.clock())).length === 0
-			)
-				await denyAll();
+			) {
+				try {
+					await denyAll();
+				} catch (error) {
+					if (!(error instanceof SandboxBusyError))
+						await this.policy.failClosed(ref, holdsLock);
+					throw error;
+				}
+			}
 			if (live) return { sessionId: info.sessionId, created: !shared };
 			if (!(await holdsLock()))
 				throw new SandboxBusyError(sandbox, {
@@ -528,18 +535,20 @@ export class SandboxBackend {
 		return [...jobs.values()];
 	}
 
-	/** Writes the record after a narrowing. When the policy change already failed, a write that
-	 * fails too (the lock was lost) must not mask that error, so it is dropped. */
+	/** Writes the record after a narrowing. A write that fails because the lock expired is
+	 * logged and dropped: the new owner recomputes, and the caller's bookkeeping must go on. */
 	private async writeAfterNarrow(
 		sandbox: string,
 		token: string,
-		policyError: unknown,
 		record: SbxRecord,
 	) {
 		try {
 			await writeSbx(this.deps.kv, sandbox, token, record);
 		} catch (error) {
-			if (policyError === undefined) throw error;
+			if (await this.holdsLockWith(sandbox, token)()) throw error;
+			console.error("the lock was lost before the sandbox record was written", {
+				sandbox,
+			});
 		}
 	}
 
@@ -1268,7 +1277,7 @@ export class SandboxBackend {
 					this.holdsLockWith(sandbox, token),
 				);
 				policyError = narrowed.error;
-				await this.writeAfterNarrow(sandbox, token, policyError, {
+				await this.writeAfterNarrow(sandbox, token, {
 					...narrowed.record,
 					state: "draining",
 					updatedAt: clock(),
@@ -1388,7 +1397,7 @@ export class SandboxBackend {
 					this.holdsLockWith(slot.sandbox, token),
 				);
 				policyError = narrowed.error;
-				await this.writeAfterNarrow(slot.sandbox, token, policyError, {
+				await this.writeAfterNarrow(slot.sandbox, token, {
 					...narrowed.record,
 					lastJobEnd: clock(),
 				});

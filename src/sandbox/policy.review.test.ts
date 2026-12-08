@@ -332,4 +332,42 @@ describe("second review round", () => {
 
 		expect(client.stopCalls()).not.toContain(NAME);
 	});
+
+	it("stops a shared session whose deny-all failed, and reports busy", async () => {
+		const { backend, client, kv, time } = createHarness();
+		await backend.acquireSlot(runInput("r1", 7, ["anthropic"]));
+		await kv.zrem(`jobs:${NAME}`, "r1");
+		await kv.set(
+			sbxKey(NAME),
+			JSON.stringify({ state: "stopped", updatedAt: time.now }),
+			3600,
+		);
+		client.failUpdate(new Error("down"));
+
+		await expect(
+			backend.acquireSlot(runInput("r2", 7, ["openai"])),
+		).rejects.toBeInstanceOf(SandboxBusyError);
+
+		expect(client.stopCalls()).toContain(NAME);
+	});
+
+	it("finishes the release when the lock expires after a successful narrowing", async () => {
+		const { backend, client, kv, events } = createHarness();
+		const slot = await backend.acquireSlot(runInput("r1", 7, ["anthropic"]));
+		const update = client.update.bind(client);
+		client.update = async (ref, change) => {
+			await update(ref, change);
+			await kv.del(lockKey(NAME));
+		};
+
+		await backend.releaseSlot(slot);
+
+		expect(client.policyOf(NAME)).toBe("deny-all");
+		expect(await kv.get("run-slot:r1")).toBeNull();
+		expect(events).toContainEqual({
+			type: "job_end",
+			runId: "r1",
+			sandbox: NAME,
+		});
+	});
 });
