@@ -17,11 +17,17 @@ import {
 	SessionEndedError,
 	type SessionRef,
 } from "./client.js";
-import { type ActiveJob, type PolicyDeps, PolicyManager } from "./policy.js";
+import {
+	type ActiveJob,
+	type PolicyDeps,
+	PolicyManager,
+	stopSession,
+} from "./policy.js";
 import { newRunId } from "./run-id.js";
 import {
 	assertRepoId,
 	assertRunId,
+	freshJobs,
 	jobDirOf,
 	jobProcesses,
 	jobsKey,
@@ -337,14 +343,12 @@ export class SandboxBackend {
 		throw new SandboxBusyError(sandbox);
 	}
 
-	private async stopQuietly(ref: SessionRef) {
-		try {
-			await this.deps.client.stop(ref);
-		} catch (error) {
-			console.error("could not stop a session after a failed start", {
-				error: error instanceof Error ? error.name : "Error",
-			});
-		}
+	private stopQuietly(ref: SessionRef) {
+		return stopSession(
+			this.deps.client,
+			ref,
+			"could not stop a session after a failed start",
+		);
 	}
 
 	private async resumeAndClean(
@@ -364,13 +368,20 @@ export class SandboxBackend {
 		const shared =
 			before?.status === "running" && before.sessionId === info.sessionId;
 		try {
-			if (!shared && before !== null)
-				await this.policy.apply(ref, [], {
+			const denyAll = () =>
+				this.policy.apply(ref, [], {
 					guard: this.lockGuard(sandbox, holdsLock),
 				});
+			if (!shared && before !== null) await denyAll();
 			const running = await client.listCommands(ref);
-			if (jobsRunning(running, layout.jobsDir))
-				return { sessionId: info.sessionId, created: !shared };
+			const live = jobsRunning(running, layout.jobsDir);
+			if (
+				shared &&
+				!live &&
+				(await freshJobs(this.deps.kv, sandbox, this.deps.clock())).length === 0
+			)
+				await denyAll();
+			if (live) return { sessionId: info.sessionId, created: !shared };
 			if (!(await holdsLock()))
 				throw new SandboxBusyError(sandbox, {
 					cause: new Error("the admission lock was lost before cleanup"),
@@ -467,10 +478,20 @@ export class SandboxBackend {
 			await this.deps.kv.zrem(jobsKey(sandbox), runId);
 			if (!(await holdsLock())) return;
 			if (saved) await this.deps.kv.del(slotKey(runId));
-			if (before.state === "running") {
-				const { error } = await this.narrow(sandbox, before, holdsLock);
-				if (error !== undefined) throw error;
-				return;
+			if (before.state === "running" || !created) {
+				const { error } = await this.narrow(
+					sandbox,
+					before.state === "running" ? before : started,
+					holdsLock,
+				);
+				if (error !== undefined)
+					console.error(
+						"could not narrow the policy after a failed admission",
+						{
+							error: error instanceof Error ? error.name : "Error",
+						},
+					);
+				if (before.state === "running") return;
 			}
 			if (created && started.sessionId !== undefined)
 				await this.stopQuietly({ sandbox, sessionId: started.sessionId });
@@ -505,6 +526,21 @@ export class SandboxBackend {
 			});
 		}
 		return [...jobs.values()];
+	}
+
+	/** Writes the record after a narrowing. When the policy change already failed, a write that
+	 * fails too (the lock was lost) must not mask that error, so it is dropped. */
+	private async writeAfterNarrow(
+		sandbox: string,
+		token: string,
+		policyError: unknown,
+		record: SbxRecord,
+	) {
+		try {
+			await writeSbx(this.deps.kv, sandbox, token, record);
+		} catch (error) {
+			if (policyError === undefined) throw error;
+		}
 	}
 
 	private lockGuard(sandbox: string, holdsLock: () => Promise<boolean>) {
@@ -557,10 +593,10 @@ export class SandboxBackend {
 		} catch (error) {
 			if (error instanceof SessionEndedError) return { record };
 			if (!(error instanceof SandboxBusyError))
-				await this.policy.failClosed({
-					sandbox,
-					sessionId: sessionOf(record),
-				});
+				await this.policy.failClosed(
+					{ sandbox, sessionId: sessionOf(record) },
+					holdsLock,
+				);
 			return { record, error };
 		}
 	}
@@ -605,7 +641,7 @@ export class SandboxBackend {
 			updatedAt: now,
 		};
 		const write = (next: SbxRecord) => writeSbx(kv, sandbox, token, next);
-		const holdsLock = async () => (await kv.get(lockKey(sandbox))) === token;
+		const holdsLock = this.holdsLockWith(sandbox, token);
 
 		if (
 			record.state === "starting" ||
@@ -1232,7 +1268,7 @@ export class SandboxBackend {
 					this.holdsLockWith(sandbox, token),
 				);
 				policyError = narrowed.error;
-				await writeSbx(kv, sandbox, token, {
+				await this.writeAfterNarrow(sandbox, token, policyError, {
 					...narrowed.record,
 					state: "draining",
 					updatedAt: clock(),
@@ -1352,7 +1388,7 @@ export class SandboxBackend {
 					this.holdsLockWith(slot.sandbox, token),
 				);
 				policyError = narrowed.error;
-				await writeSbx(kv, slot.sandbox, token, {
+				await this.writeAfterNarrow(slot.sandbox, token, policyError, {
 					...narrowed.record,
 					lastJobEnd: clock(),
 				});

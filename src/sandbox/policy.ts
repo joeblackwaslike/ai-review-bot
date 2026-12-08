@@ -131,8 +131,9 @@ export function buildPolicy(
 export interface ApplyOptions {
 	/** Throws unless the caller still holds the sandbox lock. It runs right before the update. */
 	guard(): Promise<void>;
-	/** The change only removes access. A GitHub token is never minted for it: the cached one is
-	 * kept, or the GitHub hosts are dropped, but the keys of ended jobs always go. */
+	/** The change only removes access. The minter is never called for it: a cached token younger
+	 * than the max age is kept, otherwise the GitHub hosts are dropped. The keys of ended jobs
+	 * always go. */
 	narrow?: boolean;
 }
 
@@ -166,7 +167,7 @@ export class PolicyManager {
 			return undefined;
 		}
 		const token = options.narrow
-			? await this.cachedOrFresh(session.sandbox, first.repoName)
+			? this.freshCached(session.sandbox)
 			: await this.token(session.sandbox, first.repoName);
 		const policy = buildPolicy(
 			jobs,
@@ -179,29 +180,33 @@ export class PolicyManager {
 	}
 
 	/** Takes the sandbox to deny-all, or stops its session when even that fails: a stopped
-	 * sandbox has no network, and its next session starts at deny-all. */
-	async failClosed(session: SessionRef): Promise<void> {
+	 * sandbox has no network, and its next session starts at deny-all. The stop is skipped when
+	 * the lock is gone, because the new owner recomputes the policy. */
+	async failClosed(
+		session: SessionRef,
+		holdsLock: () => Promise<boolean>,
+	): Promise<void> {
 		this.tokens.delete(session.sandbox);
 		try {
 			await this.client.update(session, { networkPolicy: "deny-all" });
-		} catch {
-			try {
-				await this.client.stop(session);
-			} catch (error) {
-				console.error("could not stop a session with a stale network policy", {
-					error: errorName(error),
-				});
-			}
+		} catch (error) {
+			console.error("could not set deny-all on a sandbox", {
+				error: errorName(error),
+			});
+			if (await holdsLock())
+				await stopSession(
+					this.client,
+					session,
+					"could not stop a session with a stale network policy",
+				);
 		}
 	}
 
-	private async cachedOrFresh(sandbox: string, repoName: string) {
-		try {
-			return await this.token(sandbox, repoName);
-		} catch (error) {
-			if (error instanceof TokenMintError) return this.tokens.get(sandbox);
-			throw error;
-		}
+	private freshCached(sandbox: string) {
+		const cached = this.tokens.get(sandbox);
+		return cached && this.clock() - cached.mintedAt < TOKEN_MAX_AGE_MS
+			? cached
+			: undefined;
 	}
 
 	private async token(sandbox: string, repoName: string) {
@@ -226,6 +231,19 @@ export class PolicyManager {
 			if (error instanceof SessionEndedError) throw error;
 			throw new PolicyUpdateError(session.sandbox, errorName(error));
 		}
+	}
+}
+
+/** Stops a session and logs, with the error name only, when that fails. */
+export async function stopSession(
+	client: SandboxClient,
+	session: SessionRef,
+	what: string,
+): Promise<void> {
+	try {
+		await client.stop(session);
+	} catch (error) {
+		console.error(what, { error: errorName(error) });
 	}
 }
 

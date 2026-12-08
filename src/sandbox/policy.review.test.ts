@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { createHarness, runInput } from "./backend.fake.js";
+import { createHarness, jobInput, runInput } from "./backend.fake.js";
 import { SandboxBackend, SandboxBusyError, sandboxNameOf } from "./backend.js";
 import type { NetworkPolicy } from "./client.js";
 import { PolicyUpdateError } from "./policy.js";
-import { lockKey, readSbx } from "./sbx-state.js";
+import { lockKey, readSbx, sbxKey } from "./sbx-state.js";
 
 const NAME = sandboxNameOf(7);
 const MINUTE = 60_000;
@@ -172,5 +172,164 @@ describe("dropped jobs", () => {
 			runId: "r1",
 			sandbox: NAME,
 		});
+	});
+});
+
+describe("second review round", () => {
+	it("denies a shared running session behind a stale record before cleanup", async () => {
+		const { backend, client, kv, time } = createHarness();
+		await backend.acquireSlot(runInput("r1", 7, ["anthropic"]));
+		await kv.zrem(`jobs:${NAME}`, "r1");
+		await kv.set(
+			sbxKey(NAME),
+			JSON.stringify({ state: "stopped", updatedAt: time.now }),
+			3600,
+		);
+		expect(hosts(client.policyOf(NAME))).toContain("api.anthropic.com");
+		const seen: (NetworkPolicy | undefined)[] = [];
+		const run = client.run.bind(client);
+		client.run = async (ref, command) => {
+			seen.push(client.policyOf(NAME));
+			return run(ref, command);
+		};
+
+		await backend.acquireSlot(runInput("r2", 7, ["openai"]));
+
+		expect(seen[0]).toBe("deny-all");
+	});
+
+	it("rolls an existing session back to no access when the record was stale", async () => {
+		const { backend, client, kv, time } = createHarness();
+		await backend.acquireSlot(runInput("r1", 7, ["anthropic"]));
+		await kv.zrem(`jobs:${NAME}`, "r1");
+		await kv.set(
+			sbxKey(NAME),
+			JSON.stringify({ state: "stopped", updatedAt: time.now }),
+			3600,
+		);
+		const set = kv.set.bind(kv);
+		kv.set = async (key, ...rest) => {
+			if (key === "run-slot:r2") throw new Error("redis down");
+			return set(key, ...rest);
+		};
+
+		await expect(
+			backend.acquireSlot(runInput("r2", 7, ["openai"])),
+		).rejects.toThrow("redis down");
+
+		expect(client.policyOf(NAME)).toBe("deny-all");
+	});
+
+	it("rollback falls back to deny-all and then to stopping the session", async () => {
+		const { backend, client, kv } = createHarness();
+		await backend.acquireSlot(runInput("r1", 7, ["anthropic"]));
+		const set = kv.set.bind(kv);
+		kv.set = async (key, ...rest) => {
+			if (key === "run-slot:r2") {
+				client.failUpdate(new Error("down"));
+				throw new Error("redis down");
+			}
+			return set(key, ...rest);
+		};
+
+		await expect(
+			backend.acquireSlot(runInput("r2", 7, ["openai"])),
+		).rejects.toThrow("redis down");
+
+		expect(client.stopCalls()).toContain(NAME);
+	});
+
+	it("narrowing never mints and drops the GitHub hosts on a cold instance", async () => {
+		const warm = createHarness();
+		const a = await warm.backend.acquireSlot(runInput("r1", 7, ["anthropic"]));
+		await warm.backend.acquireSlot(runInput("r2", 7, ["openai"]));
+		let mints = 0;
+		const cold = new SandboxBackend({
+			...warm.deps,
+			policy: {
+				mintToken: async () => {
+					mints += 1;
+					return "ghs_new";
+				},
+				providerKeys: warm.deps.policy.providerKeys,
+			},
+		});
+
+		await cold.releaseSlot(a);
+
+		expect(mints).toBe(0);
+		expect(hosts(warm.client.policyOf(NAME))).not.toContain("github.com");
+		expect(hosts(warm.client.policyOf(NAME))).toContain("api.openai.com");
+	});
+
+	it("narrowing with a cached token keeps it and the old mint time", async () => {
+		const { backend, client, kv, mints, time } = createHarness();
+		const a = await backend.acquireSlot(runInput("r1", 7, ["anthropic"]));
+		await backend.acquireSlot(runInput("r2", 7, ["openai"]));
+		const mintedAt = (await readSbx(kv, NAME))?.tokenMintedAt;
+		time.now += 10 * MINUTE;
+		await kv.zadd(`jobs:${NAME}`, Math.floor(time.now / 1000), "r2");
+
+		await backend.releaseSlot(a);
+
+		expect(mints).toHaveLength(1);
+		expect(hosts(client.policyOf(NAME))).toContain("github.com");
+		expect((await readSbx(kv, NAME))?.tokenMintedAt).toBe(mintedAt);
+	});
+
+	it("still emits job_end and raises the policy error when the lock is lost mid-narrow", async () => {
+		const { backend, kv, events, deps } = createHarness();
+		const slot = await backend.acquireSlot(runInput("r1", 7, ["anthropic"]));
+		const losing = new SandboxBackend({
+			...deps,
+			policy: {
+				mintToken: deps.policy.mintToken,
+				providerKeys: () => {
+					void kv.del(lockKey(NAME));
+					return deps.policy.providerKeys();
+				},
+			},
+		});
+		await backend.acquireSlot(runInput("r2", 7, ["anthropic"]));
+
+		await expect(losing.releaseSlot(slot)).rejects.toBeInstanceOf(
+			SandboxBusyError,
+		);
+
+		expect(events).toContainEqual({
+			type: "job_end",
+			runId: "r1",
+			sandbox: NAME,
+		});
+		expect(await kv.get("run-slot:r1")).toBeNull();
+	});
+
+	it("cancel with processes falls back to deny-all when narrowing fails", async () => {
+		const { backend, client, kv } = createHarness();
+		const slot = await backend.acquireSlot(runInput("r1", 7, ["anthropic"]));
+		const job = await backend.startJob(slot, jobInput("r1"));
+		client.failUpdate(new Error("down"), 1);
+
+		await expect(backend.cancelJob(job)).rejects.toBeInstanceOf(
+			PolicyUpdateError,
+		);
+
+		expect(client.policyOf(NAME)).toBe("deny-all");
+		expect((await readSbx(kv, NAME))?.state).toBe("draining");
+	});
+
+	it("does not stop the session when the lock is gone at fail-closed time", async () => {
+		const { backend, client, kv } = createHarness();
+		const slot = await backend.acquireSlot(runInput("r1", 7, ["anthropic"]));
+		const update = client.update.bind(client);
+		client.update = async (ref, change) => {
+			await kv.del(lockKey(NAME));
+			return update(ref, change);
+		};
+		client.failUpdate(new Error("down"));
+
+		await expect(backend.releaseSlot(slot)).rejects.toThrow();
+
+		expect(client.stopCalls()).not.toContain(NAME);
 	});
 });
