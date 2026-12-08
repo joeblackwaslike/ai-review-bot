@@ -344,7 +344,8 @@ export interface ReviewComment {
 	start_side?: "RIGHT";
 }
 
-interface PullRequestReview {
+/** The fields of a listed PR review the review logic reads. */
+export interface PullRequestReview {
 	id?: number;
 	body?: string | null;
 	state?: string;
@@ -2316,6 +2317,122 @@ async function openToolSession(
 	}
 }
 
+/** Splits listed reviews into what feeds the prompt. Our own reviews are excluded
+ * from `priorBotReviews`; a sister bot's review (it carries our metadata block)
+ * counts only at the same SHA, and external bots (Code Rabbit and the like)
+ * always count because the review delay lets them finish first.
+ * `priorOwnReview` is our latest review of an older head. */
+export function partitionPriorReviews(
+	existingReviews: PullRequestReview[],
+	context: Pick<
+		ReviewContext,
+		"headSha" | "commentPrefix" | "reviewer" | "appSlug"
+	>,
+): { priorBotReviews: string[]; priorOwnReview: string | null } {
+	const legacyMarker = `Reviewed commit: \`${context.headSha.slice(0, 12)}\``;
+	const ownReviewOf = (review: PullRequestReview) =>
+		isOwnReview(review.body, {
+			commentPrefix: context.commentPrefix,
+			reviewer: context.reviewer,
+			appSlug: context.appSlug,
+			login: review.user?.login,
+		});
+	const priorBotReviews = existingReviews
+		.filter((review) => {
+			const body = review.body ?? "";
+			if (!body) return false;
+			if (ownReviewOf(review)) return false;
+			const meta = parseReviewMetadata(body);
+			if (meta) return meta.sha === context.headSha;
+			if (body.includes("Reviewed commit: `")) {
+				return body.includes(legacyMarker);
+			}
+			return true;
+		})
+		.map((review) => review.body as string);
+
+	const priorOwnReview =
+		existingReviews
+			.filter((review) => {
+				const body = review.body ?? "";
+				if (!ownReviewOf(review)) return false;
+				const meta = parseReviewMetadata(body);
+				if (meta) return meta.sha !== context.headSha;
+				return (
+					body.includes("Reviewed commit: `") && !body.includes(legacyMarker)
+				);
+			})
+			.map((review) => review.body as string)
+			.at(-1) ?? null;
+	return { priorBotReviews, priorOwnReview };
+}
+
+/** What `routeForReview` decides for one PR. */
+export interface ReviewRoute {
+	customPrompt: string;
+	selection: ModelSelection;
+	routedTier: ReviewTier;
+	gateTier: ReviewTier;
+	triageSelection: ModelSelection;
+	revalidateSelection: ModelSelection;
+	summarySelection: ModelSelection;
+	runs: boolean;
+}
+
+/** The model choices and the tier gate for one PR, from its files and the repo's overrides. `runs` is false when the reviewer does not run on the PR's tier. */
+export function routeForReview(
+	input: Pick<
+		ReviewContext,
+		"additions" | "deletions" | "labels" | "reviewer" | "repoOverrides"
+	>,
+	files: PullFile[],
+): ReviewRoute {
+	const { repoOverrides } = input;
+	const customPrompt =
+		repoOverrides?.customPrompt ??
+		getConfigTree().review.customPrompt ??
+		DEFAULT_CUSTOM_PROMPT;
+	const routerContext = {
+		additions: input.additions,
+		deletions: input.deletions,
+		filePaths: files.map((f) => f.filename),
+		labels: input.labels,
+	};
+	const { selection, tier: routedTier } = routeReviewerModel(
+		routerContext,
+		input.reviewer,
+		repoOverrides
+			? {
+					...getConfigTree().routing,
+					sensitivePathPatterns: [
+						...getConfigTree().routing.sensitivePathPatterns,
+						...repoOverrides.extraSensitivePatterns,
+					],
+				}
+			: undefined,
+	);
+	const roleSelection = (role: ReviewerRoleName) =>
+		resolveReviewerRole(getConfigTree(), input.reviewer, role, selection);
+	const gateTier = repoOverrides?.extraSensitivePatterns.length
+		? classifyTier(routerContext, getConfigTree().routing)
+		: routedTier;
+	return {
+		customPrompt,
+		selection,
+		routedTier,
+		gateTier,
+		triageSelection: roleSelection("triage"),
+		revalidateSelection: roleSelection("revalidate"),
+		summarySelection: roleSelection("summary"),
+		runs: shouldRunOnTier(
+			getConfigTree(),
+			input.reviewer,
+			gateTier,
+			repoOverrides?.runOn,
+		),
+	};
+}
+
 async function buildReviewInner(
 	context: ReviewContext,
 	discards: Discard[],
@@ -2361,38 +2478,10 @@ async function buildReviewInner(
 		}
 	}
 
-	// Collect prior reviews for dedup injection into the prompt.
-	// Sister bot (has our metadata block, which also covers the other provider
-	// posting under our heading): include only if same SHA.
-	// External bots (Code Rabbit, etc.): always include — the review delay ensures
-	// they've completed before we run.
-	const priorBotReviews = existingReviews
-		.filter((review) => {
-			const body = review.body ?? "";
-			if (!body) return false;
-			if (ownReviewOf(review)) return false;
-			const meta = parseReviewMetadata(body);
-			if (meta) return meta.sha === context.headSha;
-			if (body.includes("Reviewed commit: `")) {
-				return body.includes(legacyMarker);
-			}
-			return true;
-		})
-		.map((review) => review.body as string);
-
-	const priorOwnReview =
-		existingReviews
-			.filter((review) => {
-				const body = review.body ?? "";
-				if (!ownReviewOf(review)) return false;
-				const meta = parseReviewMetadata(body);
-				if (meta) return meta.sha !== context.headSha;
-				return (
-					body.includes("Reviewed commit: `") && !body.includes(legacyMarker)
-				);
-			})
-			.map((review) => review.body as string)
-			.at(-1) ?? null;
+	const { priorBotReviews, priorOwnReview } = partitionPriorReviews(
+		existingReviews,
+		context,
+	);
 
 	const files = await context.octokit.paginate<PullFile>(
 		"GET /repos/{owner}/{repo}/pulls/{pull_number}/files",
@@ -2443,53 +2532,22 @@ async function buildReviewInner(
 	}
 
 	const repoOverrides = context.repoOverrides;
-	const customPrompt =
-		repoOverrides?.customPrompt ??
-		getConfigTree().review.customPrompt ??
-		DEFAULT_CUSTOM_PROMPT;
-
-	const filePaths = files.map((f) => f.filename);
-	const routerContext = {
-		additions: context.additions,
-		deletions: context.deletions,
-		filePaths,
-		labels: context.labels,
-	};
-	const { selection, tier: routedTier } = routeReviewerModel(
-		routerContext,
-		context.reviewer,
-		repoOverrides
-			? {
-					...getConfigTree().routing,
-					sensitivePathPatterns: [
-						...getConfigTree().routing.sensitivePathPatterns,
-						...repoOverrides.extraSensitivePatterns,
-					],
-				}
-			: undefined,
-	);
-	const roleSelection = (role: ReviewerRoleName) =>
-		resolveReviewerRole(getConfigTree(), context.reviewer, role, selection);
-	const triageSelection = roleSelection("triage");
-	const revalidateSelection = roleSelection("revalidate");
-	const summarySelection = roleSelection("summary");
-	const gateTier = repoOverrides?.extraSensitivePatterns.length
-		? classifyTier(routerContext, getConfigTree().routing)
-		: routedTier;
-	if (
-		!shouldRunOnTier(
-			getConfigTree(),
-			context.reviewer,
-			gateTier,
-			repoOverrides?.runOn,
-		)
-	) {
+	const route = routeForReview(context, files);
+	const {
+		customPrompt,
+		selection,
+		routedTier,
+		triageSelection,
+		revalidateSelection,
+		summarySelection,
+	} = route;
+	if (!route.runs) {
 		console.log("reviewer does not run on this tier; posting nothing", {
 			owner: context.owner,
 			repo: context.repo,
 			pullNumber: context.pullNumber,
 			reviewer: context.reviewer,
-			tier: gateTier,
+			tier: route.gateTier,
 		});
 		return null;
 	}
