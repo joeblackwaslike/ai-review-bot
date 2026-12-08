@@ -436,6 +436,39 @@ describe.skipIf(!bash)("resume cleanup under a real shell", () => {
 		expect(existsSync(cache)).toBe(false);
 	});
 
+	it("reports a regular-file cache it cannot remove", () => {
+		const { dir } = scratch();
+		mkdirSync(join(dir, "git"));
+		const cache = join(dir, "git", "7.git");
+		writeFileSync(cache, "x");
+		const bin = join(dir, "stubs");
+		mkdirSync(bin);
+		writeFileSync(
+			join(bin, "rm"),
+			"#!/bin/sh\necho 'rm: stub denied' >&2\nexit 1\n",
+			{ mode: 0o755 },
+		);
+
+		const result = spawnSync(
+			bash ?? "bash",
+			[
+				"-c",
+				RESUME_CLEANUP,
+				"--",
+				cache,
+				join(dir, "locks"),
+				join(dir, "jobs"),
+				join(dir, "tmp"),
+				join(dir, "run"),
+			],
+			{ encoding: "utf8", env: { PATH: bin } },
+		);
+
+		expect(result.status).toBe(1);
+		expect(result.stderr).toContain("cache");
+		expect(result.stderr).toContain("rm: stub denied");
+	});
+
 	it("succeeds on a root where none of the directories exist yet", () => {
 		const { dir } = scratch();
 

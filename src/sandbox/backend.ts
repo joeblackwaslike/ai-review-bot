@@ -88,7 +88,7 @@ export const RESUME_CLEANUP = [
 	'unlock() { chmod -R u+rwX "$1" 2>/dev/null; }',
 	'empty() { out=$(ls -A "$1" 2>/dev/null) || return 1; [ -z "$out" ]; }',
 	'wipe() { if [ -L "$1" ] || { [ -e "$1" ] && [ ! -d "$1" ]; }; then err=$(rm -f "$1" 2>&1 && mkdir -p "$1" 2>&1) || { echo "replace $1 failed: $err" >&2; return 1; }; return 0; fi; [ -d "$1" ] || return 0; find "$1" -mindepth 1 -delete 2>/dev/null; empty "$1" && return 0; unlock "$1"; find "$1" -mindepth 1 -delete 2>/dev/null; empty "$1" && return 0; err=$(rm -rf --one-file-system "$1"/* "$1"/.[!.]* "$1"/..?* 2>&1 || rm -rf "$1"/* "$1"/.[!.]* "$1"/..?* 2>&1); empty "$1" && return 0; echo "wipe $1 failed: $err" >&2; return 1; }',
-	'if [ -L "$CACHE" ] || { [ -e "$CACHE" ] && [ ! -d "$CACHE" ]; }; then rm -f "$CACHE"; fi',
+	'if [ -L "$CACHE" ] || { [ -e "$CACHE" ] && [ ! -d "$CACHE" ]; }; then err=$(rm -f "$CACHE" 2>&1); if [ -e "$CACHE" ] || [ -L "$CACHE" ]; then echo "cache $CACHE failed: $err" >&2; STATUS=1; fi; fi',
 	'if [ -d "$CACHE" ]; then',
 	'  find "$CACHE" -name "*.lock" -type f -delete 2>/dev/null || { unlock "$CACHE"; find "$CACHE" -name "*.lock" -type f -delete 2>/dev/null; }',
 	'  if ! git -C "$CACHE" worktree prune 2>/dev/null; then unlock "$CACHE"; err=$(rm -rf --one-file-system "$CACHE" 2>&1 || rm -rf "$CACHE" 2>&1); [ ! -e "$CACHE" ] || { echo "cache $CACHE failed: $err" >&2; STATUS=1; }; fi',
@@ -353,6 +353,10 @@ export class SandboxBackend {
 			const running = await client.listCommands(ref);
 			if (jobsRunning(running, layout.jobsDir))
 				return { sessionId: info.sessionId, created: !shared };
+			if (!(await holdsLock()))
+				throw new SandboxBusyError(sandbox, {
+					cause: new Error("the admission lock was lost before cleanup"),
+				});
 			const cleaned = await client.run(ref, {
 				cmd: "bash",
 				args: [
@@ -938,7 +942,9 @@ export class SandboxBackend {
 		const { client, root, clock } = this.deps;
 		const ref = refOf(job.slot);
 		const jobDir = jobDirOf(root, job.runId);
-		try {
+		const readStatus = async (): Promise<
+			{ status: JobStatus | null } | { failure: JobStatus }
+		> => {
 			let raw: Uint8Array | null;
 			try {
 				raw = await client.readFile(
@@ -948,28 +954,33 @@ export class SandboxBackend {
 				);
 			} catch (error) {
 				if (error instanceof FileTooLargeError)
-					return this.failed(job, "status.json is too large");
+					return { failure: this.failed(job, "status.json is too large") };
 				throw error;
 			}
-			let status: JobStatus | null = null;
-			if (raw !== null) {
-				let json: unknown;
-				try {
-					json = JSON.parse(decode(raw));
-				} catch {
-					return this.failed(job, "invalid status.json: not JSON");
-				}
-				const parsed = JobStatusSchema.safeParse(json);
-				if (!parsed.success)
-					return this.failed(
+			if (raw === null) return { status: null };
+			let json: unknown;
+			try {
+				json = JSON.parse(decode(raw));
+			} catch {
+				return { failure: this.failed(job, "invalid status.json: not JSON") };
+			}
+			const parsed = JobStatusSchema.safeParse(json);
+			if (!parsed.success)
+				return {
+					failure: this.failed(
 						job,
 						`invalid status.json: ${parsed.error.issues
 							.map((issue) => issue.path.join(".") || "(root)")
 							.join(", ")
 							.slice(0, 200)}`,
-					);
-				status = parsed.data;
-			}
+					),
+				};
+			return { status: parsed.data };
+		};
+		try {
+			const first = await readStatus();
+			if ("failure" in first) return first.failure;
+			const status = first.status;
 			if (status && status.state !== "running") return status;
 			const listing = await client.listCommands(ref);
 			const alive =
@@ -985,6 +996,9 @@ export class SandboxBackend {
 				(await this.readPid(ref, jobDir)) === null
 			)
 				return this.running(job);
+			const last = await readStatus();
+			if ("failure" in last) return last.failure;
+			if (last.status && last.status.state !== "running") return last.status;
 			return this.failed(job, "job exited without a final status");
 		} catch (error) {
 			if (error instanceof SessionEndedError)

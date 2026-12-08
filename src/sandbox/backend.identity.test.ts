@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { createHarness, jobInput, ROOT, runInput } from "./backend.fake.js";
-import { SlotReleasedError, sandboxNameOf } from "./backend.js";
+import {
+	SandboxBusyError,
+	SlotReleasedError,
+	sandboxNameOf,
+} from "./backend.js";
 import { createFakeSandboxClient } from "./fake-client.js";
 import { jobDirOf, jobsKey, lockKey, readSbx } from "./sbx-state.js";
 
@@ -460,5 +464,44 @@ describe("review round five", () => {
 		await expect(
 			harness.backend.startJob(slot, jobInput("r1")),
 		).rejects.toThrow("did not start within");
+	});
+
+	it("reports the terminal status a job wrote between the status read and the listing", async () => {
+		const { backend, client, job } = await started();
+		client.killProcessesMatching(NAME, DIR);
+		const list = client.listCommands.bind(client);
+		client.listCommands = async (ref) => {
+			client.putFile(NAME, `${DIR}/status.json`, DONE);
+			return list(ref);
+		};
+
+		await expect(backend.pollJob(job)).resolves.toMatchObject({
+			state: "done",
+		});
+	});
+
+	it("still reports a job that exited without any final status as failed", async () => {
+		const { backend, client, job } = await started();
+		client.killProcessesMatching(NAME, DIR);
+
+		await expect(backend.pollJob(job)).resolves.toMatchObject({
+			state: "failed",
+		});
+	});
+
+	it("skips the destructive cleanup and turns the admission away when the lock expired during the resume", async () => {
+		const { backend, kv, client } = createHarness();
+		const list = client.listCommands.bind(client);
+		client.listCommands = async (ref) => {
+			await kv.del(lockKey(NAME));
+			return list(ref);
+		};
+
+		await expect(backend.acquireSlot(runInput("r1"))).rejects.toBeInstanceOf(
+			SandboxBusyError,
+		);
+
+		expect(client.commandLog().some((c) => c.cmd === "bash")).toBe(false);
+		expect(client.stopCalls()).toEqual([]);
 	});
 });
