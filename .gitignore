@@ -26,3 +26,6 @@ docs/.vitepress/cache/
 # git worktrees for isolated feature/agent work
 .worktrees/
 .superpowers/
+
+.homebase/*
+!.homebase/profile.json

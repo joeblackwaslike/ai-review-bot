@@ -1,0 +1,20 @@
+{
+  "slug": "ai-review-bot",
+  "repos": ["joeblackwaslike/ai-review-bot"],
+  "sources": ["github", "beads", "agents", "authored"],
+  "sections": [
+    { "type": "text", "id": "goal", "title": "Success criteria", "field": "successCriteria" },
+    { "type": "table", "id": "workstreams", "title": "Workstreams", "source": "github", "columns": ["title", "status"] },
+    { "type": "counts", "id": "beads", "title": "Beads by status", "source": "beads", "by": "status" },
+    { "type": "list", "id": "agents", "title": "Right now", "source": "agents" },
+    { "type": "text", "id": "risks", "title": "Risks", "field": "risks" }
+  ],
+  "mapping": [
+    { "kind": "branchPrefix", "match": "feat/", "workstream": "Features" },
+    { "kind": "branchPrefix", "match": "fix/", "workstream": "Fixes" },
+    { "kind": "branchPrefix", "match": "docs/", "workstream": "Maintenance" },
+    { "kind": "branchPrefix", "match": "chore/", "workstream": "Maintenance" },
+    { "kind": "branchPrefix", "match": "test/", "workstream": "Maintenance" }
+  ],
+  "allowlist": []
+}
