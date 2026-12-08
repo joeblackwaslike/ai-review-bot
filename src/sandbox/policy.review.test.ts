@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { createHarness, jobInput, runInput } from "./backend.fake.js";
 import { SandboxBackend, SandboxBusyError, sandboxNameOf } from "./backend.js";
 import type { NetworkPolicy } from "./client.js";
-import { PolicyUpdateError } from "./policy.js";
+import { PolicyManager, PolicyUpdateError } from "./policy.js";
 import { lockKey, readSbx, sbxKey } from "./sbx-state.js";
 
 const NAME = sandboxNameOf(7);
@@ -369,5 +369,44 @@ describe("second review round", () => {
 			runId: "r1",
 			sandbox: NAME,
 		});
+	});
+
+	it("treats a fresh heartbeat on a shared session as a live job", async () => {
+		const { backend, client, kv, time } = createHarness();
+		await backend.acquireSlot(runInput("r1", 7, ["anthropic"]));
+		await kv.set(
+			sbxKey(NAME),
+			JSON.stringify({ state: "stopped", updatedAt: time.now }),
+			3600,
+		);
+		const commands: string[] = [];
+		const run = client.run.bind(client);
+		client.run = async (ref, command) => {
+			commands.push(command.args?.[1] ?? command.cmd);
+			return run(ref, command);
+		};
+		const applied: unknown[] = [];
+		const update = client.update.bind(client);
+		client.update = async (ref, change) => {
+			applied.push(change.networkPolicy);
+			return update(ref, change);
+		};
+
+		await backend.acquireSlot(runInput("r2", 7, ["anthropic"]));
+
+		expect(commands.some((c) => c.includes("worktree prune"))).toBe(false);
+		expect(applied).not.toContain("deny-all");
+	});
+
+	it("leaves the sandbox alone when the lock is gone before fail-closed", async () => {
+		const { deps, client } = createHarness();
+		const manager = new PolicyManager(deps.policy, client, deps.clock);
+		await client.getOrCreate(NAME, { timeoutMs: 1 });
+		const ref = { sandbox: NAME, sessionId: `${NAME}-s1` };
+
+		await manager.failClosed(ref, async () => false);
+
+		expect(client.updateCount()).toBe(0);
+		expect(client.stopCalls()).toEqual([]);
 	});
 });

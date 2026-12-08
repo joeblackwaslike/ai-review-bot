@@ -374,12 +374,12 @@ export class SandboxBackend {
 				});
 			if (!shared && before !== null) await denyAll();
 			const running = await client.listCommands(ref);
-			const live = jobsRunning(running, layout.jobsDir);
-			if (
-				shared &&
-				!live &&
-				(await freshJobs(this.deps.kv, sandbox, this.deps.clock())).length === 0
-			) {
+			const live =
+				jobsRunning(running, layout.jobsDir) ||
+				(shared &&
+					(await freshJobs(this.deps.kv, sandbox, this.deps.clock())).length >
+						0);
+			if (shared && !live) {
 				try {
 					await denyAll();
 				} catch (error) {

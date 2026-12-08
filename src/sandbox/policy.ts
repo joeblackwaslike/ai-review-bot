@@ -180,13 +180,14 @@ export class PolicyManager {
 	}
 
 	/** Takes the sandbox to deny-all, or stops its session when even that fails: a stopped
-	 * sandbox has no network, and its next session starts at deny-all. The stop is skipped when
+	 * sandbox has no network, and its next session starts at deny-all. Nothing is touched once
 	 * the lock is gone, because the new owner recomputes the policy. */
 	async failClosed(
 		session: SessionRef,
 		holdsLock: () => Promise<boolean>,
 	): Promise<void> {
 		this.tokens.delete(session.sandbox);
+		if (!(await holdsLock())) return;
 		try {
 			await this.client.update(session, { networkPolicy: "deny-all" });
 		} catch (error) {
