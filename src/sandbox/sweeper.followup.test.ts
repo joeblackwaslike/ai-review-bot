@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { DEL_RECORD_IF_HELD } from "../feedback/kv-scripts.js";
 import { createHarness, jobInput, runInput } from "./backend.fake.js";
+import type { SandboxEvent } from "./backend.js";
 import { SandboxBusyError } from "./backend.js";
 import { lockKey, SBX_INDEX, sbxKey, sweepFailKey } from "./sbx-state.js";
 import { type SweepDeps, sweep } from "./sweeper.js";
@@ -552,5 +554,52 @@ describe("review round four", () => {
 		expect(await harness.kv.zrangebyscore(SBX_INDEX, "-inf", "+inf")).toEqual([
 			name,
 		]);
+	});
+
+	it("strips ANSI and newlines from a failure message everywhere it appears", async () => {
+		const harness = createHarness();
+		const name = await idleSandbox(harness, 1);
+		harness.time.now += 20 * MIN;
+		await harness.kv.set(sbxKey(name), "{broken");
+		harness.kv.incr = async () => {
+			throw new Error("a\u001b[31mred\u001b[0m\nline\u0007two");
+		};
+		const events: SandboxEvent[] = [];
+
+		const result = await sweep(
+			deps(harness, { emit: (e) => void events.push(e) }),
+		);
+
+		const text = JSON.stringify([result, events]);
+		expect(text).not.toContain("\\u001b");
+		expect(text).not.toContain("\\n");
+		expect(text).not.toContain("\\u0007");
+		expect(result.failed[0]?.message).toContain("recovery failed: ared line");
+	});
+
+	it("emits an event and returns false when the final clear lost the lock", async () => {
+		const harness = createHarness();
+		const name = await idleSandbox(harness, 1);
+		harness.time.now += 20 * MIN;
+		await harness.kv.set(sbxKey(name), "{broken");
+		await harness.kv.set(sweepFailKey(name), "2");
+		const evalScript = harness.kv.eval.bind(harness.kv);
+		harness.kv.eval = async (script, keys, args) => {
+			if (script === DEL_RECORD_IF_HELD) return 0;
+			return evalScript(script, keys, args);
+		};
+		const events: SandboxEvent[] = [];
+
+		const result = await sweep(
+			deps(harness, { emit: (e) => void events.push(e) }),
+		);
+
+		expect(result.stopped).toEqual([]);
+		expect(harness.client.stopCalls()).toEqual([name]);
+		expect(events).toContainEqual({
+			type: "sandbox_force_stop_cleanup_lost",
+			sandbox: name,
+			detail: expect.stringContaining("lock was lost"),
+		});
 	});
 });

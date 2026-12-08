@@ -174,7 +174,16 @@ async function forceStop(
 			[lockKey(sandbox), sbxKey(sandbox), sweepFailKey(sandbox), SBX_INDEX],
 			[token, sandbox],
 		);
-		if (cleared !== 1) return false;
+		if (cleared !== 1) {
+			await emitSafe(deps, {
+				type: "sandbox_force_stop_cleanup_lost",
+				sandbox,
+				detail: sanitizeLaunchText(
+					`the session was stopped but the lock was lost before the record was cleared (script returned ${String(cleared)})`,
+				),
+			});
+			return false;
+		}
 		await emitSafe(deps, { type: "sandbox_force_stopped", sandbox, failures });
 		return true;
 	} finally {
@@ -285,10 +294,9 @@ export async function sweep(deps: SweepDeps): Promise<SweepResult> {
 		}
 	};
 	const errorText = (error: unknown) =>
-		(error instanceof Error ? error.message : String(error)).slice(
-			0,
-			MAX_MESSAGE_CHARS,
-		);
+		sanitizeLaunchText(error instanceof Error ? error.message : String(error))
+			.replace(/\s+/g, " ")
+			.slice(0, MAX_MESSAGE_CHARS);
 	const report = async (sandbox: string, error: unknown) => {
 		const errorName = error instanceof Error ? error.name : "Error";
 		const message = errorText(error);
