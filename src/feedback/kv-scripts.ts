@@ -58,10 +58,10 @@ export const ZREM_IF_STALE = `local score = redis.call('zscore', KEYS[1], ARGV[1
 if score and tonumber(score) < tonumber(ARGV[2]) then return redis.call('zrem', KEYS[1], ARGV[1]) end
 return 0`;
 
-/** KEYS: lock, record, counter, index, generation. ARGV: token, member. A corrupt generation is overwritten with 0 before anything is deleted. Deletes the record and counter, removes the member from the index and bumps the generation, only while the lock still holds the token. */
+/** KEYS: lock, record, counter, index, generation. ARGV: token, member. A generation that is not a canonical decimal (no sign, no leading zeros, at most 10 digits) is overwritten with 0 before anything is deleted. Deletes the record and counter, removes the member from the index and bumps the generation, only while the lock still holds the token. */
 export const DEL_RECORD_IF_HELD = `if redis.call('get', KEYS[1]) ~= ARGV[1] then return 0 end
 local generation = redis.call('get', KEYS[5])
-if generation and (#generation > 10 or not string.match(generation, '^%d+$')) then redis.call('set', KEYS[5], '0') end
+if generation and generation ~= '0' and (#generation > 10 or not string.match(generation, '^[1-9]%d*$')) then redis.call('set', KEYS[5], '0') end
 redis.call('del', KEYS[2], KEYS[3])
 redis.call('zrem', KEYS[4], ARGV[2])
 redis.call('incr', KEYS[5])

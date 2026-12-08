@@ -209,6 +209,22 @@ describe.each(backends)("kv scripts ($name)", ({ enabled, make }) => {
 			expect(await kv.get(k)).toBe("2");
 		});
 
+		it.each([
+			"01",
+			"00",
+			"+1",
+			" 1",
+			"-0",
+		])("INCR_WITH_TTL refuses the non-canonical counter %j and leaves it", async (stored) => {
+			const kv = make();
+			const k = key();
+			await kv.set(k, stored, 100);
+
+			await expect(kv.eval(INCR_WITH_TTL, [k], ["100"])).rejects.toThrow();
+
+			expect(await kv.get(k)).toBe(stored);
+		});
+
 		it("INCR_WITH_TTL refuses a stored value that is not an integer and leaves it", async () => {
 			const kv = make();
 			const k = key();
@@ -285,6 +301,11 @@ describe.each(backends)("kv scripts ($name)", ({ enabled, make }) => {
 
 		it.each([
 			"not-a-number",
+			"01",
+			"00",
+			"-1",
+			" 1",
+			"+1",
 			"1.5",
 			"99999999999999999999",
 		])("DEL_RECORD_IF_HELD repairs a corrupt generation (%s) before it deletes anything", async (corrupt) => {

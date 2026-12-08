@@ -76,7 +76,7 @@ class ForceStopCleanupLostError extends Error {
 
 async function readGeneration(deps: SweepDeps, sandbox: string) {
 	const stored = await deps.kv.get(sweepGenKey(sandbox));
-	return stored !== null && /^\d{1,10}$/.test(stored) ? stored : "0";
+	return stored !== null && /^(0|[1-9]\d{0,9})$/.test(stored) ? stored : "0";
 }
 
 const unindex = (deps: SweepDeps, sandbox: string, token: string) =>

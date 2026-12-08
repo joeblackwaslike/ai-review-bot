@@ -46,7 +46,7 @@ function claimOwnedBy(raw: string | null, runId: string): boolean {
 
 function incrChecked(ops: FakeScriptOps, key: string, ttlSeconds: number) {
 	const stored = ops.get(key);
-	if (stored !== null && !/^-?\d+$/.test(stored))
+	if (stored !== null && !/^(0|-?[1-9]\d*)$/.test(stored))
 		throw new Error("ERR value is not an integer or out of range");
 	const next = Number(stored ?? 0) + 1;
 	ops.set(key, String(next), ttlSeconds);
@@ -56,7 +56,7 @@ function incrChecked(ops: FakeScriptOps, key: string, ttlSeconds: number) {
 /** Mirrors the first step of DEL_RECORD_IF_HELD: a corrupt generation is overwritten with 0 before anything is deleted, so the validated INCR emulation that follows cannot fail halfway. */
 function repairGeneration(ops: FakeScriptOps, key: string) {
 	const stored = ops.get(key);
-	if (stored !== null && (stored.length > 10 || !/^\d+$/.test(stored)))
+	if (stored !== null && !/^(0|[1-9]\d{0,9})$/.test(stored))
 		ops.set(key, "0", 604800);
 }
 
