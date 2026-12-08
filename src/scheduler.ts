@@ -72,6 +72,7 @@ export async function scheduleReview(
 	config: AppConfig,
 	message: ReviewRunMessage,
 	delaySeconds: number,
+	options: { dedupeId?: string } = {},
 ): Promise<{ messageId: string } | null> {
 	// Require the FULL config (token, public URL, AND both signing keys) before
 	// publishing. A partial config would publish a message the callback can't
@@ -106,7 +107,7 @@ export async function scheduleReview(
 			// Dedups GitHub webhook REDELIVERIES of the same push only. Cross-push
 			// coalescing is handled by the head-SHA staleness check in the callback —
 			// deduplicationId cannot cancel an already-scheduled older-SHA message.
-			deduplicationId: dedupId(message),
+			deduplicationId: options.dedupeId ?? dedupId(message),
 			// Cap retries: the callback returns 500 on a failed review so QStash
 			// retries, but a review releases its idempotency claim on failure, so each
 			// retry RE-RUNS the full agent suite (~8 with Tier 2 on). One retry covers

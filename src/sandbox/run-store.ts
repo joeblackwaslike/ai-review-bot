@@ -76,6 +76,14 @@ export class CorruptRunRecordError extends Error {
 	}
 }
 
+/** A write or renewal was refused because the lease is no longer the live one. */
+export class LeaseConflictError extends Error {
+	constructor(readonly runId: string) {
+		super(`lease lost for run ${runId}`);
+		this.name = "LeaseConflictError";
+	}
+}
+
 export interface Lease {
 	runId: string;
 	owner: string;
@@ -136,7 +144,7 @@ export function createKvRunStore(kv: KvClient): RunStore {
 					[leaseKey(lease.runId), recordKey(runId)],
 					[lease.token, JSON.stringify(record), String(RECORD_TTL_SECONDS)],
 				)) === 1;
-			if (!written) throw new Error(`lease lost for run ${runId}`);
+			if (!written) throw new LeaseConflictError(runId);
 		},
 		async acquireLease(runId, owner, ttlMs) {
 			const token = newRunId();

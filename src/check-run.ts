@@ -27,16 +27,16 @@ export function buildAnnotations(review: ReviewDecision): Annotation[] {
 	}));
 }
 
-export async function createCheckRun(
-	octokit: CheckRunOctokit,
+/** The body of the check-run POST, or null when there is nothing to annotate. */
+export function buildCheckRunPayload(
 	owner: string,
 	repo: string,
 	headSha: string,
 	review: ReviewDecision,
 	commentPrefix: string,
-): Promise<void> {
+): Record<string, unknown> | null {
 	const annotations = buildAnnotations(review);
-	if (annotations.length === 0) return;
+	if (annotations.length === 0) return null;
 
 	const conclusion =
 		review.event === "REQUEST_CHANGES"
@@ -45,7 +45,7 @@ export async function createCheckRun(
 				? "success"
 				: "neutral";
 
-	await octokit.request("POST /repos/{owner}/{repo}/check-runs", {
+	return {
 		owner,
 		repo,
 		name: commentPrefix,
@@ -57,5 +57,24 @@ export async function createCheckRun(
 			summary: `${commentPrefix} found ${annotations.length} inline finding(s) in this PR.`,
 			annotations: annotations.slice(0, 50),
 		},
-	});
+	};
+}
+
+export async function createCheckRun(
+	octokit: CheckRunOctokit,
+	owner: string,
+	repo: string,
+	headSha: string,
+	review: ReviewDecision,
+	commentPrefix: string,
+): Promise<void> {
+	const payload = buildCheckRunPayload(
+		owner,
+		repo,
+		headSha,
+		review,
+		commentPrefix,
+	);
+	if (!payload) return;
+	await octokit.request("POST /repos/{owner}/{repo}/check-runs", payload);
 }
