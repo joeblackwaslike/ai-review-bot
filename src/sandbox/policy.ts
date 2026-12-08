@@ -187,14 +187,24 @@ export class PolicyManager {
 		holdsLock: () => Promise<boolean>,
 	): Promise<void> {
 		this.tokens.delete(session.sandbox);
-		if (!(await holdsLock())) return;
+		const held = async () => {
+			try {
+				return await holdsLock();
+			} catch (error) {
+				console.error("could not check the sandbox lock", {
+					error: errorName(error),
+				});
+				return false;
+			}
+		};
+		if (!(await held())) return;
 		try {
 			await this.client.update(session, { networkPolicy: "deny-all" });
 		} catch (error) {
 			console.error("could not set deny-all on a sandbox", {
 				error: errorName(error),
 			});
-			if (await holdsLock())
+			if (await held())
 				await stopSession(
 					this.client,
 					session,

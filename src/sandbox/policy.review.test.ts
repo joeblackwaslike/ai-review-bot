@@ -409,4 +409,38 @@ describe("second review round", () => {
 		expect(client.updateCount()).toBe(0);
 		expect(client.stopCalls()).toEqual([]);
 	});
+
+	it("treats a failing lock check in fail-closed as a no-op", async () => {
+		const { deps, client } = createHarness();
+		const manager = new PolicyManager(deps.policy, client, deps.clock);
+		await client.getOrCreate(NAME, { timeoutMs: 1 });
+		const ref = { sandbox: NAME, sessionId: `${NAME}-s1` };
+		client.failUpdate(new Error("down"));
+
+		await manager.failClosed(ref, async () => {
+			throw new Error("redis down");
+		});
+
+		expect(client.updateCount()).toBe(0);
+		expect(client.stopCalls()).toEqual([]);
+	});
+
+	it("finishes the release bookkeeping when the lock check itself fails", async () => {
+		const { backend, kv, events } = createHarness();
+		const slot = await backend.acquireSlot(runInput("r1", 7, ["anthropic"]));
+		const get = kv.get.bind(kv);
+		kv.get = async (key) => {
+			if (key === lockKey(NAME)) throw new Error("redis down");
+			return get(key);
+		};
+
+		await expect(backend.releaseSlot(slot)).rejects.toThrow("redis down");
+
+		expect(await get("run-slot:r1")).toBeNull();
+		expect(events).toContainEqual({
+			type: "job_end",
+			runId: "r1",
+			sandbox: NAME,
+		});
+	});
 });
