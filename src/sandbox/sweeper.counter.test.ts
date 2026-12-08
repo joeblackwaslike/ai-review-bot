@@ -39,14 +39,14 @@ async function idleSandbox(harness: Harness, repoId: number) {
 const counter = async (harness: Harness, name: string) =>
 	Number((await harness.kv.get(sweepFailKey(name))) ?? 0);
 
-function firstStopHangs(harness: Harness) {
+function firstStopHangs(harness: Harness, hangCalls = 1) {
 	let calls = 0;
 	const stop = harness.client.stop.bind(harness.client);
 	return {
 		...harness.client,
 		stop: async (ref: { sandbox: string; sessionId: string }) => {
 			calls += 1;
-			if (calls === 1) await new Promise(() => {});
+			if (calls <= hangCalls) await new Promise(() => {});
 			return stop(ref);
 		},
 	};
@@ -86,6 +86,29 @@ describe("the failure counter lives outside the sandbox record and lock", () => 
 		expect(JSON.parse((await harness.kv.get(sbxKey(name))) ?? "{}").state).toBe(
 			"stopped",
 		);
+	});
+
+	it("fails again on every sweep that hits a hung stop, then stops once the call is allowed", async () => {
+		const harness = createHarness();
+		const name = await idleSandbox(harness, 1);
+		const client = firstStopHangs(harness, 2);
+		harness.time.now += 20 * MIN;
+		const run = () => sweep(deps(harness, { client, perSandboxTimeoutMs: 20 }));
+
+		const first = await run();
+		expect(first.failed.map((f) => f.sandbox)).toEqual([name]);
+		vi.useFakeTimers({ toFake: ["Date"] });
+		vi.setSystemTime(Date.now() + 3 * MIN);
+		harness.time.now += 6 * MIN;
+
+		const second = await run();
+		expect(second.failed.map((f) => f.sandbox)).toEqual([name]);
+		expect(await counter(harness, name)).toBe(2);
+		vi.setSystemTime(Date.now() + 3 * MIN);
+		harness.time.now += 6 * MIN;
+
+		const third = await run();
+		expect(third.stopped).toEqual([name]);
 	});
 
 	it("never force-stops a sandbox with a fresh heartbeat", async () => {

@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { DEL_RECORD_IF_HELD } from "../feedback/kv-scripts.js";
+import { DEL_RECORD_IF_HELD, SET_IF_HELD } from "../feedback/kv-scripts.js";
 import { createHarness, jobInput, runInput } from "./backend.fake.js";
 import type { SandboxEvent } from "./backend.js";
 import { SandboxBusyError } from "./backend.js";
 import { lockKey, SBX_INDEX, sbxKey, sweepFailKey } from "./sbx-state.js";
-import { type SweepDeps, sweep } from "./sweeper.js";
+import { type SweepDeps, sweep, sweepRequest } from "./sweeper.js";
 
 const MIN = 60_000;
 
@@ -601,5 +601,87 @@ describe("review round four", () => {
 			sandbox: name,
 			detail: expect.stringContaining("lock was lost"),
 		});
+	});
+
+	it("reports a stopped session whose cleanup lost the lock as failed, so the endpoint answers 500", async () => {
+		const harness = createHarness();
+		const name = await idleSandbox(harness, 1);
+		harness.time.now += 20 * MIN;
+		const setNx = harness.kv.setNx.bind(harness.kv);
+		let contended = false;
+		harness.kv.setNx = async (...args) => {
+			if (!contended) {
+				contended = true;
+				return false;
+			}
+			return setNx(...args);
+		};
+		const evalScript = harness.kv.eval.bind(harness.kv);
+		harness.kv.eval = async (script, keys, args) =>
+			script === DEL_RECORD_IF_HELD ? 0 : evalScript(script, keys, args);
+
+		const answer = await sweepRequest({
+			authorization: "Bearer cron",
+			secret: "cron",
+			buildDeps: () => deps(harness, { maxConsecutiveFailures: 1 }),
+		});
+
+		expect(harness.client.stopCalls()).toEqual([name]);
+		expect(answer.status).toBe(500);
+		expect(answer.body).toMatchObject({
+			stopped: [],
+			failed: [{ sandbox: name, errorName: "ForceStopCleanupLostError" }],
+		});
+	});
+
+	it("does not remove the index entry of a new lifecycle after the lock was taken over", async () => {
+		const harness = createHarness();
+		const name = await idleSandbox(harness, 1);
+		harness.time.now += 20 * MIN;
+		const evalScript = harness.kv.eval.bind(harness.kv);
+		let release: () => void = () => {};
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		let writes = 0;
+		harness.kv.eval = async (script, keys, args) => {
+			const result = await evalScript(script, keys, args);
+			if (script === SET_IF_HELD && ++writes === 2) await gate;
+			return result;
+		};
+
+		const result = await sweep(deps(harness, { perSandboxTimeoutMs: 20 }));
+		expect(result.failed.map((f) => f.sandbox)).toEqual([name]);
+		vi.useFakeTimers({ toFake: ["Date"] });
+		vi.setSystemTime(Date.now() + 3 * MIN);
+		await harness.backend.acquireSlot(runInput("r9", 1));
+		release();
+		await new Promise((resolve) => setTimeout(resolve, 150));
+
+		expect(await harness.kv.zrangebyscore(SBX_INDEX, "-inf", "+inf")).toEqual([
+			name,
+		]);
+	});
+
+	it("does not count a late increment from the previous lifecycle toward the next one", async () => {
+		const harness = createHarness();
+		const name = await idleSandbox(harness, 1);
+		harness.time.now += 20 * MIN;
+		await harness.kv.set(sbxKey(name), "{broken");
+		await harness.kv.set(sweepFailKey(name), "2");
+		expect((await sweep(deps(harness))).stopped).toEqual([name]);
+		await harness.kv.incr(sweepFailKey(name), 3600);
+		await harness.kv.incr(sweepFailKey(name), 3600);
+
+		const again = await harness.backend.acquireSlot(runInput("r2", 1));
+		await harness.backend.releaseSlot(again);
+		const next = again.sandbox;
+		harness.time.now += 20 * MIN;
+		await harness.kv.set(sbxKey(next), "{broken");
+		const result = await sweep(deps(harness));
+
+		expect(result.stopped).toEqual([]);
+		expect(harness.client.stopCalls()).toEqual([name]);
+		expect(result.failed.map((f) => f.sandbox)).toEqual([next]);
 	});
 });

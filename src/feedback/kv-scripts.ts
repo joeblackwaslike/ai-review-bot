@@ -58,8 +58,14 @@ export const ZREM_IF_STALE = `local score = redis.call('zscore', KEYS[1], ARGV[1
 if score and tonumber(score) < tonumber(ARGV[2]) then return redis.call('zrem', KEYS[1], ARGV[1]) end
 return 0`;
 
-/** KEYS: lock, record, counter, index. ARGV: token, member. Deletes the record and counter and removes the member from the index only while the lock still holds the token. */
+/** KEYS: lock, record, counter, index, generation. ARGV: token, member. Deletes the record and counter, removes the member from the index and bumps the generation, only while the lock still holds the token. */
 export const DEL_RECORD_IF_HELD = `if redis.call('get', KEYS[1]) ~= ARGV[1] then return 0 end
 redis.call('del', KEYS[2], KEYS[3])
 redis.call('zrem', KEYS[4], ARGV[2])
+redis.call('incr', KEYS[5])
+redis.call('expire', KEYS[5], 604800)
 return 1`;
+
+/** KEYS: lock, index. ARGV: token, member. Removes the member only while the lock still holds the token. */
+export const ZREM_IF_HELD = `if redis.call('get', KEYS[1]) ~= ARGV[1] then return 0 end
+return redis.call('zrem', KEYS[2], ARGV[2])`;

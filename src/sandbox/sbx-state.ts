@@ -26,7 +26,12 @@ const DEFAULT_SANDBOX_ROOT = "/vercel/sandbox/rb";
 export const sbxKey = (sandbox: string) => `sbx:${sandbox}`;
 export const jobsKey = (sandbox: string) => `jobs:${sandbox}`;
 export const lockKey = (sandbox: string) => `lock:sbx:${sandbox}`;
-export const sweepFailKey = (sandbox: string) => `sweepfail:${sandbox}`;
+/** The sweeper's failure counter for one lifecycle of the sandbox. Generation "0" is the first lifecycle; each force-stop bumps the generation so a late increment lands in a key nobody reads. */
+export const sweepFailKey = (sandbox: string, generation = "0") =>
+	generation === "0"
+		? `sweepfail:${sandbox}`
+		: `sweepfail:${sandbox}:${generation}`;
+export const sweepGenKey = (sandbox: string) => `sweepgen:${sandbox}`;
 export const slotKey = (runId: string) => `run-slot:${runId}`;
 /** Process args reach us as one flattened string, so a job dir token can only
  * be matched when the root has no whitespace. The root must also be absolute. */

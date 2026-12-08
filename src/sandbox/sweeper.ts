@@ -1,5 +1,5 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import { DEL_RECORD_IF_HELD } from "../feedback/kv-scripts.js";
+import { DEL_RECORD_IF_HELD, ZREM_IF_HELD } from "../feedback/kv-scripts.js";
 import { type SandboxEvent, sanitizeLaunchText } from "./backend.js";
 import { ProcessListTooLargeError } from "./client.js";
 import { newRunId } from "./run-id.js";
@@ -14,6 +14,7 @@ import {
 	sbxKey,
 	stopCurrentSession,
 	sweepFailKey,
+	sweepGenKey,
 	TRANSITION_STALE_MS,
 	tryLock,
 	unlock,
@@ -63,6 +64,27 @@ async function emitSafe(deps: SweepDeps, event: SandboxEvent) {
 	}
 }
 
+/** The force-stop stopped the session but lost the lock before it could clear the record. */
+class ForceStopCleanupLostError extends Error {
+	constructor(sandbox: string) {
+		super(
+			`the session of ${sandbox} was stopped but its record could not be cleared: the lock was lost`,
+		);
+		this.name = "ForceStopCleanupLostError";
+	}
+}
+
+async function counterKey(deps: SweepDeps, sandbox: string) {
+	const stored = await deps.kv.get(sweepGenKey(sandbox));
+	return sweepFailKey(
+		sandbox,
+		stored !== null && /^\d{1,10}$/.test(stored) ? stored : "0",
+	);
+}
+
+const unindex = (deps: SweepDeps, sandbox: string, token: string) =>
+	deps.kv.eval(ZREM_IF_HELD, [lockKey(sandbox), SBX_INDEX], [token, sandbox]);
+
 /** A sandbox took longer than its budget. The work behind it may still be running. */
 class SweepTimeoutError extends Error {
 	constructor(ms: number) {
@@ -93,7 +115,7 @@ async function sweepOne(deps: SweepDeps, sandbox: string): Promise<Outcome> {
 	try {
 		const record = await readSbx(kv, sandbox);
 		if (!record || record.state === "stopped") {
-			await kv.zrem(SBX_INDEX, sandbox);
+			await unindex(deps, sandbox, token);
 			return "kept";
 		}
 		const now = clock();
@@ -131,7 +153,7 @@ async function sweepOne(deps: SweepDeps, sandbox: string): Promise<Outcome> {
 			state: "stopped",
 			updatedAt: now,
 		});
-		await kv.zrem(SBX_INDEX, sandbox);
+		await unindex(deps, sandbox, token);
 		await emitSafe(deps, { type: "sandbox_reaped", sandbox, idleMs: idle });
 		return "stopped";
 	} finally {
@@ -171,7 +193,13 @@ async function forceStop(
 		}
 		const cleared = await kv.eval(
 			DEL_RECORD_IF_HELD,
-			[lockKey(sandbox), sbxKey(sandbox), sweepFailKey(sandbox), SBX_INDEX],
+			[
+				lockKey(sandbox),
+				sbxKey(sandbox),
+				await counterKey(deps, sandbox),
+				SBX_INDEX,
+				sweepGenKey(sandbox),
+			],
 			[token, sandbox],
 		);
 		if (cleared !== 1) {
@@ -182,7 +210,7 @@ async function forceStop(
 					`the session was stopped but the lock was lost before the record was cleared (script returned ${String(cleared)})`,
 				),
 			});
-			return false;
+			throw new ForceStopCleanupLostError(sandbox);
 		}
 		await emitSafe(deps, { type: "sandbox_force_stopped", sandbox, failures });
 		return true;
@@ -204,7 +232,7 @@ async function moveToBack(deps: SweepDeps, sandbox: string) {
 
 async function resetCounter(deps: SweepDeps, sandbox: string) {
 	try {
-		await deps.kv.del(sweepFailKey(sandbox));
+		await deps.kv.del(await counterKey(deps, sandbox));
 	} catch (error) {
 		await emitSafe(deps, {
 			type: "sandbox_counter_reset_failed",
@@ -219,7 +247,7 @@ async function countFailure(
 	sandbox: string,
 ): Promise<boolean> {
 	const failures = await deps.kv.incr(
-		sweepFailKey(sandbox),
+		await counterKey(deps, sandbox),
 		FAILURE_TTL_SECONDS,
 	);
 	if (failures < (deps.maxConsecutiveFailures ?? DEFAULT_MAX_FAILURES))

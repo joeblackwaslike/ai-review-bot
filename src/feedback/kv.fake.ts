@@ -8,6 +8,7 @@ import {
 	EXPIRE_IF_EQ,
 	INCR_WITH_TTL,
 	SET_IF_HELD,
+	ZREM_IF_HELD,
 	ZREM_IF_STALE,
 } from "./kv-scripts.js";
 
@@ -75,8 +76,14 @@ export function runFakeScript(
 			ops.del(keys[1] ?? "");
 			ops.del(keys[2] ?? "");
 			ops.zrem(keys[3] ?? "", args[1] ?? "");
+			const generation = keys[4] ?? "";
+			ops.set(generation, String(Number(ops.get(generation) ?? 0) + 1), 604800);
 			return 1;
 		}
+		case ZREM_IF_HELD:
+			return ops.get(key) === args[0]
+				? ops.zrem(keys[1] ?? "", args[1] ?? "")
+				: 0;
 		case DEL_IF_EQ:
 			return ops.get(key) === args[0] ? ops.del(key) : 0;
 		case EXPIRE_IF_EQ:
