@@ -414,3 +414,51 @@ describe("review round four", () => {
 		);
 	});
 });
+
+describe("review round five", () => {
+	it("keeps the cancel error and attaches a drain failure as its cause", async () => {
+		const { backend, kv, client, job } = await started();
+		client.setKillBehavior("immortal");
+		const zrem = kv.zrem.bind(kv);
+		kv.zrem = async (key, member) => {
+			if (key.startsWith("jobs:")) throw new Error("drain kv down");
+			return zrem(key, member);
+		};
+
+		const error = await backend.cancelJob(job).catch((e) => e);
+
+		expect(error.message).toContain("did not exit");
+		expect((error.cause as Error).message).toBe("drain kv down");
+	});
+
+	it("writes only the heartbeat fields over a record that changed during the extension", async () => {
+		const { backend, kv, client, time, job } = await started();
+		time.now += 120_000;
+		client.extendTimeout = async () => {
+			const stored = JSON.parse((await kv.get("run-slot:r1")) ?? "{}");
+			stored.job.pid = 777;
+			await kv.set("run-slot:r1", JSON.stringify(stored));
+		};
+
+		await backend.pollJob(job);
+
+		const after = JSON.parse((await kv.get("run-slot:r1")) ?? "{}");
+		expect(after.job.pid).toBe(777);
+		expect(after.lastExtendedAt).toBe(time.now);
+	});
+
+	it("does not take a bare bash wrapper in preflight for a launched job", async () => {
+		const harness = createHarness({ launchWaitMs: 300 });
+		const slot = await harness.backend.acquireSlot(runInput("r1"));
+		harness.client.deferLaunches(true);
+		harness.client.addProcess(NAME, {
+			pid: 50,
+			pgid: 50,
+			args: `bash -c script -- ${DIR} 420 entry root attempt`,
+		});
+
+		await expect(
+			harness.backend.startJob(slot, jobInput("r1")),
+		).rejects.toThrow("did not start within");
+	});
+});

@@ -48,6 +48,7 @@ const MAX_PID_BYTES = 32;
 const MAX_LAUNCH_ERROR_BYTES = 512;
 const LAUNCH_LOG_TAIL_BYTES = 2000;
 const PID_FILE = /^(\d{1,10})\n?$/;
+const JOB_SHAPE = /^timeout\s/;
 const WRAPPER_SHAPE = /^(timeout|bash|setsid)\s/;
 const SHA256_LINE = /^([0-9a-f]{64})\s/;
 
@@ -87,7 +88,7 @@ export const RESUME_CLEANUP = [
 	'unlock() { chmod -R u+rwX "$1" 2>/dev/null; }',
 	'empty() { out=$(ls -A "$1" 2>/dev/null) || return 1; [ -z "$out" ]; }',
 	'wipe() { if [ -L "$1" ] || { [ -e "$1" ] && [ ! -d "$1" ]; }; then err=$(rm -f "$1" 2>&1 && mkdir -p "$1" 2>&1) || { echo "replace $1 failed: $err" >&2; return 1; }; return 0; fi; [ -d "$1" ] || return 0; find "$1" -mindepth 1 -delete 2>/dev/null; empty "$1" && return 0; unlock "$1"; find "$1" -mindepth 1 -delete 2>/dev/null; empty "$1" && return 0; err=$(rm -rf --one-file-system "$1"/* "$1"/.[!.]* "$1"/..?* 2>&1 || rm -rf "$1"/* "$1"/.[!.]* "$1"/..?* 2>&1); empty "$1" && return 0; echo "wipe $1 failed: $err" >&2; return 1; }',
-	'if [ -L "$CACHE" ]; then rm -f "$CACHE"; fi',
+	'if [ -L "$CACHE" ] || { [ -e "$CACHE" ] && [ ! -d "$CACHE" ]; }; then rm -f "$CACHE"; fi',
 	'if [ -d "$CACHE" ]; then',
 	'  find "$CACHE" -name "*.lock" -type f -delete 2>/dev/null || { unlock "$CACHE"; find "$CACHE" -name "*.lock" -type f -delete 2>/dev/null; }',
 	'  if ! git -C "$CACHE" worktree prune 2>/dev/null; then unlock "$CACHE"; err=$(rm -rf --one-file-system "$CACHE" 2>&1 || rm -rf "$CACHE" 2>&1); [ ! -e "$CACHE" ] || { echo "cache $CACHE failed: $err" >&2; STATUS=1; }; fi',
@@ -741,8 +742,8 @@ export class SandboxBackend {
 				throw new LaunchError(`launch failed: ${launchError}`);
 			const filePid = await this.readPid(ref, jobDir);
 			if (filePid !== null && filePid !== staleFilePid) return;
-			if (jobProcesses(await client.listCommands(ref), jobDir).length > 0)
-				return;
+			const launched = jobProcesses(await client.listCommands(ref), jobDir);
+			if (launched.some((process) => JOB_SHAPE.test(process.args))) return;
 			const result = await client.commandResult(ref, commandId);
 			if (result.exitCode !== null && result.exitCode !== 0) {
 				const late = await this.readLaunchError(ref, errorPath);
@@ -885,15 +886,12 @@ export class SandboxBackend {
 			await kv.zrem(jobsKey(job.slot.sandbox), job.runId);
 			return;
 		}
-		const run = await this.loadRun(job.runId);
-		const merged = mergeSeen(run?.job?.seen, members);
-		let next = run;
-		if (run?.job && !sameSeen(merged, run.job.seen ?? []))
-			next = { ...run, job: { ...run.job, seen: merged } };
-		if (now - (run?.lastExtendedAt ?? 0) >= EXTEND_EVERY_MS) {
+		const before = await this.loadRun(job.runId);
+		let extended = false;
+		if (now - (before?.lastExtendedAt ?? 0) >= EXTEND_EVERY_MS) {
 			try {
 				await client.extendTimeout(refOf(job.slot), EXTEND_EVERY_MS);
-				if (next) next = { ...next, lastExtendedAt: now };
+				extended = true;
 			} catch (error) {
 				await this.emit({
 					type: "sandbox_extend_failed",
@@ -902,7 +900,14 @@ export class SandboxBackend {
 				});
 			}
 		}
-		if (next && next !== run && !(await this.isReleased(job.runId)))
+		const fresh = await this.loadRun(job.runId);
+		if (!fresh) return;
+		let next: StoredRun = fresh;
+		const merged = mergeSeen(fresh.job?.seen, members);
+		if (fresh.job && !sameSeen(merged, fresh.job.seen ?? []))
+			next = { ...next, job: { ...fresh.job, seen: merged } };
+		if (extended) next = { ...next, lastExtendedAt: now };
+		if (next !== fresh && !(await this.isReleased(job.runId)))
 			await this.saveRun(next);
 	}
 
@@ -1035,11 +1040,27 @@ export class SandboxBackend {
 				signalled = await this.killJobProcesses(job, ref, jobDir);
 			} catch (error) {
 				if (!(error instanceof SessionEndedError))
-					await this.drainAfterCancel(job);
+					await this.drainAfterCancel(job).catch((drainError) => {
+						if (error instanceof Error && error.cause === undefined)
+							error.cause = drainError;
+					});
 				throw error;
 			}
-			if (signalled) await this.drainAfterCancel(job);
-			if (prepError !== undefined) throw prepError;
+			let drainError: unknown;
+			if (signalled)
+				await this.drainAfterCancel(job).catch((error) => {
+					drainError = error;
+				});
+			if (prepError !== undefined) {
+				if (
+					drainError !== undefined &&
+					prepError instanceof Error &&
+					prepError.cause === undefined
+				)
+					prepError.cause = drainError;
+				throw prepError;
+			}
+			if (drainError !== undefined) throw drainError;
 		} catch (error) {
 			if (!(error instanceof SessionEndedError)) throw error;
 		}

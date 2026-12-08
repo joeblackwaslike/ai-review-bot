@@ -421,6 +421,21 @@ describe.skipIf(!bash)("resume cleanup under a real shell", () => {
 		expect(result.stderr).toContain("rm: stub cannot remove");
 	});
 
+	it("replaces a cleanup root that is a regular file and removes a cache that is one", () => {
+		const dir = layout();
+		rmSync(join(dir, "tmp"), { recursive: true });
+		writeFileSync(join(dir, "tmp"), "not a dir");
+		mkdirSync(join(dir, "git"));
+		const cache = join(dir, "git", "7.git");
+		writeFileSync(cache, "not a dir");
+
+		const result = run(dir, cache);
+
+		expect(result.status).toBe(0);
+		expect(lstatSync(join(dir, "tmp")).isDirectory()).toBe(true);
+		expect(existsSync(cache)).toBe(false);
+	});
+
 	it("succeeds on a root where none of the directories exist yet", () => {
 		const { dir } = scratch();
 
