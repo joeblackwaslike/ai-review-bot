@@ -3,6 +3,7 @@ import { dirname } from "node:path";
 import { z } from "zod";
 import type { KvClient } from "../feedback/kv.js";
 import { layoutFor } from "../materialize/paths.js";
+import { PROVIDER_NAMES, type ProviderName } from "../providers/names.js";
 import {
 	type JobInput,
 	JobInputSchema,
@@ -16,6 +17,7 @@ import {
 	SessionEndedError,
 	type SessionRef,
 } from "./client.js";
+import { type ActiveJob, type PolicyDeps, PolicyManager } from "./policy.js";
 import { newRunId } from "./run-id.js";
 import {
 	assertRepoId,
@@ -99,6 +101,7 @@ export const RESUME_CLEANUP = [
 
 export interface RunInput {
 	runId: string;
+	providers: ProviderName[];
 	repoId: number;
 	owner: string;
 	repo: string;
@@ -120,6 +123,8 @@ export const slotSchema = z.object({
 	sessionId: z.string(),
 	worktree: z.string(),
 	ephemeral: z.boolean(),
+	repoName: z.string().optional(),
+	providers: z.array(z.enum(PROVIDER_NAMES)).optional(),
 });
 
 const seenSchema = z.object({
@@ -182,6 +187,7 @@ export interface BackendDeps {
 	sessionTimeoutMs: number;
 	jobBudgetSeconds: number;
 	jobEntry: string;
+	policy: PolicyDeps;
 	bundle?: { content(): Promise<Uint8Array> };
 	waitMs?: number;
 	maxAttempts?: number;
@@ -266,7 +272,11 @@ const sha256 = (bytes: Uint8Array) =>
 /** Backend over Vercel Sandbox with its state in Redis. Every method is safe to
  * re-enter with the same run id after a crash at any point. */
 export class SandboxBackend {
-	constructor(private readonly deps: BackendDeps) {}
+	private readonly policy: PolicyManager;
+
+	constructor(private readonly deps: BackendDeps) {
+		this.policy = new PolicyManager(deps.policy, deps.client, deps.clock);
+	}
 
 	private get waitMs() {
 		return this.deps.waitMs ?? 2000;
@@ -305,7 +315,8 @@ export class SandboxBackend {
 		);
 	}
 
-	private async withSandboxLock<T>(
+	/** Runs `work` while holding the sandbox lock, retrying until it returns non-null. */
+	async withSandboxLock<T>(
 		sandbox: string,
 		work: (token: string) => Promise<T | null>,
 	): Promise<T> {
@@ -345,6 +356,7 @@ export class SandboxBackend {
 		const before = await client.currentSession(sandbox);
 		const info = await client.getOrCreate(sandbox, {
 			timeoutMs: this.deps.sessionTimeoutMs,
+			networkPolicy: "deny-all",
 			...(this.deps.image === undefined ? {} : { image: this.deps.image }),
 		});
 		const ref = { sandbox, sessionId: info.sessionId };
@@ -463,6 +475,58 @@ export class SandboxBackend {
 		}
 	}
 
+	private async activeJobs(
+		sandbox: string,
+		record: SbxRecord,
+		extra?: ActiveJob,
+	): Promise<ActiveJob[]> {
+		const jobs = new Map<string, ActiveJob>();
+		if (extra) jobs.set(extra.runId, extra);
+		for (const runId of await liveJobs(this.deps, sandbox, record)) {
+			if (jobs.has(runId)) continue;
+			const slot = (await this.loadRun(runId))?.slot;
+			if (slot?.repoName !== undefined)
+				jobs.set(runId, {
+					runId,
+					repoName: slot.repoName,
+					providers: slot.providers ?? [],
+				});
+		}
+		return [...jobs.values()];
+	}
+
+	private async withPolicy(
+		sandbox: string,
+		record: SbxRecord,
+		extra?: ActiveJob,
+	): Promise<SbxRecord> {
+		if (record.state !== "running" && record.state !== "draining")
+			return record;
+		const mintedAt = await this.policy.apply(
+			{ sandbox, sessionId: sessionOf(record) },
+			await this.activeJobs(sandbox, record, extra),
+		);
+		const { tokenMintedAt: _previous, ...rest } = record;
+		return mintedAt === undefined ? rest : { ...rest, tokenMintedAt: mintedAt };
+	}
+
+	/** Recomputes the sandbox's policy from its live jobs and records when the token was minted.
+	 * The caller holds the sandbox lock through `token`. */
+	async syncPolicy(sandbox: string, token: string): Promise<void> {
+		const record = await readSbx(this.deps.kv, sandbox);
+		if (!record) return;
+		try {
+			await writeSbx(
+				this.deps.kv,
+				sandbox,
+				token,
+				await this.withPolicy(sandbox, record),
+			);
+		} catch (error) {
+			if (!(error instanceof SessionEndedError)) throw error;
+		}
+	}
+
 	/** Admission under the sandbox lock. Null means "wait and retry". */
 	private async admit(
 		input: RunInput,
@@ -536,10 +600,17 @@ export class SandboxBackend {
 			sessionId: sessionOf(record),
 			worktree: `${root}/wt/${input.repoId}`,
 			ephemeral: false,
+			repoName: input.repo,
+			providers: input.providers,
 		};
 		let saved = false;
 		try {
 			await kv.zadd(jobsKey(sandbox), seconds, input.runId);
+			record = await this.withPolicy(sandbox, record, {
+				runId: input.runId,
+				repoName: input.repo,
+				providers: input.providers,
+			});
 			await write(record);
 			await this.saveRun({ slot });
 			saved = true;
@@ -1092,12 +1163,21 @@ export class SandboxBackend {
 			if (
 				record?.state === "running" &&
 				record.sessionId === job.slot.sessionId
-			)
+			) {
+				let next: SbxRecord = record;
+				let policyError: unknown;
+				try {
+					next = await this.withPolicy(sandbox, record);
+				} catch (error) {
+					policyError = error;
+				}
 				await writeSbx(kv, sandbox, token, {
-					...record,
+					...next,
 					state: "draining",
 					updatedAt: clock(),
 				});
+				if (policyError !== undefined) throw policyError;
+			}
 			return true;
 		});
 	}
@@ -1203,11 +1283,18 @@ export class SandboxBackend {
 		await this.withSandboxLock(slot.sandbox, async (token) => {
 			await kv.zrem(jobsKey(slot.sandbox), slot.runId);
 			const record = await readSbx(kv, slot.sandbox);
-			if (record)
+			if (record) {
+				let next = record;
+				try {
+					next = await this.withPolicy(slot.sandbox, record);
+				} catch (error) {
+					if (!(error instanceof SessionEndedError)) throw error;
+				}
 				await writeSbx(kv, slot.sandbox, token, {
-					...record,
+					...next,
 					lastJobEnd: clock(),
 				});
+			}
 			return true;
 		});
 		await kv.del(slotKey(slot.runId));
