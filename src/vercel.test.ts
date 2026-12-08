@@ -9,6 +9,7 @@ describe("vercel.json functions", () => {
 	it("gives every api/github route an 800s budget through one glob", () => {
 		expect(vercel.functions["api/github/**/*.ts"]).toEqual({
 			maxDuration: 800,
+			includeFiles: "dist/job-*.mjs",
 		});
 	});
 
