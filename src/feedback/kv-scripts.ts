@@ -44,3 +44,16 @@ export const SET_IF_HELD = `if redis.call('get', KEYS[1]) == ARGV[1] then
   return 1
 end
 return 0`;
+
+/** KEYS[1]=counter. ARGV: ttl seconds. Adds one, sets the TTL in the same step,
+ * and returns the new count. The TTL is checked first (a positive integer of at
+ * most 4294967295) so a TTL Redis would refuse cannot leave the counter bumped. */
+export const INCR_WITH_TTL = `if not string.match(ARGV[1], '^[1-9]%d*$') or #ARGV[1] > 10 or tonumber(ARGV[1]) > 4294967295 then return redis.error_reply('ERR invalid TTL') end
+local n = redis.call('incr', KEYS[1])
+redis.call('expire', KEYS[1], ARGV[1])
+return n`;
+
+/** KEYS[1]=sorted set. ARGV: member, cutoff. Removes the member only while its score is below the cutoff, so a heartbeat refreshed after the caller read it survives. */
+export const ZREM_IF_STALE = `local score = redis.call('zscore', KEYS[1], ARGV[1])
+if score and tonumber(score) < tonumber(ARGV[2]) then return redis.call('zrem', KEYS[1], ARGV[1]) end
+return 0`;

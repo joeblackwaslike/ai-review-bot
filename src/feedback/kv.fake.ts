@@ -5,7 +5,9 @@ import {
 	CLAIM_RENEW,
 	DEL_IF_EQ,
 	EXPIRE_IF_EQ,
+	INCR_WITH_TTL,
 	SET_IF_HELD,
+	ZREM_IF_STALE,
 } from "./kv-scripts.js";
 
 export interface FakeScriptOps {
@@ -13,6 +15,8 @@ export interface FakeScriptOps {
 	set(key: string, value: string, ttlSeconds: number): void;
 	del(key: string): number;
 	expire(key: string, ttlSeconds: number): number;
+	zscore(key: string, member: string): number | null;
+	zrem(key: string, member: string): number;
 }
 
 function assertTtl(ttlSeconds: number): void {
@@ -69,6 +73,22 @@ export function runFakeScript(
 			return ops.get(key) === args[0] ? ops.del(key) : 0;
 		case EXPIRE_IF_EQ:
 			return ops.get(key) === args[0] ? ops.expire(key, Number(args[1])) : 0;
+		case ZREM_IF_STALE: {
+			const score = ops.zscore(key, args[0] ?? "");
+			return score !== null && score < Number(args[1])
+				? ops.zrem(key, args[0] ?? "")
+				: 0;
+		}
+		case INCR_WITH_TTL: {
+			assertScriptTtl(args[0]);
+			if (Number(args[0]) > 4294967295) throw new Error("ERR invalid TTL");
+			const stored = ops.get(key);
+			if (stored !== null && !/^-?\d+$/.test(stored))
+				throw new Error("ERR value is not an integer or out of range");
+			const next = Number(stored ?? 0) + 1;
+			ops.set(key, String(next), Number(args[0]));
+			return next;
+		}
 		case SET_IF_HELD:
 			if (ops.get(key) !== args[0]) return 0;
 			ops.set(target, args[1] ?? "", Number(args[2]));
@@ -130,6 +150,8 @@ export function createFakeKv(): FakeKv {
 	}
 
 	const scriptOps: FakeScriptOps = {
+		zscore: (key, member) => zsets.get(key)?.get(member) ?? null,
+		zrem: (key, member) => (zsets.get(key)?.delete(member) ? 1 : 0),
 		get(key) {
 			purgeIfExpired(key);
 			return strings.get(key) ?? null;
@@ -170,12 +192,16 @@ export function createFakeKv(): FakeKv {
 			}
 			z.set(member, score);
 		},
-		async zrangebyscore(key, min, max) {
+		async zrangebyscore(key, min, max, limit) {
 			const z = zsets.get(key) ?? new Map<string, number>();
-			return [...z.entries()]
+			const ordered = [...z.entries()]
 				.filter(([, s]) => inRange(s, min, max))
-				.sort((a, b) => a[1] - b[1])
+				.sort(
+					(a, b) =>
+						a[1] - b[1] || Buffer.compare(Buffer.from(a[0]), Buffer.from(b[0])),
+				)
 				.map(([m]) => m);
+			return limit === undefined ? ordered : ordered.slice(0, limit);
 		},
 		async zremrangebyscore(key, min, max) {
 			const z = zsets.get(key);
@@ -188,6 +214,17 @@ export function createFakeKv(): FakeKv {
 				}
 			}
 			return n;
+		},
+		async zrem(key, member) {
+			return zsets.get(key)?.delete(member) ? 1 : 0;
+		},
+		async incr(key, ttlSeconds) {
+			return runFakeScript(
+				scriptOps,
+				INCR_WITH_TTL,
+				[key],
+				[String(ttlSeconds)],
+			);
 		},
 		async set(key, value, ttlSeconds) {
 			if (ttlSeconds !== undefined) assertTtl(ttlSeconds);

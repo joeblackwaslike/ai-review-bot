@@ -212,9 +212,9 @@ async function resumeCleanup(
 	await Promise.all(
 		caches.map((c) => cleanCache(join(gitDir, c), env, failures)),
 	);
-	await emptyDir(join(layout.root, "jobs"), failures);
+	await emptyDir(layout.jobsDir, failures);
 	await emptyDir(layout.tmpDir, failures);
-	await emptyDir(join(layout.root, "run"), failures);
+	await emptyDir(layout.runDir, failures);
 	failures.throwIfAny();
 }
 

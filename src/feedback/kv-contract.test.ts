@@ -8,7 +8,9 @@ import {
 	CLAIM_RENEW,
 	DEL_IF_EQ,
 	EXPIRE_IF_EQ,
+	INCR_WITH_TTL,
 	SET_IF_HELD,
+	ZREM_IF_STALE,
 } from "./kv-scripts.js";
 
 interface Backend {
@@ -16,6 +18,8 @@ interface Backend {
 	get(key: string): Promise<string | null>;
 	set(key: string, value: string, ttlSeconds: number): Promise<void>;
 	ttl(key: string): Promise<number>;
+	zadd(key: string, score: number, member: string): Promise<void>;
+	zscore(key: string, member: string): Promise<string | null>;
 }
 
 function fakeBackend(): Backend {
@@ -27,6 +31,13 @@ function fakeBackend(): Backend {
 			await kv.set(key, value, ttl);
 		},
 		ttl: async (key) => kv._ttlSeconds(key),
+		zadd: async (key, score, member) => {
+			await kv.zadd(key, score, member);
+		},
+		zscore: async (key, member) => {
+			const score = kv._dump().zsets.get(key)?.get(member);
+			return score === undefined ? null : String(score);
+		},
 	};
 }
 
@@ -59,6 +70,10 @@ function redisBackend(container: string): Backend {
 			cli("SET", key, value, "EX", String(ttl));
 		},
 		ttl: async (key) => cli("TTL", key) as number,
+		zadd: async (key, score, member) => {
+			cli("ZADD", key, String(score), member);
+		},
+		zscore: async (key, member) => cli("ZSCORE", key, member) as string | null,
 	};
 }
 
@@ -179,6 +194,59 @@ describe.each(backends)("kv scripts ($name)", ({ enabled, make }) => {
 			).toBe(1);
 			expect(await kv.get(target)).toBe("v");
 			expect(await kv.ttl(target)).toBeGreaterThan(0);
+		});
+
+		it("INCR_WITH_TTL counts from one, keeps counting, and sets the TTL each time", async () => {
+			const kv = make();
+			const k = key();
+			expect(await kv.eval(INCR_WITH_TTL, [k], ["100"])).toBe(1);
+			expect(await kv.ttl(k)).toBeGreaterThan(0);
+			expect(await kv.ttl(k)).toBeLessThanOrEqual(100);
+			expect(await kv.eval(INCR_WITH_TTL, [k], ["500"])).toBe(2);
+			expect(await kv.ttl(k)).toBeGreaterThan(100);
+			expect(await kv.get(k)).toBe("2");
+		});
+
+		it("INCR_WITH_TTL refuses a stored value that is not an integer and leaves it", async () => {
+			const kv = make();
+			const k = key();
+			await kv.set(k, "abc", 100);
+
+			await expect(kv.eval(INCR_WITH_TTL, [k], ["100"])).rejects.toThrow();
+
+			expect(await kv.get(k)).toBe("abc");
+		});
+
+		it.each([
+			"0",
+			"-1",
+			"1.5",
+			"abc",
+			"4294967296",
+			"99999999999999999999",
+			"9223372036854775807",
+		])("INCR_WITH_TTL rejects the TTL %s and leaves the counter alone", async (ttl) => {
+			const kv = make();
+			const k = key();
+			await kv.eval(INCR_WITH_TTL, [k], ["100"]);
+			await expect(kv.eval(INCR_WITH_TTL, [k], [ttl])).rejects.toThrow();
+			expect(await kv.get(k)).toBe("1");
+		});
+
+		it("ZREM_IF_STALE removes a member only while its score is below the cutoff", async () => {
+			const kv = make();
+			const k = key();
+			await kv.zadd(k, 100, "a");
+			expect(await kv.eval(ZREM_IF_STALE, [k], ["a", "200"])).toBe(1);
+			expect(await kv.zscore(k, "a")).toBeNull();
+
+			await kv.zadd(k, 300, "a");
+			expect(await kv.eval(ZREM_IF_STALE, [k], ["a", "200"])).toBe(0);
+			expect(await kv.zscore(k, "a")).toBe("300");
+
+			await kv.zadd(k, 200, "b");
+			expect(await kv.eval(ZREM_IF_STALE, [k], ["b", "200"])).toBe(0);
+			expect(await kv.eval(ZREM_IF_STALE, [k], ["missing", "200"])).toBe(0);
 		});
 
 		it("DEL_IF_EQ deletes only on an exact match", async () => {

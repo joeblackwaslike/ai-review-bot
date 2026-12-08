@@ -1,19 +1,25 @@
 import { Redis } from "@upstash/redis";
+import { INCR_WITH_TTL } from "./kv-scripts.js";
 
 /** The minimal Redis surface the feedback store needs. Score bounds accept numbers or the
  * Redis tokens "-inf"/"+inf"/"(123" (exclusive). Values are opaque strings (callers JSON-encode). */
 export interface KvClient {
 	zadd(key: string, score: number, member: string): Promise<unknown>;
+	/** Members in score order, ties in lexicographic order as Redis does. `limit` returns only the first that many. */
 	zrangebyscore(
 		key: string,
 		min: number | string,
 		max: number | string,
+		limit?: number,
 	): Promise<string[]>;
 	zremrangebyscore(
 		key: string,
 		min: number | string,
 		max: number | string,
 	): Promise<number>;
+	zrem(key: string, member: string): Promise<number>;
+	/** Atomic counter: adds one, returns the new value, and refreshes the TTL. */
+	incr(key: string, ttlSeconds: number): Promise<number>;
 	set(key: string, value: string, ttlSeconds?: number): Promise<unknown>;
 	/** Atomic claim: set key to value only if it does not already exist, with a TTL.
 	 * Returns true if the key was set (claim acquired), false if it already existed. */
@@ -43,12 +49,14 @@ export function createUpstashKv(): KvClient {
 	return {
 		zadd: (key, score, member) => redis.zadd(key, { score, member }),
 		// zrange with byScore:true requires the narrow token union to hit the byScore overload.
-		zrangebyscore: (key, min, max) =>
+		zrangebyscore: (key, min, max, limit) =>
 			redis.zrange(
 				key,
 				min as number | `(${number}` | "-inf" | "+inf",
 				max as number | `(${number}` | "-inf" | "+inf",
-				{ byScore: true },
+				limit === undefined
+					? { byScore: true }
+					: { byScore: true, offset: 0, count: limit },
 			) as Promise<string[]>,
 		zremrangebyscore: (key, min, max) =>
 			redis.zremrangebyscore(
@@ -56,6 +64,9 @@ export function createUpstashKv(): KvClient {
 				min as number | `(${number}` | "-inf" | "+inf",
 				max as number | `(${number}` | "-inf" | "+inf",
 			),
+		zrem: (key, member) => redis.zrem(key, member),
+		incr: async (key, ttlSeconds) =>
+			(await redis.eval(INCR_WITH_TTL, [key], [String(ttlSeconds)])) as number,
 		set: (key, value, ttlSeconds) =>
 			ttlSeconds === undefined
 				? redis.set(key, value)

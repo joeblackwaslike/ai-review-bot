@@ -28,7 +28,7 @@
 		"skills/"
 	],
 	"engines": {
-		"node": ">=20"
+		"node": ">=22.19.0"
 	},
 	"scripts": {
 		"dev": "vercel dev",
@@ -62,6 +62,7 @@
 		"@vercel/functions": "^3.4.4",
 		"@vercel/global-config": "1.5.1",
 		"@vercel/node": "^3.2.25",
+		"@vercel/sandbox": "^5.1.0",
 		"ai": "^6.0.315",
 		"dotenv": "^17.4.2",
 		"drizzle-orm": "^0.45.2",
