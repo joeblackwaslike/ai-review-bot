@@ -73,14 +73,15 @@ describe("the recorded pid", () => {
 		expect(adopted.pid).toBeNull();
 	});
 
-	it("is not replaced by the file when the record already has one", async () => {
+	it("is the new wrapper when the old one is gone and the file was forged", async () => {
 		const { backend, client, slot, job } = await started();
 		client.killProcessesMatching(NAME, DIR);
 		client.putFile(NAME, `${DIR}/pid`, "424242\n");
 
 		const retry = await backend.startJob(slot, jobInput("r1"));
 
-		expect(retry.pid).toBe(job.pid);
+		expect(retry.pid).not.toBe(job.pid);
+		expect(retry.pid).toBe(client.liveProcesses(NAME)[0]?.pid);
 	});
 });
 

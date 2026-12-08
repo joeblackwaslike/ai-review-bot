@@ -24,6 +24,7 @@ import {
 	jobProcesses,
 	jobsKey,
 	liveJobs,
+	lockKey,
 	readSbx,
 	SBX_INDEX,
 	type SbxRecord,
@@ -85,11 +86,11 @@ export const RESUME_CLEANUP = [
 	'CACHE="$1"; LOCKS="$2"; JOBS="$3"; TMP="$4"; RUN="$5"; STATUS=0',
 	'unlock() { chmod -R u+rwX "$1" 2>/dev/null; }',
 	'empty() { out=$(ls -A "$1" 2>/dev/null) || return 1; [ -z "$out" ]; }',
-	'wipe() { if [ -L "$1" ] || { [ -e "$1" ] && [ ! -d "$1" ]; }; then rm -f "$1" && mkdir -p "$1"; return; fi; [ -d "$1" ] || return 0; find "$1" -mindepth 1 -delete 2>/dev/null; empty "$1" && return 0; unlock "$1"; find "$1" -mindepth 1 -delete 2>/dev/null; empty "$1" && return 0; rm -rf --one-file-system "$1"/* "$1"/.[!.]* "$1"/..?* 2>/dev/null || rm -rf "$1"/* "$1"/.[!.]* "$1"/..?* 2>/dev/null; empty "$1"; }',
+	'wipe() { if [ -L "$1" ] || { [ -e "$1" ] && [ ! -d "$1" ]; }; then err=$(rm -f "$1" 2>&1 && mkdir -p "$1" 2>&1) || { echo "replace $1 failed: $err" >&2; return 1; }; return 0; fi; [ -d "$1" ] || return 0; find "$1" -mindepth 1 -delete 2>/dev/null; empty "$1" && return 0; unlock "$1"; find "$1" -mindepth 1 -delete 2>/dev/null; empty "$1" && return 0; err=$(rm -rf --one-file-system "$1"/* "$1"/.[!.]* "$1"/..?* 2>&1 || rm -rf "$1"/* "$1"/.[!.]* "$1"/..?* 2>&1); empty "$1" && return 0; echo "wipe $1 failed: $err" >&2; return 1; }',
 	'if [ -L "$CACHE" ]; then rm -f "$CACHE"; fi',
 	'if [ -d "$CACHE" ]; then',
 	'  find "$CACHE" -name "*.lock" -type f -delete 2>/dev/null || { unlock "$CACHE"; find "$CACHE" -name "*.lock" -type f -delete 2>/dev/null; }',
-	'  if ! git -C "$CACHE" worktree prune 2>/dev/null; then unlock "$CACHE"; rm -rf --one-file-system "$CACHE" 2>/dev/null || rm -rf "$CACHE" 2>/dev/null; [ ! -e "$CACHE" ] || STATUS=1; fi',
+	'  if ! git -C "$CACHE" worktree prune 2>/dev/null; then unlock "$CACHE"; err=$(rm -rf --one-file-system "$CACHE" 2>&1 || rm -rf "$CACHE" 2>&1); [ ! -e "$CACHE" ] || { echo "cache $CACHE failed: $err" >&2; STATUS=1; }; fi',
 	"fi",
 	'for DIR in "$LOCKS" "$JOBS" "$TMP" "$RUN"; do wipe "$DIR" || STATUS=1; done',
 	'exit "$STATUS"',
@@ -120,15 +121,24 @@ export const slotSchema = z.object({
 	ephemeral: z.boolean(),
 });
 
+const seenSchema = z.object({
+	pid: z.number().int(),
+	pgid: z.number().int(),
+	startedAt: z.string(),
+});
+
 export const jobSchema = z.object({
 	runId: z.string(),
 	slot: slotSchema,
 	commandId: z.string().nullable(),
 	pid: z.number().int().nullable(),
 	startedAt: z.number(),
-	pgids: z.array(z.number().int()).optional(),
+	seen: z.array(seenSchema).optional(),
 });
 
+/** A process observed carrying the job dir token, or sharing a group with one. A
+ * pid is the same process only while its `startedAt` is unchanged. */
+export type SeenProcess = z.infer<typeof seenSchema>;
 export type SlotRecord = z.infer<typeof slotSchema>;
 export type JobRecord = z.infer<typeof jobSchema>;
 
@@ -326,6 +336,7 @@ export class SandboxBackend {
 	private async resumeAndClean(
 		sandbox: string,
 		repoId: number,
+		holdsLock: () => Promise<boolean>,
 	): Promise<{ sessionId: string; created: boolean }> {
 		const { client, root } = this.deps;
 		const layout = layoutFor(root);
@@ -363,7 +374,7 @@ export class SandboxBackend {
 				});
 		} catch (error) {
 			if (shared) throw new SandboxBusyError(sandbox, { cause: error });
-			await this.stopQuietly(ref);
+			if (await holdsLock()) await this.stopQuietly(ref);
 			throw error;
 		}
 		return { sessionId: info.sessionId, created: !shared };
@@ -375,11 +386,12 @@ export class SandboxBackend {
 		now: number,
 		record: SbxRecord,
 		write: (next: SbxRecord) => Promise<void>,
+		holdsLock: () => Promise<boolean>,
 	): Promise<{ record: SbxRecord; created: boolean }> {
 		await write({ ...record, state: "starting", updatedAt: now });
 		let started: { sessionId: string; created: boolean };
 		try {
-			started = await this.resumeAndClean(sandbox, input.repoId);
+			started = await this.resumeAndClean(sandbox, input.repoId, holdsLock);
 		} catch (error) {
 			try {
 				await write(
@@ -406,7 +418,10 @@ export class SandboxBackend {
 		};
 	}
 
-	private async rollbackStart(
+	/** Undoes a failed admission. The session is stopped and the sandbox record
+	 * restored only while the lock token is still held; after a lost lock another
+	 * admission may own both, so they are left alone and the error surfaces. */
+	private async rollbackAdmission(
 		sandbox: string,
 		runId: string,
 		before: SbxRecord,
@@ -415,16 +430,23 @@ export class SandboxBackend {
 			created,
 			now,
 			write,
+			holdsLock,
+			saved,
 		}: {
 			created: boolean;
 			now: number;
 			write: (next: SbxRecord) => Promise<void>;
+			holdsLock: () => Promise<boolean>;
+			saved: boolean;
 		},
 	) {
-		if (created && started.sessionId !== undefined)
-			await this.stopQuietly({ sandbox, sessionId: started.sessionId });
 		try {
 			await this.deps.kv.zrem(jobsKey(sandbox), runId);
+			if (!(await holdsLock())) return;
+			if (saved) await this.deps.kv.del(slotKey(runId));
+			if (before.state === "running") return;
+			if (created && started.sessionId !== undefined)
+				await this.stopQuietly({ sandbox, sessionId: started.sessionId });
 			await write(
 				created ? { ...before, state: "stopped", updatedAt: now } : before,
 			);
@@ -450,6 +472,7 @@ export class SandboxBackend {
 			updatedAt: now,
 		};
 		const write = (next: SbxRecord) => writeSbx(kv, sandbox, token, next);
+		const holdsLock = async () => (await kv.get(lockKey(sandbox))) === token;
 
 		if (
 			record.state === "starting" ||
@@ -491,23 +514,12 @@ export class SandboxBackend {
 				now,
 				record,
 				write,
+				holdsLock,
 			);
 			record = started.record;
 			created = started.created;
 		}
-		try {
-			await kv.zadd(jobsKey(sandbox), seconds, input.runId);
-			await write(record);
-		} catch (error) {
-			if (before.state !== "running")
-				await this.rollbackStart(sandbox, input.runId, before, record, {
-					created,
-					now,
-					write,
-				});
-			throw error;
-		}
-		return {
+		const slot: SlotRecord = {
 			runId: input.runId,
 			repoId: input.repoId,
 			sandbox,
@@ -515,6 +527,24 @@ export class SandboxBackend {
 			worktree: `${root}/wt/${input.repoId}`,
 			ephemeral: false,
 		};
+		let saved = false;
+		try {
+			await kv.zadd(jobsKey(sandbox), seconds, input.runId);
+			await write(record);
+			await this.saveRun({ slot });
+			saved = true;
+			await this.assertNotReleased(input.runId);
+		} catch (error) {
+			await this.rollbackAdmission(sandbox, input.runId, before, record, {
+				created,
+				now,
+				write,
+				holdsLock,
+				saved,
+			});
+			throw error;
+		}
+		return slot;
 	}
 
 	/** Admits the run to its repo's sandbox, creating or resuming it. Returns the
@@ -533,7 +563,6 @@ export class SandboxBackend {
 		const slot = await this.withSandboxLock(sandbox, (token) =>
 			this.admit(input, sandbox, token),
 		);
-		await this.saveRun({ slot });
 		await this.emit({
 			type: "sandbox_acquire",
 			runId: input.runId,
@@ -647,24 +676,40 @@ export class SandboxBackend {
 		jobDir: string,
 		filePid: number | null,
 		wait: boolean,
-	): Promise<{ pid: number | null; pgids: number[] }> {
+	): Promise<{ pid: number | null; seen: SeenProcess[] }> {
 		const { client, clock, sleep } = this.deps;
 		const deadline = clock() + (this.deps.pidWaitMs ?? 1000);
 		for (;;) {
-			const carrying = jobProcesses(await client.listCommands(ref), jobDir);
-			const pgids = [
-				...new Set(carrying.map((p) => p.pgid).filter((g) => g > 1)),
-			];
-			const wrappers = carrying.filter((p) => WRAPPER_SHAPE.test(p.args));
+			const listing = await client.listCommands(ref);
+			const seen = jobMembers(listing, jobDir).map(toSeen);
+			const wrappers = jobProcesses(listing, jobDir).filter((p) =>
+				WRAPPER_SHAPE.test(p.args),
+			);
 			const match =
 				filePid === null
 					? wrappers.length === 1
 						? wrappers[0]
 						: undefined
 					: wrappers.find((p) => p.pid === filePid);
-			if (match) return { pid: match.pid, pgids };
-			if (!wait || clock() >= deadline) return { pid: null, pgids };
+			if (match) return { pid: match.pid, seen };
+			if (!wait || clock() >= deadline) return { pid: null, seen };
 			await sleep(POLL_STEP_MS);
+		}
+	}
+
+	private async hasTerminalStatus(ref: SessionRef, jobDir: string) {
+		try {
+			const raw = await this.deps.client.readFile(
+				ref,
+				`${jobDir}/status.json`,
+				MAX_STATUS_BYTES,
+			);
+			if (raw === null) return false;
+			const parsed = JobStatusSchema.safeParse(JSON.parse(decode(raw)));
+			return parsed.success && parsed.data.state !== "running";
+		} catch (error) {
+			if (error instanceof SessionEndedError) throw error;
+			return false;
 		}
 	}
 
@@ -673,6 +718,7 @@ export class SandboxBackend {
 		jobDir: string,
 		commandId: string,
 		attempt: string,
+		staleFilePid: number | null,
 	) {
 		const { client, clock, sleep } = this.deps;
 		const waitMs = this.deps.launchWaitMs ?? 10_000;
@@ -682,7 +728,8 @@ export class SandboxBackend {
 			const launchError = await this.readLaunchError(ref, errorPath);
 			if (launchError !== null)
 				throw new LaunchError(`launch failed: ${launchError}`);
-			if ((await this.readPid(ref, jobDir)) !== null) return;
+			const filePid = await this.readPid(ref, jobDir);
+			if (filePid !== null && filePid !== staleFilePid) return;
 			if (jobProcesses(await client.listCommands(ref), jobDir).length > 0)
 				return;
 			const result = await client.commandResult(ref, commandId);
@@ -736,18 +783,20 @@ export class SandboxBackend {
 		const filePid = await this.readPid(ref, jobDir);
 		if (filePid !== null) {
 			const seen = await this.inspectJob(ref, jobDir, filePid, false);
-			const job: JobRecord = {
-				...(run.job ?? {
-					runId: slot.runId,
-					slot,
-					commandId: null,
-					startedAt: clock(),
-				}),
-				pid: run.job?.pid ?? seen.pid,
-				pgids: [...new Set([...(run.job?.pgids ?? []), ...seen.pgids])],
-			};
-			await this.saveRun({ ...run, job });
-			return job;
+			if (seen.pid !== null || (await this.hasTerminalStatus(ref, jobDir))) {
+				const job: JobRecord = {
+					...(run.job ?? {
+						runId: slot.runId,
+						slot,
+						commandId: null,
+						startedAt: clock(),
+					}),
+					pid: run.job?.pid ?? seen.pid,
+					seen: mergeSeen(run.job?.seen, seen.seen),
+				};
+				await this.saveRun({ ...run, job });
+				return job;
+			}
 		}
 		await this.ensureBundle(ref);
 		await this.runChecked(
@@ -781,7 +830,7 @@ export class SandboxBackend {
 			],
 			detached: true,
 		});
-		await this.awaitLaunch(ref, jobDir, launched.commandId, attempt);
+		await this.awaitLaunch(ref, jobDir, launched.commandId, attempt, filePid);
 		if (await this.cancelMarked(ref, jobDir))
 			throw new JobCancelledError(slot.runId);
 		const seen = await this.inspectJob(
@@ -790,13 +839,18 @@ export class SandboxBackend {
 			await this.readPid(ref, jobDir),
 			true,
 		);
+		const earlier = run.job?.pid ?? null;
 		const job: JobRecord = {
 			runId: slot.runId,
 			slot,
 			commandId: launched.commandId,
-			pid: seen.pid,
+			pid:
+				seen.pid ??
+				(earlier === null
+					? null
+					: (await this.inspectJob(ref, jobDir, earlier, false)).pid),
 			startedAt: clock(),
-			pgids: seen.pgids,
+			seen: mergeSeen(run.job?.seen, seen.seen),
 		};
 		if (await this.isReleased(slot.runId)) {
 			await this.cancelJob(job);
@@ -811,7 +865,7 @@ export class SandboxBackend {
 		return job;
 	}
 
-	private async heartbeat(job: JobRecord, groups: number[]) {
+	private async heartbeat(job: JobRecord, members: SeenProcess[]) {
 		const { kv, client, clock } = this.deps;
 		const now = clock();
 		if (await this.isReleased(job.runId)) return;
@@ -821,14 +875,10 @@ export class SandboxBackend {
 			return;
 		}
 		const run = await this.loadRun(job.runId);
-		const known = new Set(run?.job?.pgids ?? []);
-		const fresh = groups.filter((group) => !known.has(group));
+		const merged = mergeSeen(run?.job?.seen, members);
 		let next = run;
-		if (run?.job && fresh.length > 0)
-			next = {
-				...run,
-				job: { ...run.job, pgids: [...known, ...fresh] },
-			};
+		if (run?.job && merged.length !== (run.job.seen ?? []).length)
+			next = { ...run, job: { ...run.job, seen: merged } };
 		if (now - (run?.lastExtendedAt ?? 0) >= EXTEND_EVERY_MS) {
 			try {
 				await client.extendTimeout(refOf(job.slot), EXTEND_EVERY_MS);
@@ -909,12 +959,7 @@ export class SandboxBackend {
 			const alive =
 				jobProcesses(listing, jobDir, job.pid ?? undefined).length > 0;
 			if (alive) {
-				await this.heartbeat(
-					job,
-					jobProcesses(listing, jobDir)
-						.map((process) => process.pgid)
-						.filter((group) => group > 1),
-				);
+				await this.heartbeat(job, jobMembers(listing, jobDir).map(toSeen));
 				return status ?? this.running(job);
 			}
 			if (
@@ -946,14 +991,18 @@ export class SandboxBackend {
 
 	/** Marks the job cancelled so a launch still in flight exits, then kills the
 	 * job's processes and confirms they are gone. The pid file is written by the
-	 * job's own sandbox, so it is never used to pick or filter processes: the
-	 * recorded `job.pid` is trusted when set, and otherwise processes are matched
-	 * by the job dir token. Process groups seen are tracked, so a child that
-	 * outlives the leader (and does not carry the token) keeps the escalation
-	 * going. A group of 0 or 1 is never signalled; such a process is signalled by
-	 * its own pid. Failing to write the marker does not stop the signals; it is
-	 * rethrown afterwards. With no pid on record it waits briefly for one to
-	 * appear. A session that already ended has nothing to kill. */
+	 * job's own sandbox, so it is never used to pick or filter processes. Nothing
+	 * from the job record is signalled on trust: right before each signal a fresh
+	 * listing must show the pid carrying the job dir token or with the start time
+	 * recorded for it (a reused pid number has a different start time), and a
+	 * process group is signalled only while one of its listed members passes that
+	 * test. A child that outlives the leader and carries no token is found through
+	 * its recorded identity. Failing to write the marker does not stop the
+	 * signals; it is rethrown afterwards. With no pid on record it waits briefly
+	 * for one to appear. A session that already ended has nothing to kill. After a
+	 * cancel that had processes to kill, the sandbox is marked draining, because
+	 * descendants that leave the process group and drop the token cannot be found
+	 * by listing: they are only bounded by the job timeout and session rotation. */
 	async cancelJob(job: JobRecord): Promise<void> {
 		assertRunId(job.runId);
 		const { client, root } = this.deps;
@@ -970,57 +1019,103 @@ export class SandboxBackend {
 				if (error instanceof SessionEndedError) throw error;
 				prepError = error;
 			}
-			await this.killJobProcesses(job, ref, jobDir);
+			let signalled: boolean;
+			try {
+				signalled = await this.killJobProcesses(job, ref, jobDir);
+			} catch (error) {
+				if (!(error instanceof SessionEndedError))
+					await this.drainAfterCancel(job);
+				throw error;
+			}
+			if (signalled) await this.drainAfterCancel(job);
 			if (prepError !== undefined) throw prepError;
 		} catch (error) {
 			if (!(error instanceof SessionEndedError)) throw error;
 		}
 	}
 
-	private async knownGroups(job: JobRecord): Promise<number[]> {
-		const stored = (await this.loadRun(job.runId))?.job?.pgids ?? [];
-		return [...new Set([...(job.pgids ?? []), ...stored])].filter(
-			(group) => group > 1,
+	/** Drops the cancelled run from the job set and marks its session draining, so
+	 * the next admission or sweep rotates the session once no other run is live. */
+	private async drainAfterCancel(job: JobRecord) {
+		const { kv, clock } = this.deps;
+		const { sandbox } = job.slot;
+		await this.withSandboxLock(sandbox, async (token) => {
+			await kv.zrem(jobsKey(sandbox), job.runId);
+			const record = await readSbx(kv, sandbox);
+			if (
+				record?.state === "running" &&
+				record.sessionId === job.slot.sessionId
+			)
+				await writeSbx(kv, sandbox, token, {
+					...record,
+					state: "draining",
+					updatedAt: clock(),
+				});
+			return true;
+		});
+	}
+
+	private async knownSeen(job: JobRecord): Promise<SeenProcess[]> {
+		return mergeSeen(job.seen, (await this.loadRun(job.runId))?.job?.seen);
+	}
+
+	/** The listed processes that may be signalled and the kill targets for them,
+	 * from a fresh listing. A process qualifies by carrying the job dir token or by
+	 * matching a recorded identity (pid and start time); the other members of a
+	 * group with a qualifying member are covered by signalling the group. */
+	private async verifiedTargets(
+		ref: SessionRef,
+		jobDir: string,
+		known: SeenProcess[],
+	) {
+		const listing = await this.deps.client.listCommands(ref);
+		const qualifies = (p: ProcessInfo) =>
+			p.pid > 1 &&
+			(p.args.split(" ").includes(jobDir) ||
+				known.some((k) => k.pid === p.pid && k.startedAt === p.startedAt));
+		const groups = new Set(
+			listing.filter((p) => qualifies(p) && p.pgid > 1).map((p) => p.pgid),
 		);
+		const processes = listing.filter(
+			(p) => p.pid > 1 && (qualifies(p) || groups.has(p.pgid)),
+		);
+		const targets = new Set<string>();
+		for (const p of processes)
+			targets.add(groups.has(p.pgid) ? `-${p.pgid}` : String(p.pid));
+		return { processes, targets: [...targets] };
 	}
 
 	private async killJobProcesses(
 		job: JobRecord,
 		ref: SessionRef,
 		jobDir: string,
-	) {
+	): Promise<boolean> {
 		const { client, clock, sleep } = this.deps;
-		const groups = new Set(await this.knownGroups(job));
-		const find = async (): Promise<ProcessInfo[]> => {
-			const listing = await client.listCommands(ref);
-			const found = new Map<number, ProcessInfo>();
-			for (const process of jobProcesses(listing, jobDir)) {
-				found.set(process.pid, process);
-				if (process.pgid > 1) groups.add(process.pgid);
-			}
-			for (const process of listing)
-				if (groups.has(process.pgid) || process.pid === job.pid)
-					found.set(process.pid, process);
-			return [...found.values()];
+		let known = await this.knownSeen(job);
+		const scan = async () => {
+			const found = await this.verifiedTargets(ref, jobDir, known);
+			known = mergeSeen(known, found.processes.map(toSeen));
+			return found;
 		};
-		let processes = await find();
+		let { processes } = await scan();
 		if (processes.length === 0 && job.pid === null) {
 			const deadline = clock() + (this.deps.pidWaitMs ?? 1000);
 			while (clock() < deadline) {
 				await sleep(POLL_STEP_MS);
-				processes = await find();
+				processes = (await scan()).processes;
 				if (processes.length > 0 || (await this.readPid(ref, jobDir)) !== null)
 					break;
 			}
 		}
-		if (processes.length === 0) return;
+		if (processes.length === 0) return false;
 		for (const signal of ["-TERM", "-KILL"]) {
-			for (const target of signalTargets(processes))
+			for (const target of (await scan()).targets) {
+				if (!(await scan()).targets.includes(target)) continue;
 				await client.run(ref, { cmd: "kill", args: [signal, "--", target] });
+			}
 			const deadline = clock() + (this.deps.killGraceMs ?? 10_000);
 			do {
-				processes = await find();
-				if (processes.length === 0) return;
+				if ((await scan()).processes.length === 0) return true;
 				await sleep(500);
 			} while (clock() < deadline);
 		}
@@ -1063,13 +1158,29 @@ export class SandboxBackend {
 	}
 }
 
-function signalTargets(processes: { pid: number; pgid: number }[]): string[] {
-	const targets = new Set<string>();
-	for (const { pid, pgid } of processes) {
-		if (pgid > 1) targets.add(`-${pgid}`);
-		else if (pid > 1) targets.add(String(pid));
-	}
-	return [...targets];
+const MAX_SEEN = 64;
+
+const toSeen = ({ pid, pgid, startedAt }: ProcessInfo): SeenProcess => ({
+	pid,
+	pgid,
+	startedAt,
+});
+
+function mergeSeen(...lists: (SeenProcess[] | undefined)[]): SeenProcess[] {
+	const byIdentity = new Map<string, SeenProcess>();
+	for (const entry of lists.flatMap((list) => list ?? []))
+		byIdentity.set(`${entry.pid}:${entry.startedAt}`, entry);
+	return [...byIdentity.values()].slice(-MAX_SEEN);
+}
+
+/** The processes that belong to the job in this listing: those carrying the job
+ * dir token and every member of a process group that holds one. */
+function jobMembers(listing: ProcessInfo[], jobDir: string): ProcessInfo[] {
+	const carrying = jobProcesses(listing, jobDir).filter((p) => p.pid > 1);
+	const groups = new Set(carrying.map((p) => p.pgid).filter((g) => g > 1));
+	return listing.filter(
+		(p) => p.pid > 1 && (carrying.includes(p) || groups.has(p.pgid)),
+	);
 }
 
 function jobsRunning(commands: { args: string }[], jobsDir: string): boolean {

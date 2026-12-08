@@ -386,6 +386,41 @@ describe.skipIf(!bash)("resume cleanup under a real shell", () => {
 		expect(existsSync(cache)).toBe(false);
 	});
 
+	it("keeps the stderr of the commands that failed once every fallback is exhausted", () => {
+		const dir = layout();
+		const bin = join(dir, "stubs");
+		mkdirSync(bin);
+		for (const tool of ["ls", "chmod"]) {
+			const real = which(tool);
+			if (real) symlinkSync(real, join(bin, tool));
+		}
+		writeFileSync(join(bin, "find"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+		writeFileSync(
+			join(bin, "rm"),
+			"#!/bin/sh\necho 'rm: stub cannot remove' >&2\nexit 1\n",
+			{ mode: 0o755 },
+		);
+
+		const result = spawnSync(
+			bash ?? "bash",
+			[
+				"-c",
+				RESUME_CLEANUP,
+				"--",
+				join(dir, "git", "7.git"),
+				join(dir, "locks"),
+				join(dir, "jobs"),
+				join(dir, "tmp"),
+				join(dir, "run"),
+			],
+			{ encoding: "utf8", env: { PATH: bin } },
+		);
+
+		expect(result.status).toBe(1);
+		expect(result.stderr).toContain("wipe");
+		expect(result.stderr).toContain("rm: stub cannot remove");
+	});
+
 	it("succeeds on a root where none of the directories exist yet", () => {
 		const { dir } = scratch();
 

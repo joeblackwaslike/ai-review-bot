@@ -124,6 +124,15 @@ describe("startJob", () => {
 		expect(launches()).toBe(1);
 
 		client.killProcessesMatching(NAME, dir);
+		client.putFile(
+			NAME,
+			`${dir}/status.json`,
+			JSON.stringify({
+				state: "done",
+				startedAt: "2026-12-05T12:00:00.000Z",
+				updatedAt: "2026-12-05T12:00:01.000Z",
+			}),
+		);
 		await backend.startJob(slot, jobInput("r1"));
 		expect(launches()).toBe(1);
 

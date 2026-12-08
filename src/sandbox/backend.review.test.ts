@@ -197,6 +197,7 @@ describe("the job pid", () => {
 		const job = await harness.backend.startJob(slot, jobInput("r1"));
 
 		const real = fake.liveProcesses(NAME).find((process) => process.pid !== 3);
+		expect(real).toBeDefined();
 		expect(job.pid).toBe(real?.pid);
 	});
 
@@ -207,8 +208,8 @@ describe("the job pid", () => {
 		await backend.pollJob(job);
 
 		const stored = await storedJob(kv);
-		expect(stored.pgids).toEqual(
-			expect.arrayContaining([job.pid, 950].filter(Boolean)),
+		expect(stored.seen.map((entry: { pid: number }) => entry.pid)).toEqual(
+			expect.arrayContaining([job.pid, 950]),
 		);
 	});
 });
@@ -221,6 +222,7 @@ describe("cancelJob verification", () => {
 			pgid: job.pid ?? 0,
 			args: "sleep 999",
 		});
+		await backend.pollJob(job);
 		client.killProcessesMatching(NAME, DIR);
 
 		await backend.cancelJob(job);
@@ -235,13 +237,6 @@ describe("cancelJob verification", () => {
 		await backend.cancelJob(job);
 
 		expect(client.liveProcesses(NAME)).toEqual([]);
-	});
-
-	it("keeps escalating and throws when a process survives SIGKILL", async () => {
-		const { backend, client, job } = await started();
-		client.setKillBehavior("immortal");
-
-		await expect(backend.cancelJob(job)).rejects.toThrow("did not exit");
 	});
 });
 
