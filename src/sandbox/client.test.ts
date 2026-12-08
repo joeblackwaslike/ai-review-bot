@@ -71,32 +71,58 @@ beforeEach(() => {
 	sdk.getOrCreate.mockReset();
 });
 
+const T1 = "Mon Dec  7 22:38:37 2026";
+const S1 = "Mon Dec 7 22:38:37 2026";
+const T2 = "Tue Dec  8 01:02:03 2026";
+const S2 = "Tue Dec 8 01:02:03 2026";
+
 describe("parseProcessList", () => {
 	it("reads pid, pgid and args", () => {
-		expect(parseProcessList("  12   12 node /x/job.mjs /j\n 7 1 bash")).toEqual(
-			[
-				{ pid: 12, pgid: 12, args: "node /x/job.mjs /j" },
-				{ pid: 7, pgid: 1, args: "bash" },
-			],
-		);
+		expect(
+			parseProcessList(`  12   12 ${T1} node /x/job.mjs /j\n 7 1 ${T2} bash`),
+		).toEqual([
+			{ pid: 12, pgid: 12, startedAt: S1, args: "node /x/job.mjs /j" },
+			{ pid: 7, pgid: 1, startedAt: S2, args: "bash" },
+		]);
+	});
+
+	it("reads the start time before the args, so truncated or empty args keep it", () => {
+		expect(parseProcessList(`9 9 ${T1}\n10 9 ${T2} \n`)).toEqual([
+			{ pid: 9, pgid: 9, startedAt: S1, args: "" },
+			{ pid: 10, pgid: 9, startedAt: S2, args: "" },
+		]);
+	});
+
+	it("is not fooled by a date inside the args", () => {
+		const [parsed] = parseProcessList(`9 9 ${T1} echo ${T2} 2026`);
+
+		expect(parsed).toMatchObject({ startedAt: S1, args: `echo ${T2} 2026` });
+	});
+
+	it("skips a row whose start time is missing or malformed", () => {
+		expect(parseProcessList("1 1 init\n2 2 Xyz 99 99:99 99 x\n")).toEqual([]);
 	});
 
 	it("drops lines that are not a process row", () => {
-		const parsed = parseProcessList("garbage\n1 1 init\n99999999999 1 big\n");
+		const parsed = parseProcessList(
+			`garbage\n1 1 ${T1} init\n99999999999 1 ${T1} big\n`,
+		);
 
 		expect(parsed.map((p) => p.pid)).toEqual([1]);
 	});
 
 	it("keeps a long args line whole, so a job dir token past 1000 characters is still found", () => {
 		const dir = "/vercel/sandbox/rb/jobs/r1";
-		const parsed = parseProcessList(`7 7 node ${"x ".repeat(2000)}${dir}\n`);
+		const parsed = parseProcessList(
+			`7 7 ${T1} node ${"x ".repeat(2000)}${dir}\n`,
+		);
 
 		expect(jobProcessAlive(parsed, dir)).toBe(true);
 	});
 
 	it("rejects a listing with more rows than the cap instead of returning part of it", () => {
 		const rows = (n: number) =>
-			Array.from({ length: n }, (_, i) => `${i + 1} 1 p`).join("\n");
+			Array.from({ length: n }, (_, i) => `${i + 1} 1 ${T1} p`).join("\n");
 
 		expect(parseProcessList(rows(5000))).toHaveLength(5000);
 		expect(() => parseProcessList(rows(5001))).toThrow(
@@ -283,7 +309,9 @@ describe("listCommands", () => {
 
 	it("parses a good listing", async () => {
 		const processes = await listing(
-			finished([{ stream: "stdout", data: "1 1 init\n20 20 ps -eo\n" }]),
+			finished([
+				{ stream: "stdout", data: `1 1 ${T1} init\n20 20 ${T2} ps -eo\n` },
+			]),
 		);
 
 		expect(processes.map((p) => p.pid)).toEqual([1, 20]);
@@ -302,7 +330,7 @@ describe("listCommands", () => {
 	it("throws when the listing is larger than the cap", async () => {
 		await expect(
 			listing(
-				finished([{ stream: "stdout", data: "1 1 x\n".repeat(400_000) }]),
+				finished([{ stream: "stdout", data: `1 1 ${T1} x\n`.repeat(400_000) }]),
 			),
 		).rejects.toThrow("too large");
 	});
@@ -408,6 +436,17 @@ describe("commandResult", () => {
 		expect(await result).toEqual({ exitCode: null, stderr: "" });
 		expect(getCommand).toHaveBeenCalledWith("c7");
 		expect(logs).not.toHaveBeenCalled();
+	});
+
+	it("throws when the command's output is truncated, like run does", async () => {
+		const big = finished(
+			[{ stream: "stderr", data: "x".repeat(1_000_001) }],
+			1,
+		);
+
+		const { result } = lookup({ exitCode: 1, logs: big.logs });
+
+		await expect(result).rejects.toThrow(CommandOutputTooLargeError);
 	});
 
 	it("returns the exit code and stderr of a command that failed", async () => {

@@ -53,7 +53,17 @@ export interface FakeSandboxClient extends SandboxClient {
 	setLaunchMode(mode: LaunchMode, launchLog?: string): void;
 	/** `empty` makes `ps` print nothing, which the real client reports as an error. */
 	setPsOutput(output: "normal" | "empty"): void;
-	addProcess(name: string, process: ProcessInfo): void;
+	/** Adds a process; `startedAt` defaults to a fresh start time. */
+	addProcess(
+		name: string,
+		process: Omit<ProcessInfo, "startedAt"> & { startedAt?: string },
+	): void;
+	/** The pid number is reused: any process holding it is gone and an unrelated one (new start time, `args` default "sleep 1", `pgid` default the pid) holds it now. */
+	reusePid(
+		name: string,
+		pid: number,
+		options?: { pgid?: number; args?: string },
+	): void;
 	failCommand(cmd: string, exitCode: number, stderr?: string): void;
 	/** A getOrCreate that hangs forever, to exercise timeouts. */
 	hangStop(hang: boolean): void;
@@ -167,6 +177,7 @@ export function createFakeSandboxClient(): FakeSandboxClient {
 		sandbox.processes.push({
 			pid,
 			pgid: pid,
+			startedAt: nextStart(),
 			sessionId: session.id,
 			args: `timeout --kill-after=30s ${budget}s node ${entry} ${jobDir}`,
 		});
@@ -181,6 +192,19 @@ export function createFakeSandboxClient(): FakeSandboxClient {
 	}
 
 	let commandCounter = 0;
+	let startCounter = 0;
+	const nextStart = () => `T${++startCounter}`;
+	const infoOf = ({
+		pid,
+		pgid,
+		startedAt,
+		args,
+	}: FakeProcess): ProcessInfo => ({
+		pid,
+		pgid,
+		startedAt,
+		args,
+	});
 
 	function launch(sandbox: FakeSandbox, args: string[]): CommandOutcome {
 		const commandId = `cmd-${++commandCounter}`;
@@ -211,12 +235,11 @@ export function createFakeSandboxClient(): FakeSandboxClient {
 			exitCode: number,
 			stdout = "",
 			stderr = "",
-		): CommandOutcome => ({
-			commandId: "cmd",
-			exitCode,
-			stdout,
-			stderr,
-		});
+		): CommandOutcome => {
+			const commandId = `cmd-${++commandCounter}`;
+			commandResults.set(commandId, { exitCode, stderr });
+			return { commandId, exitCode, stdout, stderr };
+		};
 		const injected = failures.get(command.cmd);
 		if (injected) return done(injected.exitCode, "", injected.stderr);
 		if (command.cmd === "kill") {
@@ -262,6 +285,7 @@ export function createFakeSandboxClient(): FakeSandboxClient {
 
 	return {
 		async getOrCreate(name, _options: CreateOptions) {
+			pending.delete(name);
 			let sandbox = sandboxes.get(name);
 			if (!sandbox) {
 				sandbox = {
@@ -338,12 +362,8 @@ export function createFakeSandboxClient(): FakeSandboxClient {
 			const hide = hidden > 0;
 			if (hide) hidden -= 1;
 			const listed = [
-				{ pid: 1, pgid: 1, args: "init" },
-				...(hide ? [] : sandbox.processes).map(({ pid, pgid, args }) => ({
-					pid,
-					pgid,
-					args,
-				})),
+				{ pid: 1, pgid: 1, startedAt: "T0", args: "init" },
+				...(hide ? [] : sandbox.processes).map(infoOf),
 			];
 			if (psOutput === "empty") throw new Error("ps listed no processes");
 			return listed;
@@ -369,12 +389,7 @@ export function createFakeSandboxClient(): FakeSandboxClient {
 			return file ? new TextDecoder().decode(file) : null;
 		},
 		hasFile: (name, path) => sandboxes.get(name)?.files.has(path) ?? false,
-		liveProcesses: (name) =>
-			(sandboxes.get(name)?.processes ?? []).map(({ pid, pgid, args }) => ({
-				pid,
-				pgid,
-				args,
-			})),
+		liveProcesses: (name) => (sandboxes.get(name)?.processes ?? []).map(infoOf),
 		commandLog: () => [...log],
 		failListCommands(error) {
 			listFailure = error;
@@ -420,7 +435,24 @@ export function createFakeSandboxClient(): FakeSandboxClient {
 			const sandbox = sandboxes.get(name);
 			const session = sandbox && current(sandbox);
 			if (sandbox && session)
-				sandbox.processes.push({ ...process, sessionId: session.id });
+				sandbox.processes.push({
+					startedAt: nextStart(),
+					...process,
+					sessionId: session.id,
+				});
+		},
+		reusePid(name, pid, options = {}) {
+			const sandbox = sandboxes.get(name);
+			const session = sandbox && current(sandbox);
+			if (!sandbox || !session) return;
+			sandbox.processes = sandbox.processes.filter((p) => p.pid !== pid);
+			sandbox.processes.push({
+				pid,
+				pgid: options.pgid ?? pid,
+				startedAt: nextStart(),
+				args: options.args ?? "sleep 1",
+				sessionId: session.id,
+			});
 		},
 		failCommand(cmd, exitCode, stderr = "") {
 			failures.set(cmd, { exitCode, stderr });

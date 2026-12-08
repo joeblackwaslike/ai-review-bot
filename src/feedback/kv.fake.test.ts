@@ -60,6 +60,17 @@ describe("createFakeKv", () => {
 		expect(await kv.zrangebyscore("z", "-inf", "+inf")).toEqual(["b"]);
 	});
 
+	it("orders equal scores by bytes, not UTF-16 units", async () => {
+		const kv = createFakeKv();
+		await kv.zadd("z", 1, "\u{1F600}");
+		await kv.zadd("z", 1, "\uFF5E");
+
+		expect(await kv.zrangebyscore("z", "-inf", "+inf")).toEqual([
+			"\uFF5E",
+			"\u{1F600}",
+		]);
+	});
+
 	it("zrangebyscore orders equal scores lexicographically and honours a limit", async () => {
 		const kv = createFakeKv();
 		await kv.zadd("z", 5, "b");

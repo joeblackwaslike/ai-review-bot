@@ -8,7 +8,8 @@ import {
 
 const MAX_OUTPUT_BYTES = 1_000_000;
 const MAX_PROCESS_LINES = 5000;
-const PS_LINE = /^\s*(\d{1,10})\s+(\d{1,10})\s+(.*)$/;
+const PS_LINE =
+	/^\s*(\d{1,10})\s+(\d{1,10})\s+([A-Z][a-z]{2}\s+[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4})(?:\s+(.*))?$/;
 const SNAPSHOT_EXPIRATION_MS = 90 * 24 * 60 * 60 * 1000;
 const READY_POLL_MS = 500;
 const READY_TIMEOUT_MS = 30_000;
@@ -42,6 +43,8 @@ export interface CommandOutcome {
 export interface ProcessInfo {
 	pid: number;
 	pgid: number;
+	/** The process start time as `ps` prints it (`lstart`, normalized to single spaces), the same text for the life of one process. Two listings that show the same pid with different values saw two different processes. */
+	startedAt: string;
 	args: string;
 }
 
@@ -155,7 +158,8 @@ export function parseProcessList(output: string): ProcessInfo[] {
 		processes.push({
 			pid,
 			pgid,
-			args: match[3] ?? "",
+			startedAt: (match[3] ?? "").replace(/\s+/g, " "),
+			args: match[4] ?? "",
 		});
 	}
 	return processes;
@@ -342,12 +346,15 @@ export function createVercelSandboxClient(
 			const command = await (await pinned(ref)).getCommand(commandId);
 			if (command.exitCode === null) return { exitCode: null, stderr: "" };
 			const output = await boundedOutput(command, MAX_OUTPUT_BYTES);
+			if (output.truncated)
+				throw new CommandOutputTooLargeError(MAX_OUTPUT_BYTES);
 			return { exitCode: command.exitCode, stderr: output.stderr };
 		},
 		async listCommands(ref) {
 			const listing = await runChecked(ref, {
 				cmd: "ps",
-				args: ["-eo", "pid=,pgid=,args="],
+				args: ["-eo", "pid=,pgid=,lstart=,args="],
+				env: { LC_ALL: "C", TZ: "UTC" },
 			});
 			if (listing.exitCode !== 0)
 				throw new Error(`ps exited with ${listing.exitCode}`);

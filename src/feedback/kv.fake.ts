@@ -196,7 +196,10 @@ export function createFakeKv(): FakeKv {
 			const z = zsets.get(key) ?? new Map<string, number>();
 			const ordered = [...z.entries()]
 				.filter(([, s]) => inRange(s, min, max))
-				.sort((a, b) => a[1] - b[1] || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+				.sort(
+					(a, b) =>
+						a[1] - b[1] || Buffer.compare(Buffer.from(a[0]), Buffer.from(b[0])),
+				)
 				.map(([m]) => m);
 			return limit === undefined ? ordered : ordered.slice(0, limit);
 		},

@@ -131,4 +131,50 @@ describe("the fake client matches the real one", () => {
 		expect(first).toHaveLength(1);
 		expect(second).toHaveLength(2);
 	});
+
+	it("reports a finished command as finished, with its exit code and stderr", async () => {
+		const { client, session } = await fake();
+		client.failCommand("mkdir", 3, "denied");
+		const done = await client.run(session, { cmd: "mkdir", args: ["x"] });
+
+		expect(await client.commandResult(session, done.commandId)).toEqual({
+			exitCode: 3,
+			stderr: "denied",
+		});
+	});
+
+	it("getOrCreate waits out a held pending session like the real client", async () => {
+		const { client } = await fake();
+		client.holdPending(NAME, 2);
+
+		const info = await client.getOrCreate(NAME, { timeoutMs: 1 });
+
+		expect(info.status).toBe("running");
+		await expect(client.listCommands(info)).resolves.toBeDefined();
+	});
+
+	it("gives every process its own start time", async () => {
+		const { client, session } = await fake();
+		await client.run(session, { cmd: "setsid", args: WRAPPER, detached: true });
+		client.addProcess(NAME, { pid: 5, pgid: 5, args: "sleep 9" });
+
+		const listed = await client.listCommands(session);
+		const starts = listed.map((p) => p.startedAt);
+
+		expect(new Set(starts).size).toBe(starts.length);
+	});
+
+	it("reusePid replaces the holder with an unrelated process of a new start time", async () => {
+		const { client, session } = await fake();
+		client.addProcess(NAME, { pid: 5, pgid: 5, args: "node job" });
+		const before = (await client.listCommands(session)).find(
+			(p) => p.pid === 5,
+		);
+
+		client.reusePid(NAME, 5, { pgid: 5 });
+		const after = (await client.listCommands(session)).find((p) => p.pid === 5);
+
+		expect(after?.args).toBe("sleep 1");
+		expect(after?.startedAt).not.toBe(before?.startedAt);
+	});
 });
