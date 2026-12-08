@@ -410,7 +410,7 @@ describe("second review round", () => {
 		expect(client.stopCalls()).toEqual([]);
 	});
 
-	it("treats a failing lock check in fail-closed as a no-op", async () => {
+	it("proceeds to deny-all and stop when the lock check itself fails", async () => {
 		const { deps, client } = createHarness();
 		const manager = new PolicyManager(deps.policy, client, deps.clock);
 		await client.getOrCreate(NAME, { timeoutMs: 1 });
@@ -421,12 +421,12 @@ describe("second review round", () => {
 			throw new Error("redis down");
 		});
 
-		expect(client.updateCount()).toBe(0);
-		expect(client.stopCalls()).toEqual([]);
+		expect(client.updateCount()).toBe(1);
+		expect(client.stopCalls()).toContain(NAME);
 	});
 
 	it("finishes the release bookkeeping when the lock check itself fails", async () => {
-		const { backend, kv, events } = createHarness();
+		const { backend, kv, events, client } = createHarness();
 		const slot = await backend.acquireSlot(runInput("r1", 7, ["anthropic"]));
 		const get = kv.get.bind(kv);
 		kv.get = async (key) => {
@@ -436,6 +436,7 @@ describe("second review round", () => {
 
 		await expect(backend.releaseSlot(slot)).rejects.toThrow("redis down");
 
+		expect(client.policyOf(NAME)).toBe("deny-all");
 		expect(await get("run-slot:r1")).toBeNull();
 		expect(events).toContainEqual({
 			type: "job_end",

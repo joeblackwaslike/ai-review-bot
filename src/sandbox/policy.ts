@@ -181,7 +181,8 @@ export class PolicyManager {
 
 	/** Takes the sandbox to deny-all, or stops its session when even that fails: a stopped
 	 * sandbox has no network, and its next session starts at deny-all. Nothing is touched once
-	 * the lock is gone, because the new owner recomputes the policy. */
+	 * the lock is known to be gone, because the new owner recomputes the policy. A check that
+	 * throws leaves ownership unknown, which counts as held. Never throws. */
 	async failClosed(
 		session: SessionRef,
 		holdsLock: () => Promise<boolean>,
@@ -191,10 +192,10 @@ export class PolicyManager {
 			try {
 				return await holdsLock();
 			} catch (error) {
-				console.error("could not check the sandbox lock", {
+				console.error("could not check the sandbox lock, assuming it is held", {
 					error: errorName(error),
 				});
-				return false;
+				return true;
 			}
 		};
 		if (!(await held())) return;
