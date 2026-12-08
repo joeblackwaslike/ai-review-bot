@@ -232,7 +232,8 @@ async function blockedAndEligible(
 		return false;
 	const idleSince =
 		record.lastJobEnd ?? record.sessionStartedAt ?? record.updatedAt;
-	if (now - idleSince < deps.idleMs) return false;
+	if (record.state !== "draining" && now - idleSince < deps.idleMs)
+		return false;
 	return (await freshJobs(deps.kv, sandbox, now)).length === 0;
 }
 
@@ -277,11 +278,14 @@ export async function sweep(deps: SweepDeps): Promise<SweepResult> {
 			});
 		}
 	};
+	const errorText = (error: unknown) =>
+		(error instanceof Error ? error.message : String(error)).slice(
+			0,
+			MAX_MESSAGE_CHARS,
+		);
 	const report = async (sandbox: string, error: unknown) => {
 		const errorName = error instanceof Error ? error.name : "Error";
-		const message = (
-			error instanceof Error ? error.message : String(error)
-		).slice(0, MAX_MESSAGE_CHARS);
+		const message = errorText(error);
 		failed.push({ sandbox, errorName, message });
 		await bestEffort(
 			"could not emit a sweep failure",
@@ -294,13 +298,18 @@ export async function sweep(deps: SweepDeps): Promise<SweepResult> {
 			}),
 		);
 	};
-	const afterOutcome = async (sandbox: string, outcome: Outcome) => {
+	const afterOutcome = async (
+		sandbox: string,
+		outcome: Outcome,
+		pass: { open: boolean },
+	) => {
 		if (outcome === "stopped") stopped.push(sandbox);
 		if (outcome === "blocked") {
 			await moveToBack(deps, sandbox);
 			if (
 				(await blockedAndEligible(deps, sandbox)) &&
-				(await countFailure(deps, sandbox))
+				(await countFailure(deps, sandbox)) &&
+				pass.open
 			)
 				stopped.push(sandbox);
 		} else await resetCounter(deps, sandbox);
@@ -319,18 +328,31 @@ export async function sweep(deps: SweepDeps): Promise<SweepResult> {
 				moveToBack(deps, sandbox),
 			);
 			if (error instanceof ProcessListTooLargeError) continue;
-			await bestEffort(
-				"could not count a sweep failure",
-				sandbox,
-				countFailure(deps, sandbox).then((forced) => {
-					if (forced) stopped.push(sandbox);
-				}),
-			);
+			const recovery = { open: true };
+			try {
+				await withTimeout(
+					countFailure(deps, sandbox).then((forced) => {
+						if (forced && recovery.open) stopped.push(sandbox);
+					}),
+					limit,
+				);
+			} catch (countError) {
+				recovery.open = false;
+				const entry = failed.find((f) => f.sandbox === sandbox);
+				if (entry)
+					entry.message = `${entry.message}; recovery failed: ${errorText(countError)}`;
+				console.error("could not count a sweep failure", {
+					sandbox,
+					error: countError instanceof Error ? countError.name : "Error",
+				});
+			}
 			continue;
 		}
+		const pass = { open: true };
 		try {
-			await withTimeout(afterOutcome(sandbox, outcome), limit);
+			await withTimeout(afterOutcome(sandbox, outcome, pass), limit);
 		} catch (error) {
+			pass.open = false;
 			await report(sandbox, error);
 		}
 	}

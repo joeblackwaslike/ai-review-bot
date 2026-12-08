@@ -324,11 +324,16 @@ describe("every per-sandbox step is bounded", () => {
 			return setNx(...args);
 		};
 		const read = harness.kv.zrangebyscore.bind(harness.kv);
-		harness.kv.zrangebyscore = (key, ...rest) =>
-			key.startsWith("jobs:") ? hang() : read(key, ...rest);
+		let jobReads = 0;
+		harness.kv.zrangebyscore = (key, ...rest) => {
+			if (!key.startsWith("jobs:")) return read(key, ...rest);
+			jobReads += 1;
+			return jobReads === 1 ? Promise.resolve([]) : hang();
+		};
 
 		const result = await runBounded(harness, { maxConsecutiveFailures: 1 });
 
+		expect(jobReads).toBe(2);
 		expect(result.failed.map((f) => f.sandbox)).toEqual([name]);
 	});
 
@@ -368,9 +373,10 @@ describe("every per-sandbox step is bounded", () => {
 		],
 	])("a hung %s while recovering from a failed sweep does not stall the pass", async (_name, hangStep) => {
 		const harness = createHarness();
-		const first = await heldIdle(harness);
-		await harness.kv.set(sbxKey(first), "{broken");
+		const first = await idleSandbox(harness, 1);
 		const second = await idleSandbox(harness, 2);
+		harness.time.now += 20 * MIN;
+		await harness.kv.set(sbxKey(first), "{broken");
 		hangStep(harness);
 
 		const result = await runBounded(harness, {
@@ -378,7 +384,10 @@ describe("every per-sandbox step is bounded", () => {
 		});
 
 		expect(result.failed.map((f) => f.sandbox)).toContain(first);
-		expect(second).not.toBe(first);
+		expect([
+			...result.stopped,
+			...result.failed.map((f) => f.sandbox),
+		]).toContain(second);
 	});
 });
 
@@ -412,5 +421,78 @@ describe("a sandbox draining after a cancel", () => {
 
 		expect(result.stopped).toEqual([]);
 		expect(harness.client.stopCalls()).toEqual([]);
+	});
+});
+
+describe("review round four", () => {
+	it("keeps both messages when the recovery count also fails", async () => {
+		const harness = createHarness();
+		const name = await idleSandbox(harness, 1);
+		harness.time.now += 20 * MIN;
+		await harness.kv.set(sbxKey(name), "{broken");
+		harness.kv.incr = async () => {
+			throw new Error("counter down");
+		};
+
+		const result = await sweep(deps(harness));
+
+		expect(result.failed).toHaveLength(1);
+		expect(result.failed[0]?.message).toContain("corrupt");
+		expect(result.failed[0]?.message).toContain(
+			"recovery failed: counter down",
+		);
+	});
+
+	it("does not let a force-stop that finishes after the timeout change the result", async () => {
+		const harness = createHarness();
+		const name = await idleSandbox(harness, 1);
+		harness.time.now += 20 * MIN;
+		const setNx = harness.kv.setNx.bind(harness.kv);
+		let contended = false;
+		harness.kv.setNx = async (...args) => {
+			if (!contended) {
+				contended = true;
+				return false;
+			}
+			return setNx(...args);
+		};
+		const read = harness.kv.zrangebyscore.bind(harness.kv);
+		let jobReads = 0;
+		harness.kv.zrangebyscore = async (key, ...rest) => {
+			if (key.startsWith("jobs:") && ++jobReads === 2)
+				await new Promise((resolve) => setTimeout(resolve, 80));
+			return read(key, ...rest);
+		};
+
+		const result = await sweep(
+			deps(harness, { perSandboxTimeoutMs: 20, maxConsecutiveFailures: 1 }),
+		);
+		await new Promise((resolve) => setTimeout(resolve, 250));
+
+		expect(result.failed.map((f) => f.sandbox)).toEqual([name]);
+		expect(result.stopped).toEqual([]);
+		expect(harness.client.stopCalls()).toEqual([name]);
+	});
+
+	it("counts a lock-blocked draining sandbox that is not idle yet", async () => {
+		const harness = createHarness();
+		const slot = await harness.backend.acquireSlot(runInput("r1", 1));
+		const job = await harness.backend.startJob(slot, jobInput("r1", 1));
+		await harness.backend.cancelJob(job);
+		await harness.kv.setNx(lockKey(slot.sandbox), "someone", 120);
+
+		await sweep(deps(harness));
+
+		expect(await counter(harness, slot.sandbox)).toBe(1);
+	});
+
+	it("does not count a lock-blocked running sandbox that is not idle yet", async () => {
+		const harness = createHarness();
+		const name = await idleSandbox(harness, 1);
+		await harness.kv.setNx(lockKey(name), "someone", 120);
+
+		await sweep(deps(harness));
+
+		expect(await counter(harness, name)).toBe(0);
 	});
 });
