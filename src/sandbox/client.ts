@@ -121,6 +121,11 @@ export interface SandboxClient {
 		change: { networkPolicy: NetworkPolicy },
 	): Promise<void>;
 	extendTimeout(session: SessionRef, durationMs: number): Promise<void>;
+	/** The exit code and stderr of a command started earlier. `exitCode` is null while it still runs. Used to see a detached launch die at once. */
+	commandResult(
+		session: SessionRef,
+		commandId: string,
+	): Promise<{ exitCode: number | null; stderr: string }>;
 	/** Processes running in the session. The Sandbox SDK has no command-listing call, so this reads `ps`.
 	 * Throws when `ps` fails or prints nothing: an empty list is never an answer. */
 	listCommands(session: SessionRef): Promise<ProcessInfo[]>;
@@ -332,6 +337,12 @@ export function createVercelSandboxClient(
 		},
 		async extendTimeout(ref, durationMs) {
 			await (await pinned(ref)).extendTimeout(durationMs);
+		},
+		async commandResult(ref, commandId) {
+			const command = await (await pinned(ref)).getCommand(commandId);
+			if (command.exitCode === null) return { exitCode: null, stderr: "" };
+			const output = await boundedOutput(command, MAX_OUTPUT_BYTES);
+			return { exitCode: command.exitCode, stderr: output.stderr };
 		},
 		async listCommands(ref) {
 			const listing = await runChecked(ref, {

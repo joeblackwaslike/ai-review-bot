@@ -88,4 +88,47 @@ describe("the fake client matches the real one", () => {
 
 		expect(client.liveProcesses(NAME)).toHaveLength(1);
 	});
+
+	it("a failed launch starts nothing and reports its exit through commandResult", async () => {
+		const { client, session } = await fake();
+		client.failLaunch(127, "setsid: not found");
+
+		const started = await client.run(session, {
+			cmd: "setsid",
+			args: WRAPPER,
+			detached: true,
+		});
+
+		expect(client.liveProcesses(NAME)).toEqual([]);
+		expect(await client.commandResult(session, started.commandId)).toEqual({
+			exitCode: 127,
+			stderr: "setsid: not found",
+		});
+	});
+
+	it("a healthy launch is still running according to commandResult", async () => {
+		const { client, session } = await fake();
+		const started = await client.run(session, {
+			cmd: "setsid",
+			args: WRAPPER,
+			detached: true,
+		});
+
+		expect(await client.commandResult(session, started.commandId)).toEqual({
+			exitCode: null,
+			stderr: "",
+		});
+	});
+
+	it("hideProcesses hides job processes from the next listings only", async () => {
+		const { client, session } = await fake();
+		await client.run(session, { cmd: "setsid", args: WRAPPER, detached: true });
+		client.hideProcesses(1);
+
+		const first = await client.listCommands(session);
+		const second = await client.listCommands(session);
+
+		expect(first).toHaveLength(1);
+		expect(second).toHaveLength(2);
+	});
 });

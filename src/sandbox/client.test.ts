@@ -391,6 +391,40 @@ describe("run", () => {
 	});
 });
 
+describe("commandResult", () => {
+	const lookup = (command: Record<string, unknown>) => {
+		const getCommand = vi.fn().mockResolvedValue(command);
+		sdk.get.mockResolvedValue(sandboxOf(session({ getCommand })));
+		return {
+			getCommand,
+			result: createVercelSandboxClient().commandResult(REF, "c7"),
+		};
+	};
+
+	it("reports a command that is still running without reading its output", async () => {
+		const logs = vi.fn();
+		const { getCommand, result } = lookup({ exitCode: null, logs });
+
+		expect(await result).toEqual({ exitCode: null, stderr: "" });
+		expect(getCommand).toHaveBeenCalledWith("c7");
+		expect(logs).not.toHaveBeenCalled();
+	});
+
+	it("returns the exit code and stderr of a command that failed", async () => {
+		const done = finished(
+			[{ stream: "stderr", data: "setsid: not found" }],
+			127,
+		);
+
+		const { result } = lookup({ exitCode: 127, logs: done.logs });
+
+		expect(await result).toEqual({
+			exitCode: 127,
+			stderr: "setsid: not found",
+		});
+	});
+});
+
 describe("readFile", () => {
 	function endless() {
 		const produced = { chunks: 0 };

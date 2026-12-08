@@ -5,10 +5,12 @@ import { INCR_WITH_TTL } from "./kv-scripts.js";
  * Redis tokens "-inf"/"+inf"/"(123" (exclusive). Values are opaque strings (callers JSON-encode). */
 export interface KvClient {
 	zadd(key: string, score: number, member: string): Promise<unknown>;
+	/** Members in score order, ties in lexicographic order as Redis does. `limit` returns only the first that many. */
 	zrangebyscore(
 		key: string,
 		min: number | string,
 		max: number | string,
+		limit?: number,
 	): Promise<string[]>;
 	zremrangebyscore(
 		key: string,
@@ -47,12 +49,14 @@ export function createUpstashKv(): KvClient {
 	return {
 		zadd: (key, score, member) => redis.zadd(key, { score, member }),
 		// zrange with byScore:true requires the narrow token union to hit the byScore overload.
-		zrangebyscore: (key, min, max) =>
+		zrangebyscore: (key, min, max, limit) =>
 			redis.zrange(
 				key,
 				min as number | `(${number}` | "-inf" | "+inf",
 				max as number | `(${number}` | "-inf" | "+inf",
-				{ byScore: true },
+				limit === undefined
+					? { byScore: true }
+					: { byScore: true, offset: 0, count: limit },
 			) as Promise<string[]>,
 		zremrangebyscore: (key, min, max) =>
 			redis.zremrangebyscore(

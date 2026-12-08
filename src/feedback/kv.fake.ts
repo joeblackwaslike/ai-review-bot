@@ -192,12 +192,13 @@ export function createFakeKv(): FakeKv {
 			}
 			z.set(member, score);
 		},
-		async zrangebyscore(key, min, max) {
+		async zrangebyscore(key, min, max, limit) {
 			const z = zsets.get(key) ?? new Map<string, number>();
-			return [...z.entries()]
+			const ordered = [...z.entries()]
 				.filter(([, s]) => inRange(s, min, max))
-				.sort((a, b) => a[1] - b[1])
+				.sort((a, b) => a[1] - b[1] || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
 				.map(([m]) => m);
+			return limit === undefined ? ordered : ordered.slice(0, limit);
 		},
 		async zremrangebyscore(key, min, max) {
 			const z = zsets.get(key);

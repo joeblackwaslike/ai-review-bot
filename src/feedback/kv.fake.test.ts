@@ -60,6 +60,21 @@ describe("createFakeKv", () => {
 		expect(await kv.zrangebyscore("z", "-inf", "+inf")).toEqual(["b"]);
 	});
 
+	it("zrangebyscore orders equal scores lexicographically and honours a limit", async () => {
+		const kv = createFakeKv();
+		await kv.zadd("z", 5, "b");
+		await kv.zadd("z", 5, "a");
+		await kv.zadd("z", 1, "z");
+
+		expect(await kv.zrangebyscore("z", "-inf", "+inf")).toEqual([
+			"z",
+			"a",
+			"b",
+		]);
+		expect(await kv.zrangebyscore("z", "-inf", "+inf", 2)).toEqual(["z", "a"]);
+		expect(await kv.zrangebyscore("z", "-inf", "+inf", 0)).toEqual([]);
+	});
+
 	it("zrem removes one member and reports whether it existed", async () => {
 		const kv = createFakeKv();
 		await kv.zadd("z", 1, "a");

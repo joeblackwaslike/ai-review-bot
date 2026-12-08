@@ -40,6 +40,10 @@ export interface FakeSandboxClient extends SandboxClient {
 	liveProcesses(name: string): ProcessInfo[];
 	commandLog(): CommandSpec[];
 	failListCommands(error: Error | null): void;
+	/** `setsid` is missing or fails: a detached launch starts nothing and its command ends with this exit code and stderr. */
+	failLaunch(exitCode: number, stderr: string): void;
+	/** Hides the job processes from the next `listings` listCommands calls, as a launch not yet visible would. */
+	hideProcesses(listings: number): void;
 	/** A launched job's pid file becomes visible only after the next file read. */
 	delayPidFile(delay: boolean): void;
 	/** A detached launch does nothing until `runDeferredLaunches`. */
@@ -83,6 +87,12 @@ export function createFakeSandboxClient(): FakeSandboxClient {
 	let launchTextSet = false;
 	let psOutput: "normal" | "empty" = "normal";
 	let hangingStop = false;
+	let launchFailure: { exitCode: number; stderr: string } | null = null;
+	let hidden = 0;
+	const commandResults = new Map<
+		string,
+		{ exitCode: number | null; stderr: string }
+	>();
 	const pending = new Map<string, number>();
 
 	const current = (sandbox: FakeSandbox) =>
@@ -170,7 +180,14 @@ export function createFakeSandboxClient(): FakeSandboxClient {
 			sandbox.processes = sandbox.processes.filter((p) => p.pid !== pid);
 	}
 
+	let commandCounter = 0;
+
 	function launch(sandbox: FakeSandbox, args: string[]): CommandOutcome {
+		const commandId = `cmd-${++commandCounter}`;
+		if (launchFailure) {
+			commandResults.set(commandId, launchFailure);
+			return { commandId, exitCode: null, stdout: "", stderr: "" };
+		}
 		if (deferLaunch)
 			sandbox.deferredLaunches.push({
 				args,
@@ -178,7 +195,7 @@ export function createFakeSandboxClient(): FakeSandboxClient {
 			});
 		else execLaunch(sandbox, args);
 		return {
-			commandId: `cmd-${sandbox.nextPid}`,
+			commandId,
 			exitCode: null,
 			stdout: "",
 			stderr: "",
@@ -318,9 +335,11 @@ export function createFakeSandboxClient(): FakeSandboxClient {
 				throw new Error(
 					`ps exited with ${psFailure.exitCode}: ${psFailure.stderr}`,
 				);
+			const hide = hidden > 0;
+			if (hide) hidden -= 1;
 			const listed = [
 				{ pid: 1, pgid: 1, args: "init" },
-				...sandbox.processes.map(({ pid, pgid, args }) => ({
+				...(hide ? [] : sandbox.processes).map(({ pid, pgid, args }) => ({
 					pid,
 					pgid,
 					args,
@@ -359,6 +378,16 @@ export function createFakeSandboxClient(): FakeSandboxClient {
 		commandLog: () => [...log],
 		failListCommands(error) {
 			listFailure = error;
+		},
+		failLaunch(exitCode, stderr) {
+			launchFailure = { exitCode, stderr };
+		},
+		hideProcesses(listings) {
+			hidden = listings;
+		},
+		async commandResult(ref, commandId) {
+			pinned(ref);
+			return commandResults.get(commandId) ?? { exitCode: null, stderr: "" };
 		},
 		delayPidFile(delay) {
 			delayPid = delay;
