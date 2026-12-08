@@ -44,6 +44,22 @@ function claimOwnedBy(raw: string | null, runId: string): boolean {
 	}
 }
 
+function incrChecked(ops: FakeScriptOps, key: string, ttlSeconds: number) {
+	const stored = ops.get(key);
+	if (stored !== null && !/^-?\d+$/.test(stored))
+		throw new Error("ERR value is not an integer or out of range");
+	const next = Number(stored ?? 0) + 1;
+	ops.set(key, String(next), ttlSeconds);
+	return next;
+}
+
+/** Mirrors the first step of DEL_RECORD_IF_HELD: a corrupt generation is overwritten with 0 before anything is deleted, so the validated INCR emulation that follows cannot fail halfway. */
+function repairGeneration(ops: FakeScriptOps, key: string) {
+	const stored = ops.get(key);
+	if (stored !== null && (stored.length > 10 || !/^\d+$/.test(stored)))
+		ops.set(key, "0", 604800);
+}
+
 /** Interprets the scripts in `kv-scripts.ts` in JS, so tests exercise the same
  * compare-and-act semantics the Lua gives Redis. */
 export function runFakeScript(
@@ -73,11 +89,12 @@ export function runFakeScript(
 				: 0;
 		case DEL_RECORD_IF_HELD: {
 			if (ops.get(key) !== args[0]) return 0;
+			const generation = keys[4] ?? "";
+			repairGeneration(ops, generation);
 			ops.del(keys[1] ?? "");
 			ops.del(keys[2] ?? "");
 			ops.zrem(keys[3] ?? "", args[1] ?? "");
-			const generation = keys[4] ?? "";
-			ops.set(generation, String(Number(ops.get(generation) ?? 0) + 1), 604800);
+			incrChecked(ops, generation, 604800);
 			return 1;
 		}
 		case ZREM_IF_HELD:
@@ -97,12 +114,7 @@ export function runFakeScript(
 		case INCR_WITH_TTL: {
 			assertScriptTtl(args[0]);
 			if (Number(args[0]) > 4294967295) throw new Error("ERR invalid TTL");
-			const stored = ops.get(key);
-			if (stored !== null && !/^-?\d+$/.test(stored))
-				throw new Error("ERR value is not an integer or out of range");
-			const next = Number(stored ?? 0) + 1;
-			ops.set(key, String(next), Number(args[0]));
-			return next;
+			return incrChecked(ops, key, Number(args[0]));
 		}
 		case SET_IF_HELD:
 			if (ops.get(key) !== args[0]) return 0;

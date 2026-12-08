@@ -283,6 +283,39 @@ describe.each(backends)("kv scripts ($name)", ({ enabled, make }) => {
 			expect(await kv.get(generation)).toBe("2");
 		});
 
+		it.each([
+			"not-a-number",
+			"1.5",
+			"99999999999999999999",
+		])("DEL_RECORD_IF_HELD repairs a corrupt generation (%s) before it deletes anything", async (corrupt) => {
+			const kv = make();
+			const [lock, record, counter, index, generation] = [
+				key(),
+				key(),
+				key(),
+				key(),
+				key(),
+			];
+			await kv.set(lock, "tok", 100);
+			await kv.set(record, "r", 100);
+			await kv.set(counter, "2", 100);
+			await kv.zadd(index, 1, "sb");
+			await kv.set(generation, corrupt, 100);
+
+			expect(
+				await kv.eval(
+					DEL_RECORD_IF_HELD,
+					[lock, record, counter, index, generation],
+					["tok", "sb"],
+				),
+			).toBe(1);
+
+			expect(await kv.get(record)).toBeNull();
+			expect(await kv.get(counter)).toBeNull();
+			expect(await kv.zscore(index, "sb")).toBeNull();
+			expect(await kv.get(generation)).toBe("1");
+		});
+
 		it("ZREM_IF_HELD removes the member only while the lock token matches", async () => {
 			const kv = make();
 			const [lock, index] = [key(), key()];

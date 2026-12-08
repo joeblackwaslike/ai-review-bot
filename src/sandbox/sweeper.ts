@@ -74,12 +74,9 @@ class ForceStopCleanupLostError extends Error {
 	}
 }
 
-async function counterKey(deps: SweepDeps, sandbox: string) {
+async function readGeneration(deps: SweepDeps, sandbox: string) {
 	const stored = await deps.kv.get(sweepGenKey(sandbox));
-	return sweepFailKey(
-		sandbox,
-		stored !== null && /^\d{1,10}$/.test(stored) ? stored : "0",
-	);
+	return stored !== null && /^\d{1,10}$/.test(stored) ? stored : "0";
 }
 
 const unindex = (deps: SweepDeps, sandbox: string, token: string) =>
@@ -165,6 +162,7 @@ async function forceStop(
 	deps: SweepDeps,
 	sandbox: string,
 	failures: number,
+	generation: string,
 ): Promise<boolean> {
 	const { kv, clock } = deps;
 	const token = newRunId();
@@ -196,7 +194,7 @@ async function forceStop(
 			[
 				lockKey(sandbox),
 				sbxKey(sandbox),
-				await counterKey(deps, sandbox),
+				sweepFailKey(sandbox, generation),
 				SBX_INDEX,
 				sweepGenKey(sandbox),
 			],
@@ -230,9 +228,13 @@ async function moveToBack(deps: SweepDeps, sandbox: string) {
 	}
 }
 
-async function resetCounter(deps: SweepDeps, sandbox: string) {
+async function resetCounter(
+	deps: SweepDeps,
+	sandbox: string,
+	generation: string,
+) {
 	try {
-		await deps.kv.del(await counterKey(deps, sandbox));
+		await deps.kv.del(sweepFailKey(sandbox, generation));
 	} catch (error) {
 		await emitSafe(deps, {
 			type: "sandbox_counter_reset_failed",
@@ -245,14 +247,15 @@ async function resetCounter(deps: SweepDeps, sandbox: string) {
 async function countFailure(
 	deps: SweepDeps,
 	sandbox: string,
+	generation: string,
 ): Promise<boolean> {
 	const failures = await deps.kv.incr(
-		await counterKey(deps, sandbox),
+		sweepFailKey(sandbox, generation),
 		FAILURE_TTL_SECONDS,
 	);
 	if (failures < (deps.maxConsecutiveFailures ?? DEFAULT_MAX_FAILURES))
 		return false;
-	return forceStop(deps, sandbox, failures);
+	return forceStop(deps, sandbox, failures, generation);
 }
 
 async function blockedAndEligible(
@@ -344,23 +347,26 @@ export async function sweep(deps: SweepDeps): Promise<SweepResult> {
 		sandbox: string,
 		outcome: Outcome,
 		pass: { open: boolean },
+		generation: string,
 	) => {
 		if (outcome === "stopped") stopped.push(sandbox);
 		if (outcome === "blocked") {
 			await moveToBack(deps, sandbox);
 			if (
 				(await blockedAndEligible(deps, sandbox)) &&
-				(await countFailure(deps, sandbox)) &&
+				(await countFailure(deps, sandbox, generation)) &&
 				pass.open
 			)
 				stopped.push(sandbox);
-		} else await resetCounter(deps, sandbox);
+		} else await resetCounter(deps, sandbox, generation);
 	};
 	for (const sandbox of sandboxes) {
 		if (deps.clock() - started >= (deps.passBudgetMs ?? DEFAULT_PASS_BUDGET_MS))
 			break;
 		let outcome: Outcome;
+		let generation: string | null = null;
 		try {
+			generation = await withTimeout(readGeneration(deps, sandbox), limit);
 			outcome = await withTimeout(sweepOne(deps, sandbox), limit);
 		} catch (error) {
 			await report(sandbox, error);
@@ -369,11 +375,12 @@ export async function sweep(deps: SweepDeps): Promise<SweepResult> {
 				sandbox,
 				moveToBack(deps, sandbox),
 			);
-			if (error instanceof ProcessListTooLargeError) continue;
+			if (generation === null || error instanceof ProcessListTooLargeError)
+				continue;
 			const recovery = { open: true };
 			try {
 				await withTimeout(
-					countFailure(deps, sandbox).then((forced) => {
+					countFailure(deps, sandbox, generation).then((forced) => {
 						if (forced && recovery.open) stopped.push(sandbox);
 					}),
 					limit,
@@ -396,7 +403,10 @@ export async function sweep(deps: SweepDeps): Promise<SweepResult> {
 		}
 		const pass = { open: true };
 		try {
-			await withTimeout(afterOutcome(sandbox, outcome, pass), limit);
+			await withTimeout(
+				afterOutcome(sandbox, outcome, pass, generation),
+				limit,
+			);
 		} catch (error) {
 			pass.open = false;
 			await report(sandbox, error);

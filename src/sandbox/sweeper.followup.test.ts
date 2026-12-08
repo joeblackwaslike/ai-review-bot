@@ -3,7 +3,13 @@ import { DEL_RECORD_IF_HELD, SET_IF_HELD } from "../feedback/kv-scripts.js";
 import { createHarness, jobInput, runInput } from "./backend.fake.js";
 import type { SandboxEvent } from "./backend.js";
 import { SandboxBusyError } from "./backend.js";
-import { lockKey, SBX_INDEX, sbxKey, sweepFailKey } from "./sbx-state.js";
+import {
+	lockKey,
+	SBX_INDEX,
+	sbxKey,
+	sweepFailKey,
+	sweepGenKey,
+} from "./sbx-state.js";
 import { type SweepDeps, sweep, sweepRequest } from "./sweeper.js";
 
 const MIN = 60_000;
@@ -683,5 +689,38 @@ describe("review round four", () => {
 		expect(result.stopped).toEqual([]);
 		expect(harness.client.stopCalls()).toEqual([name]);
 		expect(result.failed.map((f) => f.sandbox)).toEqual([next]);
+	});
+
+	it("counts a stale sweep's failure in the generation it started in", async () => {
+		const harness = createHarness();
+		const name = await idleSandbox(harness, 1);
+		harness.time.now += 20 * MIN;
+		await harness.kv.set(sbxKey(name), "{broken");
+		const zadd = harness.kv.zadd.bind(harness.kv);
+		let bumped = false;
+		harness.kv.zadd = async (key, score, member) => {
+			if (key === SBX_INDEX && !bumped) {
+				bumped = true;
+				await harness.kv.set(lockKey(name), "other-sweep", 120);
+				await harness.kv.eval(
+					DEL_RECORD_IF_HELD,
+					[
+						lockKey(name),
+						sbxKey(name),
+						sweepFailKey(name),
+						SBX_INDEX,
+						sweepGenKey(name),
+					],
+					["other-sweep", name],
+				);
+			}
+			return zadd(key, score, member);
+		};
+
+		await sweep(deps(harness));
+
+		expect(await harness.kv.get(sweepGenKey(name))).toBe("1");
+		expect(await harness.kv.get(sweepFailKey(name, "1"))).toBeNull();
+		expect(await harness.kv.get(sweepFailKey(name))).toBe("1");
 	});
 });
