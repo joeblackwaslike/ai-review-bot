@@ -126,6 +126,24 @@ describe("sandbox reaper request", () => {
 
 		expect(result).toEqual({ status: 500, body: { error: "sweep failed" } });
 	});
+
+	it("logs the cause of a pass-level failure while the body stays generic", async () => {
+		const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+
+		const result = await sweepRequest({
+			authorization: "Bearer cron",
+			secret: "cron",
+			buildDeps: () => {
+				throw new TypeError("KV_REST_API_URL is missing\u001b[31m");
+			},
+		});
+
+		expect(JSON.stringify(result.body)).not.toContain("KV_REST_API_URL");
+		expect(logged).toHaveBeenCalledWith("sandbox reaper: sweep failed", {
+			error: "TypeError",
+			message: "KV_REST_API_URL is missing",
+		});
+	});
 });
 
 describe("sandbox reaper handler", () => {

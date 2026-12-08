@@ -495,4 +495,19 @@ describe("review round four", () => {
 
 		expect(await counter(harness, name)).toBe(0);
 	});
+
+	it("caps the combined failure message at 200 characters", async () => {
+		const harness = createHarness();
+		const name = await idleSandbox(harness, 1);
+		harness.time.now += 20 * MIN;
+		await harness.kv.set(sbxKey(name), "{broken");
+		harness.kv.incr = async () => {
+			throw new Error("x".repeat(500));
+		};
+
+		const result = await sweep(deps(harness));
+
+		expect(result.failed[0]?.message.length).toBeLessThanOrEqual(200);
+		expect(result.failed[0]?.message).toContain("recovery failed: xxx");
+	});
 });

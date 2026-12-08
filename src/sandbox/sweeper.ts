@@ -1,5 +1,5 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import type { SandboxEvent } from "./backend.js";
+import { type SandboxEvent, sanitizeLaunchText } from "./backend.js";
 import { ProcessListTooLargeError } from "./client.js";
 import { newRunId } from "./run-id.js";
 import {
@@ -340,7 +340,11 @@ export async function sweep(deps: SweepDeps): Promise<SweepResult> {
 				recovery.open = false;
 				const entry = failed.find((f) => f.sandbox === sandbox);
 				if (entry)
-					entry.message = `${entry.message}; recovery failed: ${errorText(countError)}`;
+					entry.message =
+						`${entry.message.slice(0, MAX_MESSAGE_CHARS / 2)}; recovery failed: ${errorText(countError)}`.slice(
+							0,
+							MAX_MESSAGE_CHARS,
+						);
 				console.error("could not count a sweep failure", {
 					sandbox,
 					error: countError instanceof Error ? countError.name : "Error",
@@ -384,6 +388,9 @@ export async function sweepRequest(opts: {
 	} catch (err) {
 		console.error("sandbox reaper: sweep failed", {
 			error: err instanceof Error ? err.name : "Error",
+			message: sanitizeLaunchText(
+				err instanceof Error ? err.message : String(err),
+			).slice(0, MAX_MESSAGE_CHARS),
 		});
 		return { status: 500, body: { error: "sweep failed" } };
 	}
