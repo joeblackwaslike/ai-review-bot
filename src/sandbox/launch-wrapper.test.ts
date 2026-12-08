@@ -2,6 +2,7 @@ import { spawn, spawnSync } from "node:child_process";
 import {
 	chmodSync,
 	existsSync,
+	lstatSync,
 	mkdirSync,
 	mkdtempSync,
 	readdirSync,
@@ -25,6 +26,7 @@ const which = (tool: string) => {
 const flock = which("flock");
 const bash = which("bash");
 const mv = which("mv");
+const rm = which("rm");
 const sleep = which("sleep");
 
 const dirs: string[] = [];
@@ -51,12 +53,15 @@ function toolbox(
 	if (options.failingMv)
 		writeFileSync(join(bin, "mv"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
 	else if (mv) symlinkSync(mv, join(bin, "mv"));
+	if (rm) symlinkSync(rm, join(bin, "rm"));
 	if (sleep) symlinkSync(sleep, join(bin, "sleep"));
 	if (tools.includes("flock") && flock) symlinkSync(flock, join(bin, "flock"));
 	if (tools.includes("timeout")) {
-		writeFileSync(join(bin, "timeout"), '#!/bin/sh\nshift 2\nexec "$@"\n', {
-			mode: 0o755,
-		});
+		writeFileSync(
+			join(bin, "timeout"),
+			'#!/bin/sh\nprintf "%s\\n" "$@" > "$0.argv"\nshift 2\nexec "$@"\n',
+			{ mode: 0o755 },
+		);
 	}
 	if (tools.includes("node")) {
 		writeFileSync(
@@ -68,7 +73,12 @@ function toolbox(
 	return bin;
 }
 
-function launch(bin: string, jobDir: string, env: Record<string, string> = {}) {
+function launch(
+	bin: string,
+	jobDir: string,
+	env: Record<string, string> = {},
+	attempt?: string,
+) {
 	const child = spawn(
 		bash ?? "bash",
 		[
@@ -79,6 +89,7 @@ function launch(bin: string, jobDir: string, env: Record<string, string> = {}) {
 			"420",
 			join(jobDir, "entry.mjs"),
 			"/root",
+			...(attempt === undefined ? [] : [attempt]),
 		],
 		{ env: { PATH: bin, STUB_SLEEP: "0.2", ...env }, stdio: "ignore" },
 	);
@@ -107,6 +118,78 @@ describe.skipIf(!flock || !bash)("launch wrapper under a real shell", () => {
 		expect(readFileSync(join(jobDir, "pid"), "utf8")).toBe(`${child.pid}\n`);
 		expect(existsSync(join(jobDir, "pid.tmp"))).toBe(false);
 		expect(readFileSync(join(jobDir, "ran"), "utf8")).toBe("ran\n");
+	});
+
+	it("runs the job under timeout with the budget and a kill-after", async () => {
+		const { dir, jobDir } = scratch();
+		const bin = toolbox(dir, ["flock", "timeout", "node"]);
+
+		const { exited } = launch(bin, jobDir);
+		await exited;
+
+		expect(readFileSync(join(bin, "timeout.argv"), "utf8").split("\n")).toEqual(
+			[
+				"--kill-after=30s",
+				"420s",
+				"node",
+				join(jobDir, "entry.mjs"),
+				jobDir,
+				"/root",
+				"",
+			],
+		);
+	});
+
+	it("clears the previous attempt's outputs under the lock but keeps the cancel marker", async () => {
+		const { dir, jobDir } = scratch();
+		const bin = toolbox(dir, ["flock", "timeout", "node"]);
+		for (const name of [
+			"status.json",
+			"findings.json",
+			"launch-error",
+			"launch-error.old",
+		])
+			writeFileSync(join(jobDir, name), "stale");
+		writeFileSync(join(jobDir, "pid"), "garbage");
+		writeFileSync(join(jobDir, "cancelled"), "1");
+
+		const { child, exited } = launch(bin, jobDir);
+		await exited;
+
+		expect(readdirSync(jobDir).sort()).toEqual(
+			["cancelled", "launch.log", "lock", "pid"].sort(),
+		);
+		expect(readFileSync(join(jobDir, "pid"), "utf8")).toBe(`${child.pid}\n`);
+	});
+
+	it("a launch that loses the lock leaves the running job's files alone", async () => {
+		const { dir, jobDir } = scratch();
+		const bin = toolbox(dir, ["flock", "timeout", "node"]);
+		const first = launch(bin, jobDir, { STUB_SLEEP: "1" });
+		await until(() => existsSync(join(jobDir, "ran")));
+		writeFileSync(join(jobDir, "status.json"), "live");
+
+		const second = launch(bin, jobDir);
+		await second.exited;
+
+		expect(readFileSync(join(jobDir, "status.json"), "utf8")).toBe("live");
+		await first.exited;
+	});
+
+	it("names the launch-error file after the attempt so a stale one is never mistaken for it", async () => {
+		const { dir, jobDir } = scratch();
+		const bin = toolbox(dir, ["timeout", "node"]);
+		writeFileSync(join(jobDir, "launch-error.older"), "stale");
+
+		const { exited } = launch(bin, jobDir, {}, "a1");
+		await exited;
+
+		expect(readFileSync(join(jobDir, "launch-error.a1"), "utf8")).toBe(
+			"flock is missing\n",
+		);
+		expect(readFileSync(join(jobDir, "launch-error.older"), "utf8")).toBe(
+			"stale",
+		);
 	});
 
 	it("a second launch under a held lock exits 0 without running the job again", async () => {
@@ -271,6 +354,37 @@ describe.skipIf(!bash)("resume cleanup under a real shell", () => {
 			expect(readdirSync(join(dir, "jobs"))).toEqual([]);
 		},
 	);
+
+	it("replaces a symlinked cleanup directory instead of emptying what it points at", () => {
+		const dir = layout();
+		const outside = join(dir, "outside");
+		mkdirSync(outside);
+		writeFileSync(join(outside, "keep"), "x");
+		rmSync(join(dir, "jobs"), { recursive: true });
+		symlinkSync(outside, join(dir, "jobs"));
+
+		const result = run(dir, join(dir, "git", "7.git"));
+
+		expect(result.status).toBe(0);
+		expect(readFileSync(join(outside, "keep"), "utf8")).toBe("x");
+		expect(lstatSync(join(dir, "jobs")).isDirectory()).toBe(true);
+		expect(readdirSync(join(dir, "jobs"))).toEqual([]);
+	});
+
+	it("removes a symlinked git cache without touching its target", () => {
+		const dir = layout();
+		const outside = join(dir, "outside");
+		mkdirSync(outside);
+		writeFileSync(join(outside, "keep"), "x");
+		mkdirSync(join(dir, "git"));
+		const cache = join(dir, "git", "7.git");
+		symlinkSync(outside, cache);
+
+		expect(run(dir, cache).status).toBe(0);
+
+		expect(readFileSync(join(outside, "keep"), "utf8")).toBe("x");
+		expect(existsSync(cache)).toBe(false);
+	});
 
 	it("succeeds on a root where none of the directories exist yet", () => {
 		const { dir } = scratch();

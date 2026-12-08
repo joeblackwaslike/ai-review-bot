@@ -154,7 +154,7 @@ export function createFakeSandboxClient(): FakeSandboxClient {
 		args: string[],
 		onlySession?: string,
 	) {
-		const [jobDir = "", budget = "", entry = ""] = args.slice(
+		const [jobDir = "", budget = "", entry = "", , attempt = ""] = args.slice(
 			args.indexOf("--") + 1,
 		);
 		const session = current(sandbox);
@@ -166,7 +166,7 @@ export function createFakeSandboxClient(): FakeSandboxClient {
 			return;
 		if (launchMode === "errorFile") {
 			sandbox.files.set(
-				`${jobDir}/launch-error`,
+				`${jobDir}/launch-error.${attempt}`,
 				enc.encode(launchTextSet ? launchLog : "flock is missing"),
 			);
 			return;
@@ -179,6 +179,10 @@ export function createFakeSandboxClient(): FakeSandboxClient {
 			process.args.split(" ").includes(jobDir),
 		);
 		if (held) return;
+		for (const name of ["status.json", "findings.json", "pid", "pid.tmp"])
+			sandbox.files.delete(`${jobDir}/${name}`);
+		for (const path of [...sandbox.files.keys()])
+			if (path.startsWith(`${jobDir}/launch-error`)) sandbox.files.delete(path);
 		const pid = sandbox.nextPid++;
 		sandbox.processes.push({
 			pid,

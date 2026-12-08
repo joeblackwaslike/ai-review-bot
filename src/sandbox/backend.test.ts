@@ -1,7 +1,13 @@
 import { execFileSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import { createHarness, jobInput, ROOT, runInput } from "./backend.fake.js";
-import { LAUNCH_WRAPPER, SandboxBusyError, sandboxNameOf } from "./backend.js";
+import {
+	JobCancelledError,
+	LAUNCH_WRAPPER,
+	SandboxBusyError,
+	sandboxNameOf,
+} from "./backend.js";
+import { SessionEndedError } from "./client.js";
 import { jobDirOf, sbxKey } from "./sbx-state.js";
 
 const NAME = sandboxNameOf(7);
@@ -138,14 +144,17 @@ describe("startJob", () => {
 		expect(client.liveProcesses(NAME)).toHaveLength(1);
 	});
 
-	it("clears a stale cancel marker so a relaunch really runs the job", async () => {
-		const { backend, client } = createHarness();
+	it("honours a cancel marker left before the launch and reports the job as cancelled", async () => {
+		const { backend, client, events } = createHarness();
 		const slot = await backend.acquireSlot(runInput("r1"));
 		client.putFile(NAME, `${jobDirOf(ROOT, "r1")}/cancelled`, "1");
 
-		await backend.startJob(slot, jobInput("r1"));
+		await expect(backend.startJob(slot, jobInput("r1"))).rejects.toThrow(
+			JobCancelledError,
+		);
 
-		expect(client.liveProcesses(NAME)).toHaveLength(1);
+		expect(client.liveProcesses(NAME)).toEqual([]);
+		expect(events.some((event) => event.type === "job_start")).toBe(false);
 	});
 
 	it("treats a hostile pid file as absent", async () => {
@@ -256,7 +265,9 @@ describe("pollJob", () => {
 
 		const polled = await backend.pollJob(job);
 		await backend.cancelJob(job);
-		await expect(backend.collect(job)).rejects.toThrow();
+		await expect(backend.collect(job)).rejects.toBeInstanceOf(
+			SessionEndedError,
+		);
 
 		expect(polled.state).toBe("failed");
 		expect(client.sessionsCreated(NAME)).toBe(sessions);

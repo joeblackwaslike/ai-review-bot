@@ -11,6 +11,7 @@ import {
 } from "../sandbox-job/protocol.js";
 import {
 	FileTooLargeError,
+	type ProcessInfo,
 	type SandboxClient,
 	SessionEndedError,
 	type SessionRef,
@@ -46,31 +47,28 @@ const MAX_PID_BYTES = 32;
 const MAX_LAUNCH_ERROR_BYTES = 512;
 const LAUNCH_LOG_TAIL_BYTES = 2000;
 const PID_FILE = /^(\d{1,10})\n?$/;
-const STALE_ATTEMPT_FILES = [
-	"status.json",
-	"findings.json",
-	"cancelled",
-	"launch-error",
-	"pid",
-	"pid.tmp",
-];
 const WRAPPER_SHAPE = /^(timeout|bash|setsid)\s/;
 const SHA256_LINE = /^([0-9a-f]{64})\s/;
 
 /** Runs under `bash -c`, with `$1` the job dir, `$2` the budget in seconds, `$3`
- * the entry script and `$4` the root. The flock on fd 9 is inherited by the job,
- * so the lock is free exactly when the job has ended. The pid file appears by
- * atomic rename right after the lock is taken and before the cancel check, so a
- * canceller either sees the pid file or the wrapper sees the cancel marker.
- * Missing tools, or a pid file that cannot be written, leave `launch-error`
- * and a non-zero exit instead of running the job unrecorded. */
+ * the entry script, `$4` the root and `$5` an attempt id. The flock on fd 9 is
+ * inherited by the job, so the lock is free exactly when the job has ended.
+ * Under the lock it deletes the previous attempt's outputs (`status.json`,
+ * `findings.json`, `pid`, old `launch-error` files) and never the `cancelled`
+ * marker, then publishes the pid file by atomic rename before the cancel check,
+ * so a canceller either sees the pid file or the wrapper sees the cancel
+ * marker. Missing tools, or a pid file that cannot be written, leave
+ * `launch-error.<attempt>` and a non-zero exit instead of running the job
+ * unrecorded. */
 export const LAUNCH_WRAPPER = [
-	'JOBDIR="$1"; BUDGET="$2"; ENTRY="$3"; ROOT="$4"',
+	'JOBDIR="$1"; BUDGET="$2"; ENTRY="$3"; ROOT="$4"; ATTEMPT="$5"',
+	'ERRFILE="$JOBDIR/launch-error"; [ -n "$ATTEMPT" ] && ERRFILE="$ERRFILE.$ATTEMPT"',
 	'exec 2>>"$JOBDIR/launch.log"',
-	'for tool in flock timeout node; do command -v "$tool" >/dev/null || { echo "$tool is missing" > "$JOBDIR/launch-error"; exit 127; }; done',
+	'for tool in flock timeout node; do command -v "$tool" >/dev/null || { echo "$tool is missing" > "$ERRFILE"; exit 127; }; done',
 	'exec 9>"$JOBDIR/lock"',
 	"flock -n 9 || exit 0",
-	'echo "$$" > "$JOBDIR/pid.tmp" && mv -f "$JOBDIR/pid.tmp" "$JOBDIR/pid" || { echo "cannot write the pid file" > "$JOBDIR/launch-error"; exit 126; }',
+	'rm -f "$JOBDIR/status.json" "$JOBDIR/findings.json" "$JOBDIR/pid" "$JOBDIR/pid.tmp" "$JOBDIR"/launch-error "$JOBDIR"/launch-error.*',
+	'echo "$$" > "$JOBDIR/pid.tmp" && mv -f "$JOBDIR/pid.tmp" "$JOBDIR/pid" || { echo "cannot write the pid file" > "$ERRFILE"; exit 126; }',
 	'[ -e "$JOBDIR/cancelled" ] && exit 0',
 	'exec 2>>"$JOBDIR/job.err"',
 	'exec timeout --kill-after=30s "$BUDGET"s node "$ENTRY" "$JOBDIR" "$ROOT"',
@@ -87,7 +85,8 @@ export const RESUME_CLEANUP = [
 	'CACHE="$1"; LOCKS="$2"; JOBS="$3"; TMP="$4"; RUN="$5"; STATUS=0',
 	'unlock() { chmod -R u+rwX "$1" 2>/dev/null; }',
 	'empty() { out=$(ls -A "$1" 2>/dev/null) || return 1; [ -z "$out" ]; }',
-	'wipe() { [ -d "$1" ] || return 0; find "$1" -mindepth 1 -delete 2>/dev/null; empty "$1" && return 0; unlock "$1"; find "$1" -mindepth 1 -delete 2>/dev/null; empty "$1" && return 0; rm -rf --one-file-system "$1"/* "$1"/.[!.]* "$1"/..?* 2>/dev/null || rm -rf "$1"/* "$1"/.[!.]* "$1"/..?* 2>/dev/null; empty "$1"; }',
+	'wipe() { if [ -L "$1" ] || { [ -e "$1" ] && [ ! -d "$1" ]; }; then rm -f "$1" && mkdir -p "$1"; return; fi; [ -d "$1" ] || return 0; find "$1" -mindepth 1 -delete 2>/dev/null; empty "$1" && return 0; unlock "$1"; find "$1" -mindepth 1 -delete 2>/dev/null; empty "$1" && return 0; rm -rf --one-file-system "$1"/* "$1"/.[!.]* "$1"/..?* 2>/dev/null || rm -rf "$1"/* "$1"/.[!.]* "$1"/..?* 2>/dev/null; empty "$1"; }',
+	'if [ -L "$CACHE" ]; then rm -f "$CACHE"; fi',
 	'if [ -d "$CACHE" ]; then',
 	'  find "$CACHE" -name "*.lock" -type f -delete 2>/dev/null || { unlock "$CACHE"; find "$CACHE" -name "*.lock" -type f -delete 2>/dev/null; }',
 	'  if ! git -C "$CACHE" worktree prune 2>/dev/null; then unlock "$CACHE"; rm -rf --one-file-system "$CACHE" 2>/dev/null || rm -rf "$CACHE" 2>/dev/null; [ ! -e "$CACHE" ] || STATUS=1; fi',
@@ -127,6 +126,7 @@ export const jobSchema = z.object({
 	commandId: z.string().nullable(),
 	pid: z.number().int().nullable(),
 	startedAt: z.number(),
+	pgids: z.array(z.number().int()).optional(),
 });
 
 export type SlotRecord = z.infer<typeof slotSchema>;
@@ -185,6 +185,22 @@ export class SandboxBusyError extends Error {
 	}
 }
 
+/** The run was released: no job may start for it and no heartbeat may count it. */
+export class SlotReleasedError extends Error {
+	constructor(runId: string) {
+		super(`run ${runId} was released`);
+		this.name = "SlotReleasedError";
+	}
+}
+
+/** A cancel marker was found after the launch: the job never ran. */
+export class JobCancelledError extends Error {
+	constructor(runId: string) {
+		super(`run ${runId} was cancelled before its job started`);
+		this.name = "JobCancelledError";
+	}
+}
+
 /** The job could not be started. The message carries the wrapper's launch log tail. */
 export class LaunchError extends Error {
 	constructor(message: string) {
@@ -201,6 +217,7 @@ const storedRunSchema = z.object({
 
 type StoredRun = z.infer<typeof storedRunSchema>;
 
+const releasedKey = (runId: string) => `run-released:${runId}`;
 export const sandboxNameOf = (repoId: number) => `rb-${repoId}`;
 const refOf = (slot: SlotRecord): SessionRef => ({
 	sandbox: slot.sandbox,
@@ -309,7 +326,7 @@ export class SandboxBackend {
 	private async resumeAndClean(
 		sandbox: string,
 		repoId: number,
-	): Promise<{ sessionId: string }> {
+	): Promise<{ sessionId: string; created: boolean }> {
 		const { client, root } = this.deps;
 		const layout = layoutFor(root);
 		const before = await client.currentSession(sandbox);
@@ -323,7 +340,7 @@ export class SandboxBackend {
 		try {
 			const running = await client.listCommands(ref);
 			if (jobsRunning(running, layout.jobsDir))
-				return { sessionId: info.sessionId };
+				return { sessionId: info.sessionId, created: !shared };
 			const cleaned = await client.run(ref, {
 				cmd: "bash",
 				args: [
@@ -349,7 +366,7 @@ export class SandboxBackend {
 			await this.stopQuietly(ref);
 			throw error;
 		}
-		return { sessionId: info.sessionId };
+		return { sessionId: info.sessionId, created: !shared };
 	}
 
 	private async startSession(
@@ -358,9 +375,9 @@ export class SandboxBackend {
 		now: number,
 		record: SbxRecord,
 		write: (next: SbxRecord) => Promise<void>,
-	): Promise<SbxRecord> {
+	): Promise<{ record: SbxRecord; created: boolean }> {
 		await write({ ...record, state: "starting", updatedAt: now });
-		let started: { sessionId: string };
+		let started: { sessionId: string; created: boolean };
 		try {
 			started = await this.resumeAndClean(sandbox, input.repoId);
 		} catch (error) {
@@ -377,13 +394,45 @@ export class SandboxBackend {
 			throw error;
 		}
 		return {
-			...record,
-			state: "running",
-			sessionId: started.sessionId,
-			sessionStartedAt: now,
-			updatedAt: now,
-			lastJobEnd: now,
+			created: started.created,
+			record: {
+				...record,
+				state: "running",
+				sessionId: started.sessionId,
+				sessionStartedAt: now,
+				updatedAt: now,
+				lastJobEnd: now,
+			},
 		};
+	}
+
+	private async rollbackStart(
+		sandbox: string,
+		runId: string,
+		before: SbxRecord,
+		started: SbxRecord,
+		{
+			created,
+			now,
+			write,
+		}: {
+			created: boolean;
+			now: number;
+			write: (next: SbxRecord) => Promise<void>;
+		},
+	) {
+		if (created && started.sessionId !== undefined)
+			await this.stopQuietly({ sandbox, sessionId: started.sessionId });
+		try {
+			await this.deps.kv.zrem(jobsKey(sandbox), runId);
+			await write(
+				created ? { ...before, state: "stopped", updatedAt: now } : before,
+			);
+		} catch (error) {
+			console.error("could not roll back a failed admission", {
+				error: error instanceof Error ? error.name : "Error",
+			});
+		}
 	}
 
 	/** Admission under the sandbox lock. Null means "wait and retry". */
@@ -432,12 +481,32 @@ export class SandboxBackend {
 			}
 		}
 
-		record =
-			record.state === "running"
-				? { ...record, lastJobEnd: now }
-				: await this.startSession(input, sandbox, now, record, write);
-		await kv.zadd(jobsKey(sandbox), seconds, input.runId);
-		await write(record);
+		const before = record;
+		let created = false;
+		if (record.state === "running") record = { ...record, lastJobEnd: now };
+		else {
+			const started = await this.startSession(
+				input,
+				sandbox,
+				now,
+				record,
+				write,
+			);
+			record = started.record;
+			created = started.created;
+		}
+		try {
+			await kv.zadd(jobsKey(sandbox), seconds, input.runId);
+			await write(record);
+		} catch (error) {
+			if (before.state !== "running")
+				await this.rollbackStart(sandbox, input.runId, before, record, {
+					created,
+					now,
+					write,
+				});
+			throw error;
+		}
 		return {
 			runId: input.runId,
 			repoId: input.repoId,
@@ -455,8 +524,10 @@ export class SandboxBackend {
 		assertRepoId(input.repoId);
 		if (input.trust !== "trusted")
 			throw new Error("untrusted runs do not use a persistent sandbox slot");
+		await this.assertNotReleased(input.runId);
 		const existing = await this.loadRun(input.runId);
-		if (existing) return existing.slot;
+		if (existing && (await this.sessionIsLive(existing.slot)))
+			return existing.slot;
 		const sandbox = sandboxNameOf(input.repoId);
 		const started = this.deps.clock();
 		const slot = await this.withSandboxLock(sandbox, (token) =>
@@ -470,6 +541,21 @@ export class SandboxBackend {
 			durationMs: this.deps.clock() - started,
 		});
 		return slot;
+	}
+
+	private async sessionIsLive(slot: SlotRecord) {
+		const current = await this.deps.client.currentSession(slot.sandbox);
+		return (
+			current?.status === "running" && current.sessionId === slot.sessionId
+		);
+	}
+
+	private async isReleased(runId: string) {
+		return (await this.deps.kv.get(releasedKey(runId))) !== null;
+	}
+
+	private async assertNotReleased(runId: string) {
+		if (await this.isReleased(runId)) throw new SlotReleasedError(runId);
 	}
 
 	private async readPid(ref: SessionRef, jobDir: string) {
@@ -536,42 +622,78 @@ export class SandboxBackend {
 		);
 	}
 
-	private async readLaunchError(ref: SessionRef, jobDir: string) {
+	private async readLaunchError(ref: SessionRef, path: string) {
 		try {
-			return await this.deps.client.readFile(
+			const bytes = await this.deps.client.readFile(
 				ref,
-				`${jobDir}/launch-error`,
+				path,
 				MAX_LAUNCH_ERROR_BYTES,
 			);
+			return bytes === null ? null : sanitizeLaunchText(decode(bytes));
 		} catch (error) {
 			if (error instanceof FileTooLargeError) return null;
 			throw error;
 		}
 	}
 
-	/** The pid of the wrapper or job process for `jobDir`, taken from the process
-	 * listing and never from the job-writable pid file. */
-	private async pidFromListing(ref: SessionRef, jobDir: string) {
-		const listing = await this.deps.client.listCommands(ref);
-		const found = jobProcesses(listing, jobDir).find((process) =>
-			WRAPPER_SHAPE.test(process.args),
-		);
-		return found?.pid ?? null;
+	/** The job's wrapper pid and every process group seen carrying the job dir
+	 * token. The pid file is job-writable, so its value is only accepted when a
+	 * listed wrapper-shaped process carrying the token has that pid. With no file
+	 * value, a single such process is accepted. Otherwise the listing is retried
+	 * for `pidWaitMs` (a launch may not be visible yet) and the pid stays unknown,
+	 * never a competing duplicate wrapper. */
+	private async inspectJob(
+		ref: SessionRef,
+		jobDir: string,
+		filePid: number | null,
+		wait: boolean,
+	): Promise<{ pid: number | null; pgids: number[] }> {
+		const { client, clock, sleep } = this.deps;
+		const deadline = clock() + (this.deps.pidWaitMs ?? 1000);
+		for (;;) {
+			const carrying = jobProcesses(await client.listCommands(ref), jobDir);
+			const pgids = [
+				...new Set(carrying.map((p) => p.pgid).filter((g) => g > 1)),
+			];
+			const wrappers = carrying.filter((p) => WRAPPER_SHAPE.test(p.args));
+			const match =
+				filePid === null
+					? wrappers.length === 1
+						? wrappers[0]
+						: undefined
+					: wrappers.find((p) => p.pid === filePid);
+			if (match) return { pid: match.pid, pgids };
+			if (!wait || clock() >= deadline) return { pid: null, pgids };
+			await sleep(POLL_STEP_MS);
+		}
 	}
 
-	private async awaitLaunch(ref: SessionRef, jobDir: string) {
+	private async awaitLaunch(
+		ref: SessionRef,
+		jobDir: string,
+		commandId: string,
+		attempt: string,
+	) {
 		const { client, clock, sleep } = this.deps;
 		const waitMs = this.deps.launchWaitMs ?? 10_000;
 		const deadline = clock() + waitMs;
+		const errorPath = `${jobDir}/launch-error.${attempt}`;
 		for (;;) {
-			const launchError = await this.readLaunchError(ref, jobDir);
+			const launchError = await this.readLaunchError(ref, errorPath);
 			if (launchError !== null)
-				throw new LaunchError(
-					`launch failed: ${sanitizeLaunchText(decode(launchError))}`,
-				);
+				throw new LaunchError(`launch failed: ${launchError}`);
 			if ((await this.readPid(ref, jobDir)) !== null) return;
 			if (jobProcesses(await client.listCommands(ref), jobDir).length > 0)
 				return;
+			const result = await client.commandResult(ref, commandId);
+			if (result.exitCode !== null && result.exitCode !== 0) {
+				const late = await this.readLaunchError(ref, errorPath);
+				throw new LaunchError(
+					late !== null
+						? `launch failed: ${late}`
+						: `the launch command exited with ${result.exitCode}: ${sanitizeLaunchText(result.stderr)}`,
+				);
+			}
 			if (clock() >= deadline) break;
 			await sleep(POLL_STEP_MS);
 		}
@@ -584,29 +706,45 @@ export class SandboxBackend {
 		);
 	}
 
+	private async cancelMarked(ref: SessionRef, jobDir: string) {
+		const result = await this.deps.client.run(ref, {
+			cmd: "test",
+			args: ["-e", `${jobDir}/cancelled`],
+		});
+		return result.exitCode === 0;
+	}
+
 	/** Writes `input.json` and launches the job detached. Adopts a job whose pid
 	 * file names a process and never relaunches one that already ran. Relaunches
 	 * when the pid file is absent or unparseable (the wrapper's flock makes a
 	 * racing duplicate exit at once), resetting `startedAt`, and throws a
-	 * LaunchError with the launch log when no pid file or job process appears. */
+	 * LaunchError with the launch log when no pid file or job process appears,
+	 * or at once with the launch command's stderr when it exits non-zero. Throws
+	 * SlotReleasedError for a released run and JobCancelledError when a cancel
+	 * marker is found after the launch. The recorded pid is the listed wrapper
+	 * the pid file names, else null. */
 	async startJob(slot: SlotRecord, input: JobInput): Promise<JobRecord> {
 		assertRunId(slot.runId);
 		const parsed = JobInputSchema.parse(input);
 		if (parsed.runId !== slot.runId) throw new Error("run id mismatch");
+		if (parsed.repo.id !== slot.repoId) throw new Error("repo id mismatch");
+		await this.assertNotReleased(slot.runId);
 		const { client, root, clock } = this.deps;
 		const ref = refOf(slot);
 		const jobDir = jobDirOf(root, slot.runId);
 		const run = (await this.loadRun(slot.runId)) ?? { slot };
-		if ((await this.readPid(ref, jobDir)) !== null) {
-			const pid = run.job?.pid ?? (await this.pidFromListing(ref, jobDir));
-			const job = {
+		const filePid = await this.readPid(ref, jobDir);
+		if (filePid !== null) {
+			const seen = await this.inspectJob(ref, jobDir, filePid, false);
+			const job: JobRecord = {
 				...(run.job ?? {
 					runId: slot.runId,
 					slot,
 					commandId: null,
 					startedAt: clock(),
 				}),
-				pid,
+				pid: run.job?.pid ?? seen.pid,
+				pgids: [...new Set([...(run.job?.pgids ?? []), ...seen.pgids])],
 			};
 			await this.saveRun({ ...run, job });
 			return job;
@@ -618,12 +756,6 @@ export class SandboxBackend {
 			["-p", jobDir],
 			"mkdir for the job dir",
 		);
-		await this.runChecked(
-			ref,
-			"rm",
-			["-f", ...STALE_ATTEMPT_FILES.map((name) => `${jobDir}/${name}`)],
-			"clearing the previous attempt",
-		);
 		await client.writeFiles(ref, [
 			{ path: `${jobDir}/input.json`, content: JSON.stringify(parsed) },
 		]);
@@ -633,6 +765,7 @@ export class SandboxBackend {
 			["-s", `${jobDir}/input.json`],
 			"input.json check",
 		);
+		const attempt = newRunId();
 		const launched = await client.run(ref, {
 			cmd: "setsid",
 			args: [
@@ -644,17 +777,31 @@ export class SandboxBackend {
 				String(this.deps.jobBudgetSeconds),
 				this.deps.jobEntry,
 				root,
+				attempt,
 			],
 			detached: true,
 		});
-		await this.awaitLaunch(ref, jobDir);
+		await this.awaitLaunch(ref, jobDir, launched.commandId, attempt);
+		if (await this.cancelMarked(ref, jobDir))
+			throw new JobCancelledError(slot.runId);
+		const seen = await this.inspectJob(
+			ref,
+			jobDir,
+			await this.readPid(ref, jobDir),
+			true,
+		);
 		const job: JobRecord = {
 			runId: slot.runId,
 			slot,
 			commandId: launched.commandId,
-			pid: await this.pidFromListing(ref, jobDir),
+			pid: seen.pid,
 			startedAt: clock(),
+			pgids: seen.pgids,
 		};
+		if (await this.isReleased(slot.runId)) {
+			await this.cancelJob(job);
+			throw new SlotReleasedError(slot.runId);
+		}
 		await this.saveRun({ ...run, job });
 		await this.emit({
 			type: "job_start",
@@ -664,22 +811,38 @@ export class SandboxBackend {
 		return job;
 	}
 
-	private async heartbeat(job: JobRecord) {
+	private async heartbeat(job: JobRecord, groups: number[]) {
 		const { kv, client, clock } = this.deps;
 		const now = clock();
+		if (await this.isReleased(job.runId)) return;
 		await kv.zadd(jobsKey(job.slot.sandbox), Math.floor(now / 1000), job.runId);
-		const run = await this.loadRun(job.runId);
-		if (now - (run?.lastExtendedAt ?? 0) < EXTEND_EVERY_MS) return;
-		try {
-			await client.extendTimeout(refOf(job.slot), EXTEND_EVERY_MS);
-			if (run) await this.saveRun({ ...run, lastExtendedAt: now });
-		} catch (error) {
-			await this.emit({
-				type: "sandbox_extend_failed",
-				runId: job.runId,
-				errorName: error instanceof Error ? error.name : "Error",
-			});
+		if (await this.isReleased(job.runId)) {
+			await kv.zrem(jobsKey(job.slot.sandbox), job.runId);
+			return;
 		}
+		const run = await this.loadRun(job.runId);
+		const known = new Set(run?.job?.pgids ?? []);
+		const fresh = groups.filter((group) => !known.has(group));
+		let next = run;
+		if (run?.job && fresh.length > 0)
+			next = {
+				...run,
+				job: { ...run.job, pgids: [...known, ...fresh] },
+			};
+		if (now - (run?.lastExtendedAt ?? 0) >= EXTEND_EVERY_MS) {
+			try {
+				await client.extendTimeout(refOf(job.slot), EXTEND_EVERY_MS);
+				if (next) next = { ...next, lastExtendedAt: now };
+			} catch (error) {
+				await this.emit({
+					type: "sandbox_extend_failed",
+					runId: job.runId,
+					errorName: error instanceof Error ? error.name : "Error",
+				});
+			}
+		}
+		if (next && next !== run && !(await this.isReleased(job.runId)))
+			await this.saveRun(next);
 	}
 
 	private failed(job: JobRecord, error: string): JobStatus {
@@ -742,14 +905,16 @@ export class SandboxBackend {
 				status = parsed.data;
 			}
 			if (status && status.state !== "running") return status;
+			const listing = await client.listCommands(ref);
 			const alive =
-				jobProcesses(
-					await client.listCommands(ref),
-					jobDir,
-					job.pid ?? undefined,
-				).length > 0;
+				jobProcesses(listing, jobDir, job.pid ?? undefined).length > 0;
 			if (alive) {
-				await this.heartbeat(job);
+				await this.heartbeat(
+					job,
+					jobProcesses(listing, jobDir)
+						.map((process) => process.pgid)
+						.filter((group) => group > 1),
+				);
 				return status ?? this.running(job);
 			}
 			if (
@@ -812,21 +977,30 @@ export class SandboxBackend {
 		}
 	}
 
+	private async knownGroups(job: JobRecord): Promise<number[]> {
+		const stored = (await this.loadRun(job.runId))?.job?.pgids ?? [];
+		return [...new Set([...(job.pgids ?? []), ...stored])].filter(
+			(group) => group > 1,
+		);
+	}
+
 	private async killJobProcesses(
 		job: JobRecord,
 		ref: SessionRef,
 		jobDir: string,
 	) {
 		const { client, clock, sleep } = this.deps;
-		const groups = new Set<number>();
-		const find = async () => {
+		const groups = new Set(await this.knownGroups(job));
+		const find = async (): Promise<ProcessInfo[]> => {
 			const listing = await client.listCommands(ref);
-			const matched = jobProcesses(listing, jobDir, job.pid ?? undefined);
-			for (const process of matched)
+			const found = new Map<number, ProcessInfo>();
+			for (const process of jobProcesses(listing, jobDir)) {
+				found.set(process.pid, process);
 				if (process.pgid > 1) groups.add(process.pgid);
-			const found = new Map(matched.map((process) => [process.pid, process]));
+			}
 			for (const process of listing)
-				if (groups.has(process.pgid)) found.set(process.pid, process);
+				if (groups.has(process.pgid) || process.pid === job.pid)
+					found.set(process.pid, process);
 			return [...found.values()];
 		};
 		let processes = await find();
@@ -859,6 +1033,7 @@ export class SandboxBackend {
 	async releaseSlot(slot: SlotRecord): Promise<void> {
 		assertRunId(slot.runId);
 		const { kv, clock } = this.deps;
+		await kv.set(releasedKey(slot.runId), "1", SLOT_TTL_SECONDS);
 		const run = await this.loadRun(slot.runId);
 		await this.cancelJob(
 			run?.job ?? {

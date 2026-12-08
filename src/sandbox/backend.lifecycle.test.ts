@@ -35,10 +35,23 @@ const bareJob = (
 ) => ({ runId: "r1", slot, commandId: null, pid: null, startedAt });
 
 describe("acquireSlot", () => {
-	it("re-acquiring the same run after the session ended returns the same slot and creates no session", async () => {
-		const { backend, client } = createHarness();
+	it("re-acquiring the same run after the session ended admits it on a live session", async () => {
+		const { backend, client, kv } = createHarness();
 		const first = await backend.acquireSlot(runInput("r1"));
 		client.endSession(NAME);
+
+		const again = await backend.acquireSlot(runInput("r1"));
+
+		expect(again.sessionId).not.toBe(first.sessionId);
+		expect(client.sessionsCreated(NAME)).toBe(2);
+		expect(
+			JSON.parse((await kv.get("run-slot:r1")) ?? "{}").slot.sessionId,
+		).toBe(again.sessionId);
+	});
+
+	it("re-acquiring a run whose session is still live returns the stored slot", async () => {
+		const { backend, client } = createHarness();
+		const first = await backend.acquireSlot(runInput("r1"));
 
 		const again = await backend.acquireSlot(runInput("r1"));
 

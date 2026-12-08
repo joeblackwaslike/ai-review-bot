@@ -53,15 +53,24 @@ describe("the recorded pid", () => {
 		expect(client.liveProcesses(NAME)).toHaveLength(0);
 	});
 
-	it("is derived from the listing, not the file, when no record exists", async () => {
+	it("is taken from the listing when the file value names a listed wrapper and no record exists", async () => {
 		const { backend, client, kv, slot } = await started();
 		const live = client.liveProcesses(NAME)[0];
+		await kv.del("run-slot:r1");
+
+		const adopted = await backend.startJob(slot, jobInput("r1"));
+
+		expect(adopted.pid).toBe(live?.pid);
+	});
+
+	it("stays unknown when the file value is not a listed wrapper of the job", async () => {
+		const { backend, client, kv, slot } = await started();
 		await kv.del("run-slot:r1");
 		client.putFile(NAME, `${DIR}/pid`, "999999\n");
 
 		const adopted = await backend.startJob(slot, jobInput("r1"));
 
-		expect(adopted.pid).toBe(live?.pid);
+		expect(adopted.pid).toBeNull();
 	});
 
 	it("is not replaced by the file when the record already has one", async () => {
@@ -140,23 +149,20 @@ describe("cancelJob under failure", () => {
 });
 
 describe("a relaunch", () => {
-	it("clears the previous attempt's status, findings, cancel marker and launch error first", async () => {
+	it("leaves clearing the previous attempt's outputs to the wrapper under its lock", async () => {
 		const { backend, client } = createHarness();
 		const slot = await backend.acquireSlot(runInput("r1"));
 		client.putFile(NAME, `${DIR}/status.json`, DONE);
 		client.putFile(NAME, `${DIR}/findings.json`, "{}");
-		client.putFile(NAME, `${DIR}/cancelled`, "1");
-		client.putFile(NAME, `${DIR}/launch-error`, "old");
+		client.putFile(NAME, `${DIR}/launch-error.old`, "old");
 		client.putFile(NAME, `${DIR}/pid`, "garbage");
 
 		const job = await backend.startJob(slot, jobInput("r1"));
 
-		for (const name of [
-			"status.json",
-			"findings.json",
-			"cancelled",
-			"launch-error",
-		])
+		expect(client.commandLog().some((command) => command.cmd === "rm")).toBe(
+			false,
+		);
+		for (const name of ["status.json", "findings.json", "launch-error.old"])
 			expect(client.hasFile(NAME, `${DIR}/${name}`)).toBe(false);
 		await expect(backend.pollJob(job)).resolves.toMatchObject({
 			state: "running",
