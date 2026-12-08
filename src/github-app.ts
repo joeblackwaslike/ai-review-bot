@@ -41,9 +41,9 @@ import {
 	ReviewerNotReadyError,
 	reviewerReadiness,
 } from "./reviewers.js";
+import { sandboxEnabled } from "./sandbox/enabled.js";
 import { newRunId } from "./sandbox/run-id.js";
-import { runSandboxReview } from "./sandbox/run-sandbox-review.js";
-import { buildSandboxReviewDeps, sandboxEnabled } from "./sandbox/wiring.js";
+import type { SandboxReviewDeps } from "./sandbox/run-sandbox-review.js";
 import type { ReviewRunMessage } from "./scheduler.js";
 import { scheduleReview } from "./scheduler.js";
 
@@ -1198,8 +1198,9 @@ export async function runScheduledReview(
 		});
 		return diffOnly();
 	}
-	let deps: ReturnType<typeof buildSandboxReviewDeps>;
+	let deps: SandboxReviewDeps | null;
 	try {
+		const { buildSandboxReviewDeps } = await import("./sandbox/wiring.js");
 		const octokit = await app.getInstallationOctokit(message.installationId);
 		deps = buildSandboxReviewDeps({
 			app,
@@ -1226,6 +1227,7 @@ export async function runScheduledReview(
 		return diffOnly();
 	}
 	if (!deps) return diffOnly();
+	const { runSandboxReview } = await import("./sandbox/run-sandbox-review.js");
 	const outcome = await runSandboxReview(deps, message);
 	return { status: outcome === "superseded" ? "superseded" : "reviewed" };
 }

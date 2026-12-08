@@ -14,7 +14,6 @@ import {
 	reviewClaimKey,
 } from "../review-claim.js";
 import { legacyProviderOf } from "../reviewer-id.js";
-import { REVIEWER_TUNING } from "../reviewer-tuning.js";
 import type { ReviewRunMessage } from "../scheduler.js";
 import { createPrepare } from "./admission.js";
 import {
@@ -23,6 +22,7 @@ import {
 	type SandboxEvent,
 } from "./backend.js";
 import { createVercelSandboxClient, type SandboxClient } from "./client.js";
+import { sandboxEnabled } from "./enabled.js";
 import { githubTokenMinter, refreshPolicy } from "./policy.js";
 import { createPostDeps, type ReviewsOctokit } from "./post-deps.js";
 import { createReentry } from "./reentry.js";
@@ -38,11 +38,6 @@ const CLAIM_TTL_SECONDS = 1200;
 const BUNDLE_NAME = /^job-[0-9a-f]+\.mjs$/;
 
 type Env = Record<string, string | undefined>;
-
-/** The sandbox path runs only with tools on and a runner image set. */
-export function sandboxEnabled(env: Env = process.env): boolean {
-	return REVIEWER_TUNING.toolLoop && Boolean(env.RUNNER_IMAGE?.trim());
-}
 
 const warned = new Set<string>();
 function warnOnce(message: string) {

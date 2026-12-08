@@ -6,13 +6,9 @@ import type { AppConfig } from "../config.js";
 import { createFakeKv } from "../feedback/kv.fake.js";
 import { REVIEWER_TUNING } from "../reviewer-tuning.js";
 import type { ReviewRunMessage } from "../scheduler.js";
+import { sandboxEnabled } from "./enabled.js";
 import { createFakeSandboxClient } from "./fake-client.js";
-import {
-	buildSandboxReviewDeps,
-	jobBundle,
-	providerKeys,
-	sandboxEnabled,
-} from "./wiring.js";
+import { buildSandboxReviewDeps, jobBundle, providerKeys } from "./wiring.js";
 
 const toolLoop = REVIEWER_TUNING.toolLoop;
 afterEach(() => {

@@ -80,8 +80,10 @@ const sandboxMocks = vi.hoisted(() => ({
 	buildDeps: vi.fn(),
 	run: vi.fn(),
 }));
-vi.mock("./sandbox/wiring.js", () => ({
+vi.mock("./sandbox/enabled.js", () => ({
 	sandboxEnabled: sandboxMocks.enabled,
+}));
+vi.mock("./sandbox/wiring.js", () => ({
 	buildSandboxReviewDeps: sandboxMocks.buildDeps,
 }));
 vi.mock("./sandbox/run-sandbox-review.js", () => ({
