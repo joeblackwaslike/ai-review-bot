@@ -4,6 +4,7 @@ import {
 	type CommandSpec,
 	type CreateOptions,
 	FileTooLargeError,
+	type NetworkPolicy,
 	type ProcessInfo,
 	type SandboxClient,
 	SessionEndedError,
@@ -77,6 +78,12 @@ export interface FakeSandboxClient extends SandboxClient {
 	wakeSession(name: string): SessionInfo;
 	/** `currentSession` reports the session as pending for the next `polls` calls, and pinned calls refuse it meanwhile. */
 	holdPending(name: string, polls: number): void;
+	/** The network policy the sandbox holds: the one it was created with, then each applied update. Undefined for a sandbox created without one. */
+	policyOf(name: string): NetworkPolicy | undefined;
+	/** How many times `update` was called, failed calls included. */
+	updateCount(): number;
+	/** The next `times` `update` calls throw this error; null clears it. */
+	failUpdate(error: Error | null, times?: number): void;
 }
 
 const enc = new TextEncoder();
@@ -105,6 +112,11 @@ export function createFakeSandboxClient(): FakeSandboxClient {
 	let hangingStop = false;
 	let launchFailure: { exitCode: number; stderr: string } | null = null;
 	let hidden = 0;
+	const policies = new Map<string, NetworkPolicy>();
+	let updates = 0;
+	let updateFailure: Error | null = null;
+	let updateFailures = 0;
+	const creationPolicies = new Map<string, NetworkPolicy>();
 	const commandResults = new Map<
 		string,
 		{ exitCode: number | null; stderr: string }
@@ -302,7 +314,7 @@ export function createFakeSandboxClient(): FakeSandboxClient {
 	}
 
 	return {
-		async getOrCreate(name, _options: CreateOptions) {
+		async getOrCreate(name, options: CreateOptions) {
 			pending.delete(name);
 			let sandbox = sandboxes.get(name);
 			if (!sandbox) {
@@ -315,11 +327,18 @@ export function createFakeSandboxClient(): FakeSandboxClient {
 					nextPid: 100,
 				};
 				sandboxes.set(name, sandbox);
+				if (options.networkPolicy !== undefined) {
+					policies.set(name, options.networkPolicy);
+					creationPolicies.set(name, options.networkPolicy);
+				}
 				return newSession(name, sandbox);
 			}
 			const session = current(sandbox);
 			if (session?.running)
 				return { sandbox: name, sessionId: session.id, status: "running" };
+			const creation = creationPolicies.get(name);
+			if (creation === undefined) policies.delete(name);
+			else policies.set(name, creation);
 			return newSession(name, sandbox);
 		},
 		async currentSession(name) {
@@ -363,8 +382,14 @@ export function createFakeSandboxClient(): FakeSandboxClient {
 			stops.push(ref.sandbox);
 			endCurrent(sandbox);
 		},
-		async update(ref) {
+		async update(ref, change) {
 			pinned(ref);
+			updates += 1;
+			if (updateFailure && updateFailures > 0) {
+				updateFailures -= 1;
+				throw updateFailure;
+			}
+			policies.set(ref.sandbox, change.networkPolicy);
 		},
 		async extendTimeout(ref) {
 			pinned(ref);
@@ -486,6 +511,12 @@ export function createFakeSandboxClient(): FakeSandboxClient {
 		},
 		holdPending(name, polls) {
 			pending.set(name, polls);
+		},
+		policyOf: (name) => policies.get(name),
+		updateCount: () => updates,
+		failUpdate(error, times = Number.POSITIVE_INFINITY) {
+			updateFailure = error;
+			updateFailures = error ? times : 0;
 		},
 	};
 }

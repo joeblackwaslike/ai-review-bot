@@ -2,6 +2,7 @@ import {
 	APIError,
 	type Command,
 	type NetworkPolicy,
+	type NetworkPolicyRule,
 	Sandbox,
 	type Session,
 } from "@vercel/sandbox";
@@ -13,6 +14,8 @@ const PS_LINE =
 const SNAPSHOT_EXPIRATION_MS = 90 * 24 * 60 * 60 * 1000;
 const READY_POLL_MS = 500;
 const READY_TIMEOUT_MS = 30_000;
+
+export type { NetworkPolicy, NetworkPolicyRule };
 
 export interface SessionRef {
 	sandbox: string;
