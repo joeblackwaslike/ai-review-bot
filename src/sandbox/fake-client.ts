@@ -444,7 +444,7 @@ export function createFakeSandboxClient(): FakeSandboxClient {
 		reusePid(name, pid, options = {}) {
 			const sandbox = sandboxes.get(name);
 			const session = sandbox && current(sandbox);
-			if (!sandbox || !session) return;
+			if (!sandbox || !session?.running) return;
 			sandbox.processes = sandbox.processes.filter((p) => p.pid !== pid);
 			sandbox.processes.push({
 				pid,

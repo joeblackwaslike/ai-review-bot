@@ -177,4 +177,14 @@ describe("the fake client matches the real one", () => {
 		expect(after?.args).toBe("sleep 1");
 		expect(after?.startedAt).not.toBe(before?.startedAt);
 	});
+
+	it("reusePid does nothing once the session is not running", async () => {
+		const { client, session } = await fake();
+		client.endSession(NAME);
+
+		client.reusePid(NAME, 5);
+
+		expect(client.liveProcesses(NAME)).toEqual([]);
+		await expect(client.listCommands(session)).rejects.toThrow();
+	});
 });
