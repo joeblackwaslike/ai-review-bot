@@ -1,4 +1,5 @@
 import { createHash, timingSafeEqual } from "node:crypto";
+import { DEL_RECORD_IF_HELD } from "../feedback/kv-scripts.js";
 import { type SandboxEvent, sanitizeLaunchText } from "./backend.js";
 import { ProcessListTooLargeError } from "./client.js";
 import { newRunId } from "./run-id.js";
@@ -6,6 +7,7 @@ import {
 	CorruptSandboxRecordError,
 	freshJobs,
 	liveJobs,
+	lockKey,
 	readSbx,
 	SBX_INDEX,
 	type StateDeps,
@@ -167,8 +169,12 @@ async function forceStop(
 			if (error instanceof SweepTimeoutError) release = false;
 			throw error;
 		}
-		await kv.del(sbxKey(sandbox), sweepFailKey(sandbox));
-		await kv.zrem(SBX_INDEX, sandbox);
+		const cleared = await kv.eval(
+			DEL_RECORD_IF_HELD,
+			[lockKey(sandbox), sbxKey(sandbox), sweepFailKey(sandbox), SBX_INDEX],
+			[token, sandbox],
+		);
+		if (cleared !== 1) return false;
 		await emitSafe(deps, { type: "sandbox_force_stopped", sandbox, failures });
 		return true;
 	} finally {

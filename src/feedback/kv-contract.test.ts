@@ -7,6 +7,7 @@ import {
 	CLAIM_RELEASE,
 	CLAIM_RENEW,
 	DEL_IF_EQ,
+	DEL_RECORD_IF_HELD,
 	EXPIRE_IF_EQ,
 	INCR_WITH_TTL,
 	SET_IF_HELD,
@@ -247,6 +248,38 @@ describe.each(backends)("kv scripts ($name)", ({ enabled, make }) => {
 			await kv.zadd(k, 200, "b");
 			expect(await kv.eval(ZREM_IF_STALE, [k], ["b", "200"])).toBe(0);
 			expect(await kv.eval(ZREM_IF_STALE, [k], ["missing", "200"])).toBe(0);
+		});
+
+		it("DEL_RECORD_IF_HELD clears the record, counter and index entry only while the lock token matches", async () => {
+			const kv = make();
+			const [lock, record, counter, index] = [key(), key(), key(), key()];
+			await kv.set(lock, "tok", 100);
+			await kv.set(record, "r", 100);
+			await kv.set(counter, "2", 100);
+			await kv.zadd(index, 1, "sb");
+			await kv.zadd(index, 2, "other");
+
+			expect(
+				await kv.eval(
+					DEL_RECORD_IF_HELD,
+					[lock, record, counter, index],
+					["x", "sb"],
+				),
+			).toBe(0);
+			expect(await kv.get(record)).toBe("r");
+			expect(await kv.zscore(index, "sb")).toBe("1");
+
+			expect(
+				await kv.eval(
+					DEL_RECORD_IF_HELD,
+					[lock, record, counter, index],
+					["tok", "sb"],
+				),
+			).toBe(1);
+			expect(await kv.get(record)).toBeNull();
+			expect(await kv.get(counter)).toBeNull();
+			expect(await kv.zscore(index, "sb")).toBeNull();
+			expect(await kv.zscore(index, "other")).toBe("2");
 		});
 
 		it("DEL_IF_EQ deletes only on an exact match", async () => {

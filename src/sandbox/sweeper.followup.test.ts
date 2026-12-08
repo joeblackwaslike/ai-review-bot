@@ -510,4 +510,47 @@ describe("review round four", () => {
 		expect(result.failed[0]?.message.length).toBeLessThanOrEqual(200);
 		expect(result.failed[0]?.message).toContain("recovery failed: xxx");
 	});
+
+	it("does not delete a record another admission wrote after the lock was taken over", async () => {
+		const harness = createHarness();
+		const name = await idleSandbox(harness, 1);
+		harness.time.now += 20 * MIN;
+		const setNx = harness.kv.setNx.bind(harness.kv);
+		let contended = false;
+		harness.kv.setNx = async (...args) => {
+			if (!contended) {
+				contended = true;
+				return false;
+			}
+			return setNx(...args);
+		};
+		const get = harness.kv.get.bind(harness.kv);
+		let release: () => void = () => {};
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		let sbxReads = 0;
+		harness.kv.get = async (key) => {
+			const value = await get(key);
+			if (key === sbxKey(name) && ++sbxReads === 2) await gate;
+			return value;
+		};
+
+		const result = await sweep(
+			deps(harness, { perSandboxTimeoutMs: 20, maxConsecutiveFailures: 1 }),
+		);
+		expect(result.failed.map((f) => f.sandbox)).toEqual([name]);
+		vi.useFakeTimers({ toFake: ["Date"] });
+		vi.setSystemTime(Date.now() + 3 * MIN);
+		await harness.backend.acquireSlot(runInput("r9", 1));
+		const written = await get(sbxKey(name));
+		release();
+		await new Promise((resolve) => setTimeout(resolve, 150));
+
+		expect(written).not.toBeNull();
+		expect(await get(sbxKey(name))).toBe(written);
+		expect(await harness.kv.zrangebyscore(SBX_INDEX, "-inf", "+inf")).toEqual([
+			name,
+		]);
+	});
 });

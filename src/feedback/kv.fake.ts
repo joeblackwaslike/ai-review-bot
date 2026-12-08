@@ -4,6 +4,7 @@ import {
 	CLAIM_RELEASE,
 	CLAIM_RENEW,
 	DEL_IF_EQ,
+	DEL_RECORD_IF_HELD,
 	EXPIRE_IF_EQ,
 	INCR_WITH_TTL,
 	SET_IF_HELD,
@@ -69,6 +70,13 @@ export function runFakeScript(
 			return claimOwnedBy(ops.get(key), args[0] ?? "")
 				? ops.expire(key, Number(args[1]))
 				: 0;
+		case DEL_RECORD_IF_HELD: {
+			if (ops.get(key) !== args[0]) return 0;
+			ops.del(keys[1] ?? "");
+			ops.del(keys[2] ?? "");
+			ops.zrem(keys[3] ?? "", args[1] ?? "");
+			return 1;
+		}
 		case DEL_IF_EQ:
 			return ops.get(key) === args[0] ? ops.del(key) : 0;
 		case EXPIRE_IF_EQ:
