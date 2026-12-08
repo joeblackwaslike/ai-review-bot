@@ -3,6 +3,7 @@ import type { SandboxEvent } from "./backend.js";
 import { ProcessListTooLargeError } from "./client.js";
 import { newRunId } from "./run-id.js";
 import {
+	CorruptSandboxRecordError,
 	freshJobs,
 	liveJobs,
 	readSbx,
@@ -60,13 +61,18 @@ async function emitSafe(deps: SweepDeps, event: SandboxEvent) {
 	}
 }
 
+/** A sandbox took longer than its budget. The work behind it may still be running. */
+class SweepTimeoutError extends Error {
+	constructor(ms: number) {
+		super(`sweep timed out after ${ms}ms`);
+		this.name = "SweepTimeoutError";
+	}
+}
+
 async function withTimeout<T>(work: Promise<T>, ms: number): Promise<T> {
 	let timer: NodeJS.Timeout | undefined;
 	const timeout = new Promise<never>((_, reject) => {
-		timer = setTimeout(
-			() => reject(new Error(`sweep timed out after ${ms}ms`)),
-			ms,
-		);
+		timer = setTimeout(() => reject(new SweepTimeoutError(ms)), ms);
 	});
 	try {
 		return await Promise.race([work, timeout]);
@@ -134,25 +140,45 @@ async function forceStop(
 	const { kv, clock } = deps;
 	const token = newRunId();
 	if (!(await tryLock(kv, sandbox, token))) return false;
+	let release = true;
 	try {
 		const now = clock();
 		if ((await freshJobs(kv, sandbox, now)).length > 0) return false;
-		const record = await readSbx(kv, sandbox).catch(() => null);
+		const record = await readSbx(kv, sandbox).catch((error) => {
+			if (error instanceof CorruptSandboxRecordError) return null;
+			throw error;
+		});
 		if (
 			record?.lastJobEnd !== undefined &&
 			now - record.lastJobEnd < deps.idleMs
 		)
 			return false;
-		await withTimeout(
-			stopCurrentSession(deps.client, sandbox),
-			sandboxTimeout(deps),
-		);
+		try {
+			await withTimeout(
+				stopCurrentSession(deps.client, sandbox),
+				sandboxTimeout(deps),
+			);
+		} catch (error) {
+			if (error instanceof SweepTimeoutError) release = false;
+			throw error;
+		}
 		await kv.del(sbxKey(sandbox), sweepFailKey(sandbox));
 		await kv.zrem(SBX_INDEX, sandbox);
 		await emitSafe(deps, { type: "sandbox_force_stopped", sandbox, failures });
 		return true;
 	} finally {
-		await unlock(kv, sandbox, token);
+		if (release) await unlock(kv, sandbox, token);
+	}
+}
+
+async function moveToBack(deps: SweepDeps, sandbox: string) {
+	try {
+		await deps.kv.zadd(SBX_INDEX, Math.floor(deps.clock() / 1000), sandbox);
+	} catch (error) {
+		console.error("could not reorder the sweep index", {
+			sandbox,
+			error: error instanceof Error ? error.name : "Error",
+		});
 	}
 }
 
@@ -194,7 +220,11 @@ async function blockedAndEligible(
 	sandbox: string,
 ): Promise<boolean> {
 	try {
-		const record = await readSbx(deps.kv, sandbox);
+		const record = await readSbx(deps.kv, sandbox).catch((error) => {
+			if (error instanceof CorruptSandboxRecordError) return "corrupt" as const;
+			throw error;
+		});
+		if (record === "corrupt") return true;
 		if (!record || record.state === "stopped") return false;
 		const now = deps.clock();
 		const transitional = record.state !== "running";
@@ -208,7 +238,16 @@ async function blockedAndEligible(
 			record.lastJobEnd ?? record.sessionStartedAt ?? record.updatedAt;
 		if (now - idleSince < deps.idleMs) return false;
 		return (await freshJobs(deps.kv, sandbox, now)).length === 0;
-	} catch {
+	} catch (error) {
+		await emitSafe(deps, {
+			type: "sandbox_sweep_failed",
+			sandbox,
+			errorName: error instanceof Error ? error.name : "Error",
+			message: (error instanceof Error ? error.message : String(error)).slice(
+				0,
+				MAX_MESSAGE_CHARS,
+			),
+		});
 		return false;
 	}
 }
@@ -243,6 +282,7 @@ export async function sweep(deps: SweepDeps): Promise<SweepResult> {
 			);
 			if (outcome === "stopped") stopped.push(sandbox);
 			if (outcome === "blocked") {
+				await moveToBack(deps, sandbox);
 				if (
 					(await blockedAndEligible(deps, sandbox)) &&
 					(await countFailure(deps, sandbox))
@@ -255,6 +295,7 @@ export async function sweep(deps: SweepDeps): Promise<SweepResult> {
 				error instanceof Error ? error.message : String(error)
 			).slice(0, MAX_MESSAGE_CHARS);
 			failed.push({ sandbox, errorName, message });
+			await moveToBack(deps, sandbox);
 			await emitSafe(deps, {
 				type: "sandbox_sweep_failed",
 				sandbox,
