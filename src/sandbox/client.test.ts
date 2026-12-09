@@ -256,8 +256,47 @@ describe("forkFrom", () => {
 			persistent: false,
 			timeout: 5000,
 			networkPolicy: "deny-all",
+			env: {},
+			ports: [],
+			tags: {},
+			mounts: {},
+			credentials: {},
 		});
 		expect(sdk.create).not.toHaveBeenCalled();
+	});
+
+	it("stops the new sandbox and rethrows the original error when it never becomes ready", async () => {
+		const stop = vi.fn().mockResolvedValue(undefined);
+		sdk.fork.mockResolvedValue({
+			name: "ub-r1",
+			stop,
+			currentSession: () => session({ status: "pending" }),
+		});
+
+		await expect(
+			createVercelSandboxClient({ readyTimeoutMs: 0 }).forkFrom(
+				"rb-1",
+				"ub-r1",
+				{ timeoutMs: 5000, networkPolicy: "deny-all" },
+			),
+		).rejects.toBeInstanceOf(SessionNotReadyError);
+		expect(stop).toHaveBeenCalledTimes(1);
+	});
+
+	it("does not let a failing stop mask the original error", async () => {
+		sdk.fork.mockResolvedValue({
+			name: "ub-r1",
+			stop: vi.fn().mockRejectedValue(new Error("stop boom")),
+			currentSession: () => session({ status: "pending" }),
+		});
+
+		await expect(
+			createVercelSandboxClient({ readyTimeoutMs: 0 }).forkFrom(
+				"rb-1",
+				"ub-r1",
+				{ timeoutMs: 5000, networkPolicy: "deny-all" },
+			),
+		).rejects.toBeInstanceOf(SessionNotReadyError);
 	});
 
 	it("creates a cold non-persistent sandbox from the image when the source does not exist", async () => {

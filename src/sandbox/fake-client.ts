@@ -346,6 +346,9 @@ export function createFakeSandboxClient(): FakeSandboxClient {
 		},
 		async forkFrom(source, name, options) {
 			pending.delete(name);
+			const existing = sandboxes.get(name);
+			if (existing && current(existing)?.running)
+				throw new Error(`sandbox name ${name} is already in use`);
 			const origin = sandboxes.get(source);
 			const copy: FakeSandbox = {
 				sessions: [],

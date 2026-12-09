@@ -332,7 +332,15 @@ export function createVercelSandboxClient(
 			};
 			let sandbox: Sandbox;
 			try {
-				sandbox = await Sandbox.fork({ sourceSandbox: source, ...common });
+				sandbox = await Sandbox.fork({
+					sourceSandbox: source,
+					...common,
+					env: {},
+					ports: [],
+					tags: {},
+					mounts: {},
+					credentials: {},
+				});
 			} catch (error) {
 				if (!isNotFound(error)) throw error;
 				sandbox = await Sandbox.create({
@@ -340,7 +348,19 @@ export function createVercelSandboxClient(
 					...(create.image === undefined ? {} : { image: create.image }),
 				});
 			}
-			return awaitRunning(name, sandbox);
+			try {
+				return await awaitRunning(name, sandbox);
+			} catch (error) {
+				try {
+					await sandbox.stop();
+				} catch (stopError) {
+					console.error("could not stop a sandbox that never became ready", {
+						sandbox: name,
+						error: stopError instanceof Error ? stopError.name : "Error",
+					});
+				}
+				throw error;
+			}
 		},
 		async currentSession(name) {
 			try {
