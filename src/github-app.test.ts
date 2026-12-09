@@ -75,6 +75,21 @@ vi.mock("./review.js", () => ({
 	buildReview: mockBuildReview,
 }));
 
+const sandboxMocks = vi.hoisted(() => ({
+	enabled: vi.fn(() => false),
+	buildDeps: vi.fn(),
+	run: vi.fn(),
+}));
+vi.mock("./sandbox/enabled.js", () => ({
+	sandboxEnabled: sandboxMocks.enabled,
+}));
+vi.mock("./sandbox/wiring.js", () => ({
+	buildSandboxReviewDeps: sandboxMocks.buildDeps,
+}));
+vi.mock("./sandbox/run-sandbox-review.js", () => ({
+	runSandboxReview: sandboxMocks.run,
+}));
+
 // The peer gate re-publishes a callback when it decides to wait; stubbing the
 // scheduler keeps that observable without reaching QStash.
 const mockScheduleReview = vi.hoisted(() =>
@@ -2225,6 +2240,174 @@ describe("runScheduledReview", () => {
 		installationId: 123,
 		runId: "01JTESTRUNID0000000000000A",
 	};
+
+	describe("sandbox dispatch", () => {
+		const SAME = "SAME";
+		const pullOctokit = () => ({
+			paginate: vi.fn(async () => []),
+			request: vi.fn(async () => ({
+				data: {
+					draft: false,
+					head: { sha: SAME },
+					additions: 0,
+					deletions: 0,
+					changed_files: 0,
+					title: "t",
+					body: null,
+				},
+			})),
+		});
+		const appOf = (octokit: unknown) =>
+			({ getInstallationOctokit: vi.fn(async () => octokit) }) as never;
+		const config = { ...baseArgs.config, reviewEnabled: false };
+
+		beforeEach(() => {
+			sandboxMocks.enabled.mockReset().mockReturnValue(true);
+			sandboxMocks.buildDeps.mockReset().mockReturnValue({ deps: true });
+			sandboxMocks.run.mockReset().mockResolvedValue("posted");
+		});
+
+		afterEach(() => {
+			sandboxMocks.enabled.mockReset().mockReturnValue(false);
+		});
+
+		it("hands the run to the sandbox when the path is on", async () => {
+			const octokit = pullOctokit();
+
+			const result = await runScheduledReview(
+				{ ...message, headSha: SAME },
+				appOf(octokit),
+				config,
+			);
+
+			expect(result).toEqual({ status: "reviewed" });
+			expect(sandboxMocks.run).toHaveBeenCalledTimes(1);
+			expect(octokit.request).not.toHaveBeenCalled();
+		});
+
+		it("reports a superseded sandbox run as superseded", async () => {
+			sandboxMocks.run.mockResolvedValue("superseded");
+			const result = await runScheduledReview(
+				{ ...message, headSha: SAME },
+				appOf(pullOctokit()),
+				config,
+			);
+			expect(result).toEqual({ status: "superseded" });
+		});
+
+		it("never enters the sandbox for a diff-only handoff", async () => {
+			const result = await runScheduledReview(
+				{ ...message, headSha: SAME, mode: "diff-only" },
+				appOf(pullOctokit()),
+				config,
+			);
+
+			expect(result).toEqual({ status: "reviewed" });
+			expect(sandboxMocks.run).not.toHaveBeenCalled();
+			expect(sandboxMocks.buildDeps).not.toHaveBeenCalled();
+		});
+
+		it("runs diff-only when the sandbox path is off or unconfigured", async () => {
+			sandboxMocks.enabled.mockReturnValue(false);
+			await runScheduledReview(
+				{ ...message, headSha: SAME },
+				appOf(pullOctokit()),
+				config,
+			);
+			sandboxMocks.enabled.mockReturnValue(true);
+			sandboxMocks.buildDeps.mockReturnValue(null);
+			await runScheduledReview(
+				{ ...message, headSha: SAME },
+				appOf(pullOctokit()),
+				config,
+			);
+
+			expect(sandboxMocks.run).not.toHaveBeenCalled();
+		});
+
+		it("reports the diff-only status when the sandbox falls back", async () => {
+			const octokit = pullOctokit();
+			octokit.request.mockImplementation(async () => ({
+				data: {
+					draft: false,
+					head: { sha: "MOVED" },
+					additions: 0,
+					deletions: 0,
+					changed_files: 0,
+					title: "t",
+					body: null,
+				},
+			}));
+			sandboxMocks.run.mockImplementation(async () => {
+				const deps = sandboxMocks.buildDeps.mock.calls[0]?.[0];
+				await deps.diffOnly();
+				return "fallback";
+			});
+
+			const result = await runScheduledReview(
+				{ ...message, headSha: SAME },
+				appOf(octokit),
+				config,
+			);
+
+			expect(result).toEqual({ status: "superseded" });
+		});
+
+		it("runs diff-only when building the sandbox dependencies throws", async () => {
+			sandboxMocks.buildDeps.mockImplementation(() => {
+				throw new Error("sandbox client unavailable");
+			});
+			const error = vi
+				.spyOn(console, "error")
+				.mockImplementation(() => undefined);
+
+			const result = await runScheduledReview(
+				{ ...message, headSha: SAME },
+				appOf(pullOctokit()),
+				config,
+			);
+
+			expect(result).toEqual({ status: "reviewed" });
+			expect(sandboxMocks.run).not.toHaveBeenCalled();
+			expect(error).toHaveBeenCalledWith(
+				"sandbox setup failed; running the diff-only review",
+				expect.objectContaining({ error: expect.any(Error) }),
+			);
+			error.mockRestore();
+		});
+
+		it("does not swallow an error from the sandbox run itself", async () => {
+			sandboxMocks.run.mockRejectedValue(new Error("redis down"));
+			await expect(
+				runScheduledReview(
+					{ ...message, headSha: SAME },
+					appOf(pullOctokit()),
+					config,
+				),
+			).rejects.toThrow("redis down");
+		});
+
+		it("falls back to the diff-only review through the injected closure", async () => {
+			const octokit = pullOctokit();
+			sandboxMocks.run.mockImplementation(async () => {
+				const deps = sandboxMocks.buildDeps.mock.calls[0]?.[0];
+				expect(await deps.diffOnly()).toBe("reviewed");
+				return "fallback";
+			});
+
+			const result = await runScheduledReview(
+				{ ...message, headSha: SAME },
+				appOf(octokit),
+				config,
+			);
+
+			expect(result).toEqual({ status: "reviewed" });
+			expect(octokit.request).toHaveBeenCalledWith(
+				"GET /repos/{owner}/{repo}/pulls/{pull_number}",
+				expect.anything(),
+			);
+		});
+	});
 
 	it("no-ops (superseded) when the PR head has moved past the scheduled SHA", async () => {
 		mockBuildReview.mockReset();

@@ -27,7 +27,11 @@ import { mergeRepoConfig, type RepoOverrides } from "./repo-config/merge.js";
 import { resolveStaleThreads } from "./resolve-threads.js";
 import type { ReviewContext, ReviewDecision } from "./review.js";
 import { buildReview } from "./review.js";
-import { acquireReviewClaim, releaseReviewClaim } from "./review-claim.js";
+import {
+	acquireReviewClaim,
+	releaseReviewClaim,
+	reviewClaimKey,
+} from "./review-claim.js";
 import { ReviewTimeBudgetError } from "./review-deadline.js";
 import { isOwnBotLogin } from "./review-metadata.js";
 import { legacyProviderOf, type ReviewerId } from "./reviewer-id.js";
@@ -37,7 +41,9 @@ import {
 	ReviewerNotReadyError,
 	reviewerReadiness,
 } from "./reviewers.js";
+import { sandboxEnabled } from "./sandbox/enabled.js";
 import { newRunId } from "./sandbox/run-id.js";
+import type { SandboxReviewDeps } from "./sandbox/run-sandbox-review.js";
 import type { ReviewRunMessage } from "./scheduler.js";
 import { scheduleReview } from "./scheduler.js";
 
@@ -954,7 +960,13 @@ export async function maybeSubmitReview(args: {
 	// intentionally bypasses it) and SHA-gated. Review state comes from GitHub,
 	// so buildReview takes no KV client.
 	const claimKv = force || !validSha ? null : getKv();
-	const claimKey = `review-claim:${legacyProviderOf(config.reviewer)}:${owner}/${repo}#${pullNumber}@${headSha}`;
+	const claimKey = reviewClaimKey(
+		legacyProviderOf(config.reviewer),
+		owner,
+		repo,
+		pullNumber,
+		headSha,
+	);
 	const runId = args.runId ?? newRunId();
 	let claimed = false;
 	if (claimKv) {
@@ -1126,7 +1138,7 @@ export async function maybeSubmitReview(args: {
 // has moved past the SHA this message was published for, a newer push already
 // owns the review, so this one no-ops ("superseded"). deduplicationId can NOT
 // cancel an already-scheduled older-SHA message — this check is the coalescing.
-export async function runScheduledReview(
+async function runDiffOnlyReview(
 	message: ReviewRunMessage,
 	app: App,
 	config: AppConfig,
@@ -1164,6 +1176,65 @@ export async function runScheduledReview(
 		runId: message.runId,
 	});
 	return { status: "reviewed" };
+}
+
+/** Runs a scheduled review. A message flagged `mode: "diff-only"` never enters the
+ * sandbox. Otherwise, with the sandbox path on, `runSandboxReview` takes the run
+ * (recovering an existing one before any head check) and runs the diff-only
+ * review itself when it falls back. */
+export async function runScheduledReview(
+	message: ReviewRunMessage,
+	app: App,
+	config: AppConfig,
+	requestStartedAtMs?: number,
+): Promise<{ status: "reviewed" | "superseded" }> {
+	const diffOnly = () =>
+		runDiffOnlyReview(message, app, config, requestStartedAtMs);
+	if (message.mode === "diff-only" || !sandboxEnabled()) return diffOnly();
+	const kv = getKv();
+	if (!kv) {
+		console.warn("sandbox path off: the key-value store is not available", {
+			runId: message.runId,
+		});
+		return diffOnly();
+	}
+	let fallbackStatus: "reviewed" | "superseded" = "reviewed";
+	let deps: SandboxReviewDeps | null;
+	try {
+		const { buildSandboxReviewDeps } = await import("./sandbox/wiring.js");
+		const octokit = await app.getInstallationOctokit(message.installationId);
+		deps = buildSandboxReviewDeps({
+			app,
+			octokit,
+			config,
+			message,
+			kv,
+			loadOverrides: () =>
+				loadRepoOverrides({
+					octokit,
+					owner: message.owner,
+					repo: message.repo,
+					reviewer: config.reviewer,
+				}),
+			diffOnly: async () => {
+				fallbackStatus = (await diffOnly()).status;
+				return fallbackStatus;
+			},
+			requestStartedAtMs,
+		});
+		if (deps) await primePrices({ kv });
+	} catch (error) {
+		console.error("sandbox setup failed; running the diff-only review", {
+			runId: message.runId,
+			error,
+		});
+		return diffOnly();
+	}
+	if (!deps) return diffOnly();
+	const { runSandboxReview } = await import("./sandbox/run-sandbox-review.js");
+	const outcome = await runSandboxReview(deps, message);
+	if (outcome === "fallback") return { status: fallbackStatus };
+	return { status: outcome === "superseded" ? "superseded" : "reviewed" };
 }
 
 function registerHandlers(app: App, configFn: () => Promise<AppConfig>) {

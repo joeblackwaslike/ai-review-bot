@@ -860,11 +860,10 @@ describe("cleanup after a lost lease", () => {
 
 describe("permission lookup failures", () => {
 	it("fall back with a reason that names the lookup", async () => {
+		const { PermissionLookupError } = await import("./admission.js");
 		const t = setup({
 			prepare: async () => {
-				throw Object.assign(new Error("lookup failed"), {
-					reason: "sender_permission_unavailable",
-				});
+				throw new PermissionLookupError(503);
 			},
 		});
 
