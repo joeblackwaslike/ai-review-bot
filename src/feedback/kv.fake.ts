@@ -130,10 +130,10 @@ export function runFakeScript(
 				throw new Error("ERR invalid limit");
 			ops.zremrangebyscoreUpTo(key, Number(now));
 			const expiry = Number(now) + Number(ttl);
-			if (ops.zscore(key, holder) === null && ops.zcard(key) >= Number(limit))
-				return 0;
+			const held = ops.zscore(key, holder) !== null;
+			if (!held && ops.zcard(key) >= Number(limit)) return 0;
 			ops.zadd(key, expiry, holder);
-			return 1;
+			return held ? 2 : 1;
 		}
 		case SET_IF_HELD:
 			if (ops.get(key) !== args[0]) return 0;

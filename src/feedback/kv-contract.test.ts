@@ -363,7 +363,7 @@ describe.each(backends)("kv scripts ($name)", ({ enabled, make }) => {
 				0,
 			);
 			expect(await kv.eval(SEM_ACQUIRE, [k], ["a", "1200", "500", "2"])).toBe(
-				1,
+				2,
 			);
 			expect(await kv.zscore(k, "a")).toBe("1700");
 			expect(await kv.eval(SEM_ACQUIRE, [k], ["c", "1500", "500", "2"])).toBe(

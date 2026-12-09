@@ -17,23 +17,23 @@ function make(limit = 2, ttlMs = 60_000) {
 describe("CountingSemaphore", () => {
 	it("semaphore admits up to the limit and releases on crash recovery", async () => {
 		const { semaphore, time } = make(2, 60_000);
-		expect(await semaphore.acquire("a")).toBe(true);
-		expect(await semaphore.acquire("b")).toBe(true);
-		expect(await semaphore.acquire("c")).toBe(false);
+		expect(await semaphore.acquire("a")).toBe("taken");
+		expect(await semaphore.acquire("b")).toBe("taken");
+		expect(await semaphore.acquire("c")).toBe("full");
 
 		time.now += 60_001;
-		expect(await semaphore.acquire("c")).toBe(true);
-		expect(await semaphore.acquire("d")).toBe(true);
-		expect(await semaphore.acquire("e")).toBe(false);
+		expect(await semaphore.acquire("c")).toBe("taken");
+		expect(await semaphore.acquire("d")).toBe("taken");
+		expect(await semaphore.acquire("e")).toBe("full");
 	});
 
 	it("re-acquiring a held permit succeeds without taking a second one and refreshes it", async () => {
 		const { semaphore, time } = make(1, 60_000);
-		expect(await semaphore.acquire("a")).toBe(true);
+		expect(await semaphore.acquire("a")).toBe("taken");
 		time.now += 40_000;
-		expect(await semaphore.acquire("a")).toBe(true);
+		expect(await semaphore.acquire("a")).toBe("held");
 		time.now += 40_000;
-		expect(await semaphore.acquire("b")).toBe(false);
+		expect(await semaphore.acquire("b")).toBe("full");
 	});
 
 	it("release frees the permit and is idempotent", async () => {
@@ -41,9 +41,9 @@ describe("CountingSemaphore", () => {
 		await semaphore.acquire("a");
 		await semaphore.release("a");
 		await semaphore.release("a");
-		expect(await semaphore.acquire("b")).toBe(true);
+		expect(await semaphore.acquire("b")).toBe("taken");
 		await semaphore.release("a");
-		expect(await semaphore.acquire("c")).toBe(false);
+		expect(await semaphore.acquire("c")).toBe("full");
 	});
 
 	it.each([0, -1, 1.5, Number.NaN])("rejects %s as a limit or ttl", (bad) => {

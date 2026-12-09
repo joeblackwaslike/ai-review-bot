@@ -25,15 +25,16 @@ export class CountingSemaphore {
 		assertPositiveInteger("ttlMs", options.ttlMs);
 	}
 
-	/** Takes a permit for `holder`, or refreshes the one it already holds. False when the semaphore is full. */
-	async acquire(holder: string): Promise<boolean> {
+	/** Takes a permit for `holder` ("taken"), or refreshes the one it already holds ("held"). "full" when none is free. */
+	async acquire(holder: string): Promise<"taken" | "held" | "full"> {
 		const { key, limit, ttlMs, clock } = this.options;
 		const admitted = await this.kv.eval(
 			SEM_ACQUIRE,
 			[key],
 			[holder, String(Math.floor(clock())), String(ttlMs), String(limit)],
 		);
-		return admitted === 1;
+		if (admitted === 1) return "taken";
+		return admitted === 2 ? "held" : "full";
 	}
 
 	/** Gives the holder's permit back. Safe to call again or for a holder that never held one. */
