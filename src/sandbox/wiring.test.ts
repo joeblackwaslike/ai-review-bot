@@ -64,7 +64,7 @@ describe("sandboxEnabled", () => {
 });
 
 const dir = mkdtempSync(join(tmpdir(), "bundle-"));
-writeFileSync(join(dir, "job-abc123.mjs"), "export {}");
+writeFileSync(join(dir, "job-abc123abc123.mjs"), "export {}");
 
 describe("jobBundle", () => {
 	it("returns null and warns once, naming the file, when it does not exist", () => {
@@ -81,9 +81,9 @@ describe("jobBundle", () => {
 
 	it("places a hashed bundle under the sandbox bin dir", () => {
 		const found = jobBundle("/root", {
-			JOB_BUNDLE_PATH: `${dir}/job-abc123.mjs`,
+			JOB_BUNDLE_PATH: `${dir}/job-abc123abc123.mjs`,
 		});
-		expect(found?.entry).toBe("/root/bin/job-abc123.mjs");
+		expect(found?.entry).toBe("/root/bin/job-abc123abc123.mjs");
 	});
 
 	it("refuses anything that is not a hashed job bundle", () => {
@@ -103,7 +103,7 @@ describe("providerKeys", () => {
 describe("buildSandboxReviewDeps", () => {
 	const on = {
 		RUNNER_IMAGE: "img",
-		JOB_BUNDLE_PATH: `${dir}/job-abc123.mjs`,
+		JOB_BUNDLE_PATH: `${dir}/job-abc123abc123.mjs`,
 	};
 
 	it("returns null while the flag is off", () => {
@@ -137,5 +137,15 @@ describe("buildSandboxReviewDeps", () => {
 			"POST /repos/{owner}/{repo}/check-runs",
 			{ name: "n" },
 		);
+	});
+});
+
+describe("jobBundle names", () => {
+	it("rejects a name the bundle script cannot produce", () => {
+		writeFileSync(join(dir, "job-a.mjs"), "export {}");
+
+		expect(
+			jobBundle("/root", { JOB_BUNDLE_PATH: `${dir}/job-a.mjs` }),
+		).toBeNull();
 	});
 });

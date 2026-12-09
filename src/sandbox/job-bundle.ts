@@ -2,7 +2,7 @@ import { statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { basename } from "node:path";
 
-const BUNDLE_NAME = /^job-[0-9a-f]+\.mjs$/;
+const BUNDLE_NAME = /^job-[0-9a-f]{12}\.mjs$/;
 
 type Env = Record<string, string | undefined>;
 

@@ -189,13 +189,13 @@ describe("the e2e script", () => {
 				env: {
 					PATH: process.env.PATH ?? "",
 					...ready,
-					JOB_BUNDLE_PATH: "/nonexistent/job-abc123.mjs",
+					JOB_BUNDLE_PATH: "/nonexistent/job-abc123abc123.mjs",
 				},
 				encoding: "utf8",
 			});
 
 			expect(run.status).toBe(2);
-			expect(run.stderr).toContain("job-abc123.mjs");
+			expect(run.stderr).toContain("job-abc123abc123.mjs");
 			expect(run.stdout).not.toContain("starting");
 		},
 	);
