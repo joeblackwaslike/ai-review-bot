@@ -173,15 +173,32 @@ describe("listReviewsWithMarker edge cases", () => {
 });
 
 describe("createReview with an aborted signal", () => {
-	it("passes an already-aborted signal through so the request is not sent", async () => {
-		const { deps, calls } = harness(() => ({ data: { id: 1 } }));
+	it("fails and never reaches GitHub with a live request", async () => {
+		const { Octokit } = await import("octokit");
+		const fetch = vi.fn(async (_url: unknown, init?: RequestInit) => {
+			if (init?.signal?.aborted)
+				throw Object.assign(new Error("aborted"), { name: "AbortError" });
+			return new Response(JSON.stringify({ id: 1 }), {
+				status: 200,
+				headers: { "content-type": "application/json" },
+			});
+		});
+		const deps = createPostDeps({
+			octokit: new Octokit({ request: { fetch } }) as never,
+			owner: "o",
+			repo: "r",
+			pullNumber: 4,
+			scheduleRescan: async () => undefined,
+		});
 		const controller = new AbortController();
 		controller.abort();
 
-		await deps.createReview(submission, { signal: controller.signal });
+		await expect(
+			deps.createReview(submission, { signal: controller.signal }),
+		).rejects.toThrow();
 
-		const request = (calls[0]?.params as { request: { signal: AbortSignal } })
-			.request;
-		expect(request.signal.aborted).toBe(true);
+		expect(
+			fetch.mock.calls.filter(([, init]) => init?.signal?.aborted === false),
+		).toEqual([]);
 	});
 });

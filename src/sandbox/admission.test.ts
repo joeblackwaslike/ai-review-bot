@@ -339,7 +339,7 @@ describe("sandbox admission", () => {
 		});
 	});
 
-	it("is not blocked by an earlier request cleared by a later own comment-only review", async () => {
+	it("is not blocked by an earlier request cleared by a later own approval", async () => {
 		const { prepare } = prepareFor({
 			permission: writer,
 			reviews: [
@@ -350,6 +350,28 @@ describe("sandbox admission", () => {
 		const result = await prepare(message);
 		expect(result.kind).toBe("ready");
 		if (result.kind === "ready") expect(result.run.trusted.reviewCount).toBe(3);
+	});
+
+	it("stays blocked when a later own review only comments, because a comment does not clear a request", async () => {
+		const { prepare } = prepareFor({
+			permission: writer,
+			reviews: [
+				ownReview("CHANGES_REQUESTED", "e".repeat(40)),
+				ownReview("COMMENTED", "f".repeat(40)),
+			],
+		});
+		await expect(prepare(message)).resolves.toEqual({
+			kind: "diff-only",
+			reason: "standing_changes_requested",
+		});
+	});
+
+	it("admits when the only own review of another head is comment-only", async () => {
+		const { prepare } = prepareFor({
+			permission: writer,
+			reviews: [ownReview("COMMENTED", "f".repeat(40))],
+		});
+		expect((await prepare(message)).kind).toBe("ready");
 	});
 
 	it("leaves a head the bot already reviewed to the diff-only path", async () => {
