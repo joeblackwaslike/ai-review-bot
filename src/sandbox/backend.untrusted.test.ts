@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createHarness, jobInput, runInput } from "./backend.fake.js";
 import {
+	RESUME_CLEANUP,
 	SandboxBackend,
 	sandboxNameOf,
 	UNTRUSTED_SEMAPHORE_KEY,
@@ -226,5 +227,130 @@ describe("acquireUntrustedSlot", () => {
 
 		expect(h.kv._dump().zsets.get(jobsKey(slot.sandbox))).toBeUndefined();
 		expect(await h.kv.get(sbxKey(slot.sandbox))).toBeNull();
+	});
+});
+
+describe("acquireUntrustedSlot failure handling", () => {
+	it("stops a sandbox the fork created before it failed, by name, and frees the permit", async () => {
+		const h = withUntrusted(1);
+		const fork = h.client.forkFrom.bind(h.client);
+		vi.spyOn(h.client, "forkFrom").mockImplementationOnce(async (...args) => {
+			await fork(...args);
+			throw new Error("never became ready");
+		});
+
+		await expect(
+			h.backend.acquireUntrustedSlot(untrusted("u1")),
+		).rejects.toThrow("never became ready");
+
+		expect(h.client.stopCalls()).toEqual([untrustedNameOf("u1")]);
+		expect(permits(h)).toBe(0);
+	});
+
+	it("keeps the permit and reports the sandbox when it cannot be discarded", async () => {
+		const h = withUntrusted(1);
+		const fork = h.client.forkFrom.bind(h.client);
+		vi.spyOn(h.client, "forkFrom").mockImplementationOnce(async (...args) => {
+			await fork(...args);
+			throw new Error("never became ready");
+		});
+		vi.spyOn(h.client, "stop").mockRejectedValue(new TypeError("stop failed"));
+
+		await expect(
+			h.backend.acquireUntrustedSlot(untrusted("u1")),
+		).rejects.toThrow("never became ready");
+
+		expect(permits(h)).toBe(1);
+		expect(h.events).toContainEqual({
+			type: "untrusted_discard_failed",
+			runId: "u1",
+			sandbox: untrustedNameOf("u1"),
+			errorName: "TypeError",
+		});
+	});
+
+	it("stops a live sandbox left under the run's name before forking again", async () => {
+		const h = withUntrusted();
+		await h.client.getOrCreate(untrustedNameOf("u1"), { timeoutMs: 1 });
+
+		const slot = await h.backend.acquireUntrustedSlot(untrusted("u1"));
+
+		expect(h.client.stopCalls()).toEqual([untrustedNameOf("u1")]);
+		expect(slot.sandbox).toBe(untrustedNameOf("u1"));
+		expect(await h.client.currentSession(slot.sandbox)).toMatchObject({
+			status: "running",
+			sessionId: slot.sessionId,
+		});
+	});
+
+	it("keeps the permit and surfaces the error when the leftover sandbox cannot be stopped", async () => {
+		const h = withUntrusted(1);
+		await h.client.getOrCreate(untrustedNameOf("u1"), { timeoutMs: 1 });
+		vi.spyOn(h.client, "stop").mockRejectedValue(new Error("stop failed"));
+
+		await expect(
+			h.backend.acquireUntrustedSlot(untrusted("u1")),
+		).rejects.toThrow("stop failed");
+
+		expect(permits(h)).toBe(1);
+		expect(h.client.forks()).toEqual([]);
+	});
+
+	it("never frees a permit this call did not take", async () => {
+		const h = withUntrusted(2);
+		await h.kv.zadd(UNTRUSTED_SEMAPHORE_KEY, h.time.now + 600_000, "u1");
+		vi.spyOn(h.client, "forkFrom").mockRejectedValueOnce(new Error("boom"));
+
+		await expect(
+			h.backend.acquireUntrustedSlot(untrusted("u1")),
+		).rejects.toThrow("boom");
+
+		expect(permits(h)).toBe(1);
+	});
+
+	it("cleans the forked filesystem first, and discards the sandbox when cleanup fails", async () => {
+		const ok = withUntrusted();
+		const slot = await ok.backend.acquireUntrustedSlot(untrusted("u1"));
+		const first = ok.client.commandLog()[0];
+		expect(first?.cmd).toBe("bash");
+		expect(first?.args?.[1]).toBe(RESUME_CLEANUP);
+		expect(slot.ephemeral).toBe(true);
+
+		const bad = withUntrusted(1);
+		bad.client.failCommand("bash", 1, "rm failed");
+		await expect(
+			bad.backend.acquireUntrustedSlot(untrusted("u2")),
+		).rejects.toThrow("rm failed");
+		expect(bad.client.stopCalls()).toEqual([untrustedNameOf("u2")]);
+		expect(permits(bad)).toBe(0);
+		expect(await bad.backend.recoverRun("u2")).toBeNull();
+	});
+});
+
+describe("untrusted permit lifetime", () => {
+	const score = (h: ReturnType<typeof createHarness>) =>
+		h.kv._dump().zsets.get(UNTRUSTED_SEMAPHORE_KEY)?.get("u1");
+
+	it("is refreshed by the heartbeat", async () => {
+		const h = withUntrusted();
+		const slot = await h.backend.acquireUntrustedSlot(untrusted("u1"));
+		const job = await h.backend.startJob(slot, jobInput("u1"));
+		const before = score(h) ?? 0;
+
+		h.time.now += 120_000;
+		await h.backend.pollJob(job);
+
+		expect(score(h)).toBe(before + 120_000);
+	});
+
+	it("is refreshed when the run re-enters", async () => {
+		const h = withUntrusted();
+		await h.backend.acquireUntrustedSlot(untrusted("u1"));
+		const before = score(h) ?? 0;
+
+		h.time.now += 120_000;
+		await h.backend.acquireUntrustedSlot(untrusted("u1"));
+
+		expect(score(h)).toBe(before + 120_000);
 	});
 });

@@ -184,6 +184,12 @@ export type SandboxEvent =
 	| { type: "sandbox_extend_failed"; runId: string; errorName: string }
 	| { type: "sandbox_reaped"; sandbox: string; idleMs: number }
 	| {
+			type: "untrusted_discard_failed";
+			runId: string;
+			sandbox: string;
+			errorName: string;
+	  }
+	| {
 			type: "sandbox_cleanup_failed";
 			sandbox: string;
 			exitCode: number | null;
@@ -831,25 +837,25 @@ export class SandboxBackend {
 		if (existing) {
 			if (!existing.slot.ephemeral)
 				throw new Error("run already holds a persistent sandbox slot");
-			if (await this.sessionIsLive(existing.slot)) return existing.slot;
+			if (await this.sessionIsLive(existing.slot)) {
+				await this.untrustedPermits.acquire(input.runId);
+				return existing.slot;
+			}
 			throw new SessionEndedError(refOf(existing.slot));
 		}
 		const { client, clock, root, image, sessionTimeoutMs } = this.deps;
-		if (!(await this.untrustedPermits.acquire(input.runId)))
-			throw new UntrustedCapacityError();
+		const name = untrustedNameOf(input.runId);
+		const permit = await this.untrustedPermits.acquire(input.runId);
+		if (permit === "full") throw new UntrustedCapacityError();
+		await this.discardByName(name, input.runId);
 		const started = clock();
-		let session: SessionRef | undefined;
 		try {
-			const info = await client.forkFrom(
-				sandboxNameOf(input.repoId),
-				untrustedNameOf(input.runId),
-				{
-					timeoutMs: sessionTimeoutMs,
-					networkPolicy: "deny-all",
-					...(image === undefined ? {} : { image }),
-				},
-			);
-			session = info;
+			const info = await client.forkFrom(sandboxNameOf(input.repoId), name, {
+				timeoutMs: sessionTimeoutMs,
+				networkPolicy: "deny-all",
+				...(image === undefined ? {} : { image }),
+			});
+			await this.cleanForkedFilesystem(info, input.repoId);
 			const slot: SlotRecord = {
 				runId: input.runId,
 				repoId: input.repoId,
@@ -870,19 +876,51 @@ export class SandboxBackend {
 			});
 			return slot;
 		} catch (error) {
-			if (session === undefined) {
-				await this.untrustedPermits.release(input.runId);
-				throw error;
-			}
-			try {
-				await this.discard(session);
-				await this.deps.kv.del(slotKey(input.runId));
-				await this.untrustedPermits.release(input.runId);
-			} catch (discardError) {
-				if (error instanceof Error && error.cause === undefined)
-					error.cause = discardError;
-			}
+			await this.discardByName(name, input.runId, error);
+			await this.deps.kv.del(slotKey(input.runId));
+			if (permit === "taken") await this.untrustedPermits.release(input.runId);
 			throw error;
+		}
+	}
+
+	private async cleanForkedFilesystem(ref: SessionRef, repoId: number) {
+		const layout = layoutFor(this.deps.root);
+		const cleaned = await this.deps.client.run(ref, {
+			cmd: "bash",
+			args: [
+				"-c",
+				RESUME_CLEANUP,
+				"--",
+				layout.cacheDir(repoId),
+				layout.lockDir,
+				layout.jobsDir,
+				layout.tmpDir,
+				layout.runDir,
+			],
+		});
+		if (cleaned.exitCode !== 0)
+			throw new LaunchError(
+				`forked sandbox cleanup exited with ${cleaned.exitCode}: ${sanitizeLaunchText(cleaned.stderr)}`,
+			);
+	}
+
+	/** Stops whatever live sandbox holds `name`. When it cannot, the discard failure is
+	 * reported and thrown (or attached to `cause` when an earlier error is being
+	 * rethrown), so the caller keeps its permit and the cap still counts the sandbox. */
+	private async discardByName(name: string, runId: string, cause?: unknown) {
+		try {
+			const info = await this.deps.client.currentSession(name);
+			if (info && info.status !== "ended") await this.discard(info);
+		} catch (error) {
+			await this.emit({
+				type: "untrusted_discard_failed",
+				runId,
+				sandbox: name,
+				errorName: error instanceof Error ? error.name : "Error",
+			});
+			if (cause instanceof Error && cause.cause === undefined)
+				cause.cause = error;
+			throw cause ?? error;
 		}
 	}
 
@@ -1212,7 +1250,8 @@ export class SandboxBackend {
 		const { kv, client, clock } = this.deps;
 		const now = clock();
 		if (await this.isReleased(job.runId)) return;
-		if (!job.slot.ephemeral)
+		if (job.slot.ephemeral) await this.untrustedPermits.acquire(job.runId);
+		else
 			await kv.zadd(
 				jobsKey(job.slot.sandbox),
 				Math.floor(now / 1000),
