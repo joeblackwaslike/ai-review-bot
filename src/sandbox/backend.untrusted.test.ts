@@ -296,10 +296,27 @@ describe("acquireUntrustedSlot failure handling", () => {
 		expect(h.client.forks()).toEqual([]);
 	});
 
-	it("never frees a permit this call did not take", async () => {
+	it("frees a permit it already held once the discard shows no sandbox remains", async () => {
 		const h = withUntrusted(2);
 		await h.kv.zadd(UNTRUSTED_SEMAPHORE_KEY, h.time.now + 600_000, "u1");
 		vi.spyOn(h.client, "forkFrom").mockRejectedValueOnce(new Error("boom"));
+
+		await expect(
+			h.backend.acquireUntrustedSlot(untrusted("u1")),
+		).rejects.toThrow("boom");
+
+		expect(permits(h)).toBe(0);
+	});
+
+	it("keeps a permit it already held when the discard fails", async () => {
+		const h = withUntrusted(2);
+		await h.kv.zadd(UNTRUSTED_SEMAPHORE_KEY, h.time.now + 600_000, "u1");
+		const fork = h.client.forkFrom.bind(h.client);
+		vi.spyOn(h.client, "forkFrom").mockImplementationOnce(async (...args) => {
+			await fork(...args);
+			throw new Error("boom");
+		});
+		vi.spyOn(h.client, "stop").mockRejectedValue(new Error("stop failed"));
 
 		await expect(
 			h.backend.acquireUntrustedSlot(untrusted("u1")),
@@ -352,5 +369,73 @@ describe("untrusted permit lifetime", () => {
 		await h.backend.acquireUntrustedSlot(untrusted("u1"));
 
 		expect(score(h)).toBe(before + 120_000);
+	});
+});
+
+describe("untrusted permit refresh results", () => {
+	const lapse = async (h: ReturnType<typeof createHarness>) => {
+		h.time.now +=
+			h.deps.sessionTimeoutMs + h.deps.jobBudgetSeconds * 1000 + 61_000;
+	};
+	const lost = (h: ReturnType<typeof createHarness>) =>
+		h.events.filter((event) => event.type === "untrusted_permit_lost");
+
+	it("re-entry with a lapsed permit that someone else took discards the sandbox and refuses", async () => {
+		const h = withUntrusted(1);
+		await h.backend.acquireUntrustedSlot(untrusted("u1"));
+		await lapse(h);
+		await h.backend.acquireUntrustedSlot(untrusted("u2"));
+
+		await expect(
+			h.backend.acquireUntrustedSlot(untrusted("u1")),
+		).rejects.toBeInstanceOf(UntrustedCapacityError);
+
+		expect(h.client.stopCalls()).toEqual([untrustedNameOf("u1")]);
+	});
+
+	it("re-entry with a lapsed permit that is still free retakes it and reports the lapse", async () => {
+		const h = withUntrusted(1);
+		const first = await h.backend.acquireUntrustedSlot(untrusted("u1"));
+		await lapse(h);
+
+		const again = await h.backend.acquireUntrustedSlot(untrusted("u1"));
+
+		expect(again).toEqual(first);
+		expect(permits(h)).toBe(1);
+		expect(lost(h)).toEqual([
+			{
+				type: "untrusted_permit_lost",
+				runId: "u1",
+				sandbox: untrustedNameOf("u1"),
+			},
+		]);
+	});
+
+	it("heartbeat reports a lapsed permit and keeps polling, even when the cap is full", async () => {
+		const h = withUntrusted(1);
+		const slot = await h.backend.acquireUntrustedSlot(untrusted("u1"));
+		const job = await h.backend.startJob(slot, jobInput("u1"));
+		await lapse(h);
+		await h.kv.zadd(UNTRUSTED_SEMAPHORE_KEY, h.time.now + 600_000, "u2");
+
+		await expect(h.backend.pollJob(job)).resolves.toBeDefined();
+
+		expect(lost(h)).toHaveLength(1);
+	});
+
+	it("does not leave a permit behind when the run is released between the check and the refresh", async () => {
+		const h = withUntrusted();
+		const slot = await h.backend.acquireUntrustedSlot(untrusted("u1"));
+		const job = await h.backend.startJob(slot, jobInput("u1"));
+		const evalOnce = h.kv.eval.bind(h.kv);
+		vi.spyOn(h.kv, "eval").mockImplementationOnce(async (...args) => {
+			await h.kv.zrem(UNTRUSTED_SEMAPHORE_KEY, "u1");
+			await h.kv.set("run-released:u1", "1", 100);
+			return evalOnce(...args);
+		});
+
+		await h.backend.pollJob(job);
+
+		expect(permits(h)).toBe(0);
 	});
 });

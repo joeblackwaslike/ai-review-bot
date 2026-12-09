@@ -183,6 +183,7 @@ export type SandboxEvent =
 	| { type: "sandbox_policy_job_dropped"; runId: string; sandbox: string }
 	| { type: "sandbox_extend_failed"; runId: string; errorName: string }
 	| { type: "sandbox_reaped"; sandbox: string; idleMs: number }
+	| { type: "untrusted_permit_lost"; runId: string; sandbox: string }
 	| {
 			type: "untrusted_discard_failed";
 			runId: string;
@@ -825,7 +826,10 @@ export class SandboxBackend {
 	 * latest snapshot with no network, never the repo's persistent one. A permit from
 	 * the `sem:untrusted` semaphore bounds how many exist; when none is free it throws
 	 * UntrustedCapacityError. Returns the existing slot when the run already has one.
-	 * Throws UntrustedDisabledError unless the backend was given `untrusted`. */
+	 * Throws UntrustedDisabledError unless the backend was given `untrusted`.
+	 * Single executor: callers of one run id must be serialized by the run lease,
+	 * because a second concurrent caller discards the sandbox the first one made.
+	 * Nothing wires this path into the lease yet. */
 	async acquireUntrustedSlot(input: RunInput): Promise<SlotRecord> {
 		assertRunId(input.runId);
 		assertRepoId(input.repoId);
@@ -838,7 +842,14 @@ export class SandboxBackend {
 			if (!existing.slot.ephemeral)
 				throw new Error("run already holds a persistent sandbox slot");
 			if (await this.sessionIsLive(existing.slot)) {
-				await this.untrustedPermits.acquire(input.runId);
+				const refreshed = await this.refreshPermit(
+					input.runId,
+					existing.slot.sandbox,
+				);
+				if (refreshed === "full") {
+					await this.discardByName(existing.slot.sandbox, input.runId);
+					throw new UntrustedCapacityError();
+				}
 				return existing.slot;
 			}
 			throw new SessionEndedError(refOf(existing.slot));
@@ -878,9 +889,17 @@ export class SandboxBackend {
 		} catch (error) {
 			await this.discardByName(name, input.runId, error);
 			await this.deps.kv.del(slotKey(input.runId));
-			if (permit === "taken") await this.untrustedPermits.release(input.runId);
+			await this.untrustedPermits.release(input.runId);
 			throw error;
 		}
+	}
+
+	/** Refreshes the run's permit. Anything but "held" means it had lapsed, which is reported. */
+	private async refreshPermit(runId: string, sandbox: string) {
+		const result = await this.untrustedPermits.acquire(runId);
+		if (result !== "held")
+			await this.emit({ type: "untrusted_permit_lost", runId, sandbox });
+		return result;
 	}
 
 	private async cleanForkedFilesystem(ref: SessionRef, repoId: number) {
@@ -1250,7 +1269,8 @@ export class SandboxBackend {
 		const { kv, client, clock } = this.deps;
 		const now = clock();
 		if (await this.isReleased(job.runId)) return;
-		if (job.slot.ephemeral) await this.untrustedPermits.acquire(job.runId);
+		if (job.slot.ephemeral)
+			await this.refreshPermit(job.runId, job.slot.sandbox);
 		else
 			await kv.zadd(
 				jobsKey(job.slot.sandbox),
@@ -1258,8 +1278,8 @@ export class SandboxBackend {
 				job.runId,
 			);
 		if (await this.isReleased(job.runId)) {
-			if (!job.slot.ephemeral)
-				await kv.zrem(jobsKey(job.slot.sandbox), job.runId);
+			if (job.slot.ephemeral) await this.untrustedPermits.release(job.runId);
+			else await kv.zrem(jobsKey(job.slot.sandbox), job.runId);
 			return;
 		}
 		const before = await this.loadRun(job.runId);
