@@ -196,8 +196,13 @@ async function stopHeld(inv: Invocation): Promise<void> {
 async function stopHeldIfAlone(inv: Invocation): Promise<void> {
 	const { store } = inv.deps;
 	const { runId } = inv.message;
+	const releaseClaim = () =>
+		attempt("review claim release failed", () => inv.deps.claim.release());
 	const once = async () => {
-		if (await store.renewLease(inv.lease)) return stopHeld(inv);
+		if (await store.renewLease(inv.lease)) {
+			await stopHeld(inv);
+			return releaseClaim();
+		}
 		const taken = await store.acquireLease(
 			runId,
 			inv.deps.leaseOwner,
@@ -211,6 +216,7 @@ async function stopHeldIfAlone(inv: Invocation): Promise<void> {
 		}
 		try {
 			await stopHeld(inv);
+			await releaseClaim();
 		} finally {
 			await attempt("run lease release failed", () =>
 				store.releaseLease(taken),

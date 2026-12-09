@@ -14,8 +14,13 @@ describe("recoverRun", () => {
 
 		const recovered = await backend.recoverRun("r1");
 
-		expect(recovered?.slot).toEqual(slot);
-		expect(recovered?.job?.runId).toBe(job.runId);
+		expect(recovered).toEqual({ slot, job });
+		expect(recovered?.job).toMatchObject({
+			runId: "r1",
+			slot,
+			pid: expect.any(Number),
+			seen: expect.any(Array),
+		});
 	});
 
 	it("returns only the slot when no job started", async () => {
