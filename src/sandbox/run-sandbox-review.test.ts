@@ -738,7 +738,7 @@ describe("cleanup is best effort", () => {
 describe("cleanup after a lost lease", () => {
 	function lossyStore(
 		t: ReturnType<typeof setup>,
-		releaseOnLoss: boolean,
+		successor: boolean,
 		goodRenewals = 2,
 	) {
 		let held: Awaited<ReturnType<typeof t.store.acquireLease>> = null;
@@ -754,9 +754,10 @@ describe("cleanup after a lost lease", () => {
 			},
 			renewLease: async (lease: Parameters<typeof t.store.renewLease>[0]) => {
 				if (++renewals <= goodRenewals) return t.store.renewLease(lease);
-				if (releaseOnLoss && held) {
+				if (held) {
 					await t.store.releaseLease(held);
 					held = null;
+					if (successor) await t.store.acquireLease(RUN, "successor", 60_000);
 				}
 				return false;
 			},
@@ -765,21 +766,23 @@ describe("cleanup after a lost lease", () => {
 
 	it("leaves the job alone when a successor holds the lease", async () => {
 		const t = setup({ tickCount: 99_999 });
-		t.deps.store = lossyStore(t, false);
+		t.deps.store = lossyStore(t, true);
 
 		await expect(t.run()).resolves.toBe("superseded");
 
 		expect(t.client.liveProcesses(NAME).length).toBeGreaterThan(0);
 		expect(await t.kv.get(`run-released:${RUN}`)).toBeNull();
+		expect(t.claim.release).not.toHaveBeenCalled();
 	});
 
 	it("cancels and releases its own job when nobody took over", async () => {
 		const t = setup({ tickCount: 99_999 });
-		t.deps.store = lossyStore(t, true);
+		t.deps.store = lossyStore(t, false);
 
 		await expect(t.run()).resolves.toBe("superseded");
 
 		expect(t.client.liveProcesses(NAME)).toEqual([]);
+		expect(t.claim.release).toHaveBeenCalledTimes(1);
 		expect(await t.kv.get(`run-released:${RUN}`)).not.toBeNull();
 	});
 
@@ -796,7 +799,7 @@ describe("cleanup after a lost lease", () => {
 
 	it("does not cancel a successor's job from the fallback cleanup after the lease moved", async () => {
 		const t = setup({ finalStatus: FAILED });
-		t.deps.store = lossyStore(t, false, 3);
+		t.deps.store = lossyStore(t, true, 3);
 
 		await expect(t.run()).resolves.toBe("superseded");
 
@@ -807,7 +810,7 @@ describe("cleanup after a lost lease", () => {
 
 	it("retries a failed lease check once before cleaning up", async () => {
 		const t = setup({ tickCount: 99_999 });
-		const store = lossyStore(t, true);
+		const store = lossyStore(t, false);
 		let calls = 0;
 		t.deps.store = {
 			...store,
@@ -824,7 +827,7 @@ describe("cleanup after a lost lease", () => {
 
 	it("rejects so the queue redelivers when the lease check keeps failing", async () => {
 		const t = setup({ tickCount: 99_999 });
-		const store = lossyStore(t, true);
+		const store = lossyStore(t, false);
 		let calls = 0;
 		t.deps.store = {
 			...store,
