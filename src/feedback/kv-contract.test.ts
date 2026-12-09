@@ -10,6 +10,7 @@ import {
 	DEL_RECORD_IF_HELD,
 	EXPIRE_IF_EQ,
 	INCR_WITH_TTL,
+	SEM_ACQUIRE,
 	SET_IF_HELD,
 	ZREM_IF_HELD,
 	ZREM_IF_STALE,
@@ -347,6 +348,45 @@ describe.each(backends)("kv scripts ($name)", ({ enabled, make }) => {
 			expect(await kv.zscore(index, "sb")).toBe("1");
 			expect(await kv.eval(ZREM_IF_HELD, [lock, index], ["tok", "sb"])).toBe(1);
 			expect(await kv.zscore(index, "sb")).toBeNull();
+		});
+
+		it("SEM_ACQUIRE admits up to the limit, drops expired permits and refreshes a held one", async () => {
+			const kv = make();
+			const k = key();
+			expect(await kv.eval(SEM_ACQUIRE, [k], ["a", "1000", "500", "2"])).toBe(
+				1,
+			);
+			expect(await kv.eval(SEM_ACQUIRE, [k], ["b", "1000", "500", "2"])).toBe(
+				1,
+			);
+			expect(await kv.eval(SEM_ACQUIRE, [k], ["c", "1000", "500", "2"])).toBe(
+				0,
+			);
+			expect(await kv.eval(SEM_ACQUIRE, [k], ["a", "1200", "500", "2"])).toBe(
+				1,
+			);
+			expect(await kv.zscore(k, "a")).toBe("1700");
+			expect(await kv.eval(SEM_ACQUIRE, [k], ["c", "1500", "500", "2"])).toBe(
+				1,
+			);
+			expect(await kv.zscore(k, "b")).toBeNull();
+			expect(await kv.eval(SEM_ACQUIRE, [k], ["d", "1500", "500", "2"])).toBe(
+				0,
+			);
+		});
+
+		it.each([
+			["limit", ["a", "1000", "500", "0"]],
+			["limit", ["a", "1000", "500", "1.5"]],
+			["ttl", ["a", "1000", "0", "2"]],
+			["now", ["a", "x", "500", "2"]],
+		])("SEM_ACQUIRE rejects a bad %s %j and takes no permit", async (_name, args) => {
+			const kv = make();
+			const k = key();
+			await expect(
+				kv.eval(SEM_ACQUIRE, [k], args as string[]),
+			).rejects.toThrow();
+			expect(await kv.zscore(k, "a")).toBeNull();
 		});
 
 		it("DEL_IF_EQ deletes only on an exact match", async () => {
