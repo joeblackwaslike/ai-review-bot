@@ -71,3 +71,17 @@ return 1`;
 /** KEYS: lock, index. ARGV: token, member. Removes the member only while the lock still holds the token. */
 export const ZREM_IF_HELD = `if redis.call('get', KEYS[1]) ~= ARGV[1] then return 0 end
 return redis.call('zrem', KEYS[2], ARGV[2])`;
+
+/** KEYS[1]=sorted set of permits scored by expiry (ms). ARGV: holder, now ms, ttl ms, limit. Drops expired permits, then admits the holder when it already holds one (refreshing it) or the live count is below the limit. Returns 1 when a new permit was taken, 2 when the holder's existing permit was refreshed, 0 when full. Arguments are validated before anything changes. */
+export const SEM_ACQUIRE = `if not string.match(ARGV[2], '^%d+$') or #ARGV[2] > 15 then return redis.error_reply('ERR invalid now') end
+if not string.match(ARGV[3], '^[1-9]%d*$') or #ARGV[3] > 15 then return redis.error_reply('ERR invalid TTL') end
+if not string.match(ARGV[4], '^[1-9]%d*$') or #ARGV[4] > 9 then return redis.error_reply('ERR invalid limit') end
+redis.call('zremrangebyscore', KEYS[1], '-inf', ARGV[2])
+local expiry = tonumber(ARGV[2]) + tonumber(ARGV[3])
+if redis.call('zscore', KEYS[1], ARGV[1]) then
+  redis.call('zadd', KEYS[1], expiry, ARGV[1])
+  return 2
+end
+if redis.call('zcard', KEYS[1]) >= tonumber(ARGV[4]) then return 0 end
+redis.call('zadd', KEYS[1], expiry, ARGV[1])
+return 1`;

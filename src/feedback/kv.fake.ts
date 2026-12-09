@@ -7,6 +7,7 @@ import {
 	DEL_RECORD_IF_HELD,
 	EXPIRE_IF_EQ,
 	INCR_WITH_TTL,
+	SEM_ACQUIRE,
 	SET_IF_HELD,
 	ZREM_IF_HELD,
 	ZREM_IF_STALE,
@@ -19,6 +20,9 @@ export interface FakeScriptOps {
 	expire(key: string, ttlSeconds: number): number;
 	zscore(key: string, member: string): number | null;
 	zrem(key: string, member: string): number;
+	zadd(key: string, score: number, member: string): void;
+	zcard(key: string): number;
+	zremrangebyscoreUpTo(key: string, max: number): number;
 }
 
 function assertTtl(ttlSeconds: number): void {
@@ -116,6 +120,21 @@ export function runFakeScript(
 			if (Number(args[0]) > 4294967295) throw new Error("ERR invalid TTL");
 			return incrChecked(ops, key, Number(args[0]));
 		}
+		case SEM_ACQUIRE: {
+			const [holder = "", now = "", ttl = "", limit = ""] = args;
+			if (!/^\d+$/.test(now) || now.length > 15)
+				throw new Error("ERR invalid now");
+			if (!/^[1-9]\d*$/.test(ttl) || ttl.length > 15)
+				throw new Error("ERR invalid TTL");
+			if (!/^[1-9]\d*$/.test(limit) || limit.length > 9)
+				throw new Error("ERR invalid limit");
+			ops.zremrangebyscoreUpTo(key, Number(now));
+			const expiry = Number(now) + Number(ttl);
+			const held = ops.zscore(key, holder) !== null;
+			if (!held && ops.zcard(key) >= Number(limit)) return 0;
+			ops.zadd(key, expiry, holder);
+			return held ? 2 : 1;
+		}
 		case SET_IF_HELD:
 			if (ops.get(key) !== args[0]) return 0;
 			ops.set(target, args[1] ?? "", Number(args[2]));
@@ -179,6 +198,21 @@ export function createFakeKv(): FakeKv {
 	const scriptOps: FakeScriptOps = {
 		zscore: (key, member) => zsets.get(key)?.get(member) ?? null,
 		zrem: (key, member) => (zsets.get(key)?.delete(member) ? 1 : 0),
+		zadd(key, score, member) {
+			const z = zsets.get(key) ?? new Map<string, number>();
+			zsets.set(key, z);
+			z.set(member, score);
+		},
+		zcard: (key) => zsets.get(key)?.size ?? 0,
+		zremrangebyscoreUpTo(key, max) {
+			let removed = 0;
+			for (const [member, score] of [...(zsets.get(key) ?? [])])
+				if (score <= max) {
+					zsets.get(key)?.delete(member);
+					removed++;
+				}
+			return removed;
+		},
 		get(key) {
 			purgeIfExpired(key);
 			return strings.get(key) ?? null;

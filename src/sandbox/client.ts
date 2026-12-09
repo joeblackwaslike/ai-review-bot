@@ -57,6 +57,11 @@ export interface CreateOptions {
 	networkPolicy?: NetworkPolicy;
 }
 
+/** Options for a throwaway sandbox. The network policy is required so a copy never inherits its source's. */
+export interface ForkOptions extends CreateOptions {
+	networkPolicy: NetworkPolicy;
+}
+
 /** Thrown when a pinned session is no longer the sandbox's running session.
  * The caller treats it as "job lost"; it never resumes the sandbox. */
 export class SessionEndedError extends Error {
@@ -108,6 +113,13 @@ export interface SandboxClient {
 	/** Finds the named persistent sandbox or creates it, resumes it and waits until it runs.
 	 * `options` apply only when the sandbox is created; an existing sandbox keeps its settings. */
 	getOrCreate(name: string, options: CreateOptions): Promise<SessionInfo>;
+	/** Creates the non-persistent sandbox `name` from the latest snapshot of `source`, running, with exactly `options.networkPolicy`.
+	 * When `source` does not exist it creates a cold sandbox from `options.image` instead. Nothing it writes outlives it. */
+	forkFrom(
+		source: string,
+		name: string,
+		options: ForkOptions,
+	): Promise<SessionInfo>;
 	/** Reads the sandbox's current session without resuming it; null when the sandbox does not exist. */
 	currentSession(name: string): Promise<SessionInfo | null>;
 	run(session: SessionRef, command: CommandSpec): Promise<CommandOutcome>;
@@ -275,6 +287,26 @@ export function createVercelSandboxClient(
 		};
 	}
 
+	async function awaitRunning(
+		name: string,
+		sandbox: Sandbox,
+	): Promise<SessionInfo> {
+		let info = infoOf(sandbox);
+		const deadline = now() + readyTimeoutMs;
+		while (info?.status === "pending") {
+			if (now() >= deadline)
+				throw new SessionNotReadyError({
+					sandbox: name,
+					sessionId: info.sessionId,
+				});
+			await sleep(READY_POLL_MS);
+			info = infoOf(await Sandbox.get({ name, resume: false }));
+		}
+		if (info?.status !== "running")
+			throw new Error(`sandbox ${name} did not resume`);
+		return info;
+	}
+
 	return {
 		async getOrCreate(name, create) {
 			const sandbox = await Sandbox.getOrCreate({
@@ -289,20 +321,46 @@ export function createVercelSandboxClient(
 				snapshotExpiration: SNAPSHOT_EXPIRATION_MS,
 				keepLastSnapshots: { count: 2, deleteEvicted: true },
 			});
-			let info = infoOf(sandbox);
-			const deadline = now() + readyTimeoutMs;
-			while (info?.status === "pending") {
-				if (now() >= deadline)
-					throw new SessionNotReadyError({
-						sandbox: name,
-						sessionId: info.sessionId,
-					});
-				await sleep(READY_POLL_MS);
-				info = infoOf(await Sandbox.get({ name, resume: false }));
+			return awaitRunning(name, sandbox);
+		},
+		async forkFrom(source, name, create) {
+			const common = {
+				name,
+				persistent: false,
+				timeout: create.timeoutMs,
+				networkPolicy: create.networkPolicy,
+			};
+			let sandbox: Sandbox;
+			try {
+				sandbox = await Sandbox.fork({
+					sourceSandbox: source,
+					...common,
+					env: {},
+					ports: [],
+					tags: {},
+					mounts: {},
+					credentials: {},
+				});
+			} catch (error) {
+				if (!isNotFound(error)) throw error;
+				sandbox = await Sandbox.create({
+					...common,
+					...(create.image === undefined ? {} : { image: create.image }),
+				});
 			}
-			if (info?.status !== "running")
-				throw new Error(`sandbox ${name} did not resume`);
-			return info;
+			try {
+				return await awaitRunning(name, sandbox);
+			} catch (error) {
+				try {
+					await sandbox.stop();
+				} catch (stopError) {
+					console.error("could not stop a sandbox that never became ready", {
+						sandbox: name,
+						error: stopError instanceof Error ? stopError.name : "Error",
+					});
+				}
+				throw error;
+			}
 		},
 		async currentSession(name) {
 			try {
