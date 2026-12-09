@@ -325,6 +325,23 @@ describe("acquireUntrustedSlot failure handling", () => {
 		expect(permits(h)).toBe(1);
 	});
 
+	it("still frees the permit and throws the original error when deleting the run record fails", async () => {
+		const h = withUntrusted(1);
+		vi.spyOn(h.client, "forkFrom").mockRejectedValueOnce(new Error("boom"));
+		vi.spyOn(h.kv, "del").mockRejectedValueOnce(new TypeError("del down"));
+		const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+
+		const failure = await h.backend
+			.acquireUntrustedSlot(untrusted("u1"))
+			.catch((error: unknown) => error);
+
+		expect(failure).toBeInstanceOf(Error);
+		expect((failure as Error).message).toBe("boom");
+		expect((failure as Error).cause).toBeInstanceOf(TypeError);
+		expect(permits(h)).toBe(0);
+		expect(logged).toHaveBeenCalled();
+	});
+
 	it("cleans the forked filesystem first, and discards the sandbox when cleanup fails", async () => {
 		const ok = withUntrusted();
 		const slot = await ok.backend.acquireUntrustedSlot(untrusted("u1"));

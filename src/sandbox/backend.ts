@@ -888,8 +888,20 @@ export class SandboxBackend {
 			return slot;
 		} catch (error) {
 			await this.discardByName(name, input.runId, error);
-			await this.deps.kv.del(slotKey(input.runId));
-			await this.untrustedPermits.release(input.runId);
+			for (const cleanup of [
+				() => this.deps.kv.del(slotKey(input.runId)),
+				() => this.untrustedPermits.release(input.runId),
+			])
+				try {
+					await cleanup();
+				} catch (cleanupError) {
+					console.error("untrusted admission cleanup failed", {
+						runId: input.runId,
+						error: cleanupError instanceof Error ? cleanupError.name : "Error",
+					});
+					if (error instanceof Error && error.cause === undefined)
+						error.cause = cleanupError;
+				}
 			throw error;
 		}
 	}
