@@ -1198,6 +1198,7 @@ export async function runScheduledReview(
 		});
 		return diffOnly();
 	}
+	let fallbackStatus: "reviewed" | "superseded" = "reviewed";
 	let deps: SandboxReviewDeps | null;
 	try {
 		const { buildSandboxReviewDeps } = await import("./sandbox/wiring.js");
@@ -1215,7 +1216,10 @@ export async function runScheduledReview(
 					repo: message.repo,
 					reviewer: config.reviewer,
 				}),
-			diffOnly: async () => (await diffOnly()).status,
+			diffOnly: async () => {
+				fallbackStatus = (await diffOnly()).status;
+				return fallbackStatus;
+			},
 			requestStartedAtMs,
 		});
 		if (deps) await primePrices({ kv });
@@ -1229,6 +1233,7 @@ export async function runScheduledReview(
 	if (!deps) return diffOnly();
 	const { runSandboxReview } = await import("./sandbox/run-sandbox-review.js");
 	const outcome = await runSandboxReview(deps, message);
+	if (outcome === "fallback") return { status: fallbackStatus };
 	return { status: outcome === "superseded" ? "superseded" : "reviewed" };
 }
 

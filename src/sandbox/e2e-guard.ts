@@ -1,3 +1,6 @@
+import { providerKeySpec } from "../config/env.js";
+import { PROVIDER_NAMES, type ProviderName } from "../providers/names.js";
+
 type Env = Record<string, string | undefined>;
 
 export type E2eCheck = { ok: true } | { ok: false; problems: string[] };
@@ -22,7 +25,21 @@ export function parseTarget(
 }
 
 const has = (env: Env, name: string) => Boolean(env[name]?.trim());
-const PROVIDER_KEY = /(^|_)(ANTHROPIC|OPENAI|GOOGLE_GENERATIVE_AI)_API_KEY$/;
+const REVIEWER_PROVIDER: Record<string, ProviderName> = {
+	claude: "anthropic",
+	openai: "openai",
+	codex: "openai",
+};
+
+/** The environment names that can hold the selected reviewer's provider key. */
+function providerKeyNames(reviewer: string): string[] {
+	const provider = REVIEWER_PROVIDER[reviewer];
+	const providers = provider ? [provider] : PROVIDER_NAMES;
+	return providers.flatMap((name) => {
+		const spec = providerKeySpec(name);
+		return [spec.envName, ...spec.aliases.map((alias) => alias.name)];
+	});
+}
 
 /**
  * Decides whether the end-to-end script may touch Vercel. It needs the explicit
@@ -47,10 +64,11 @@ export function checkE2eEnv(env: Env): E2eCheck {
 		problems.push(
 			"CI is set: refusing to spend money from CI; set SANDBOX_E2E_ALLOW_CI=1 to override",
 		);
-	if (
-		!Object.keys(env).some((name) => PROVIDER_KEY.test(name) && has(env, name))
-	)
-		problems.push("set a model provider key such as ANTHROPIC_API_KEY");
+	const keyNames = providerKeyNames(
+		env.SANDBOX_E2E_REVIEWER?.trim() || "claude",
+	);
+	if (!keyNames.some((name) => has(env, name)))
+		problems.push(`set the model provider key: ${keyNames.join(" or ")}`);
 	if (!parseTarget(env.SANDBOX_E2E_PR ?? ""))
 		problems.push(
 			"set SANDBOX_E2E_PR=owner/repo#number to a PR on a small repo",

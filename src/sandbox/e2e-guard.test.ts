@@ -48,8 +48,20 @@ describe("checkE2eEnv", () => {
 	});
 
 	it("names every missing input", () => {
-		const result = checkE2eEnv({ SANDBOX_E2E: "1" });
-		expect(result.ok === false && result.problems.length).toBeGreaterThan(3);
+		const problems = problemsOf({ SANDBOX_E2E: "1" });
+		expect(problems).toEqual(
+			expect.arrayContaining([
+				expect.stringContaining("Vercel auth is missing"),
+				expect.stringContaining("ANTHROPIC_API_KEY"),
+				expect.stringContaining("SANDBOX_E2E_PR=owner/repo#number"),
+				"set SANDBOX_E2E_SENDER",
+				"set RUNNER_IMAGE",
+				"set JOB_BUNDLE_PATH",
+				"set KV_REST_API_URL",
+				"set KV_REST_API_TOKEN",
+			]),
+		);
+		expect(problems).toHaveLength(8);
 	});
 });
 
@@ -117,10 +129,31 @@ describe("checkE2eEnv refusals", () => {
 		expect(problemsOf({ ...ready, [name]: "  " })).toContain(`set ${name}`);
 	});
 
-	it("needs a model provider key", () => {
+	it("needs the provider key of the selected reviewer and names it", () => {
 		const { ANTHROPIC_API_KEY: _drop, ...rest } = ready;
-		expect(problemsOf(rest).join(" ")).toMatch(/provider key/);
-		expect(problemsOf({ ...rest, OPENAI_API_KEY: "k" })).toEqual([]);
+		expect(problemsOf(rest)).toEqual([
+			expect.stringContaining("ANTHROPIC_API_KEY"),
+		]);
+		expect(problemsOf({ ...rest, OPENAI_API_KEY: "k" })).toEqual([
+			expect.stringContaining("ANTHROPIC_API_KEY"),
+		]);
+		expect(
+			problemsOf({
+				...rest,
+				SANDBOX_E2E_REVIEWER: "codex",
+				OPENAI_API_KEY: "k",
+			}),
+		).toEqual([]);
+		expect(problemsOf({ ...ready, SANDBOX_E2E_REVIEWER: "openai" })).toEqual([
+			expect.stringContaining("OPENAI_API_KEY"),
+		]);
+	});
+
+	it("accepts the derived provider key name", () => {
+		const { ANTHROPIC_API_KEY: _drop, ...rest } = ready;
+		expect(
+			problemsOf({ ...rest, AI_REVIEW_PROVIDERS__ANTHROPIC__API_KEY: "k" }),
+		).toEqual([]);
 	});
 
 	it("refuses under CI unless explicitly allowed", () => {
@@ -145,6 +178,24 @@ describe("the e2e script", () => {
 
 			expect(run.status).toBe(2);
 			expect(run.stderr).toContain("did not run");
+			expect(run.stdout).not.toContain("starting");
+		},
+	);
+
+	it.skipIf(!hasBun)(
+		"exits non-zero on a missing job bundle before any review is posted",
+		() => {
+			const run = spawnSync("bun", [script], {
+				env: {
+					PATH: process.env.PATH ?? "",
+					...ready,
+					JOB_BUNDLE_PATH: "/nonexistent/job-abc123.mjs",
+				},
+				encoding: "utf8",
+			});
+
+			expect(run.status).toBe(2);
+			expect(run.stderr).toContain("job-abc123.mjs");
 			expect(run.stdout).not.toContain("starting");
 		},
 	);

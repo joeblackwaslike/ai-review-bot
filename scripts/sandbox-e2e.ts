@@ -13,6 +13,15 @@ const target = parseTarget(process.env.SANDBOX_E2E_PR ?? "");
 const sender = process.env.SANDBOX_E2E_SENDER;
 if (!target || !sender) throw new Error("unreachable: the guard checked both");
 
+const { jobBundle } = await import("../src/sandbox/job-bundle.js");
+
+if (!jobBundle("/", process.env)) {
+	console.error(
+		`sandbox:e2e did not run: JOB_BUNDLE_PATH (${process.env.JOB_BUNDLE_PATH}) is not an existing job-<hash>.mjs bundle, so the run would fall back and post a diff-only review`,
+	);
+	process.exit(2);
+}
+
 const { REVIEWER_TUNING } = await import("../src/reviewer-tuning.js");
 const { getReviewerGitHubApp, runScheduledReview } = await import(
 	"../src/github-app.js"

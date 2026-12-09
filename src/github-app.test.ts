@@ -2325,6 +2325,34 @@ describe("runScheduledReview", () => {
 			expect(sandboxMocks.run).not.toHaveBeenCalled();
 		});
 
+		it("reports the diff-only status when the sandbox falls back", async () => {
+			const octokit = pullOctokit();
+			octokit.request.mockImplementation(async () => ({
+				data: {
+					draft: false,
+					head: { sha: "MOVED" },
+					additions: 0,
+					deletions: 0,
+					changed_files: 0,
+					title: "t",
+					body: null,
+				},
+			}));
+			sandboxMocks.run.mockImplementation(async () => {
+				const deps = sandboxMocks.buildDeps.mock.calls[0]?.[0];
+				await deps.diffOnly();
+				return "fallback";
+			});
+
+			const result = await runScheduledReview(
+				{ ...message, headSha: SAME },
+				appOf(octokit),
+				config,
+			);
+
+			expect(result).toEqual({ status: "superseded" });
+		});
+
 		it("runs diff-only when building the sandbox dependencies throws", async () => {
 			sandboxMocks.buildDeps.mockImplementation(() => {
 				throw new Error("sandbox client unavailable");
