@@ -11,7 +11,12 @@ import {
 } from "./client.js";
 import { jobProcessAlive } from "./sbx-state.js";
 
-const sdk = vi.hoisted(() => ({ get: vi.fn(), getOrCreate: vi.fn() }));
+const sdk = vi.hoisted(() => ({
+	get: vi.fn(),
+	getOrCreate: vi.fn(),
+	fork: vi.fn(),
+	create: vi.fn(),
+}));
 
 vi.mock("@vercel/sandbox", () => {
 	class APIError extends Error {
@@ -19,7 +24,15 @@ vi.mock("@vercel/sandbox", () => {
 			super("api error");
 		}
 	}
-	return { APIError, Sandbox: { get: sdk.get, getOrCreate: sdk.getOrCreate } };
+	return {
+		APIError,
+		Sandbox: {
+			get: sdk.get,
+			getOrCreate: sdk.getOrCreate,
+			fork: sdk.fork,
+			create: sdk.create,
+		},
+	};
 });
 
 const { APIError } = await import("@vercel/sandbox");
@@ -69,6 +82,8 @@ const sandboxOf = (current: ReturnType<typeof session>) => ({
 beforeEach(() => {
 	sdk.get.mockReset();
 	sdk.getOrCreate.mockReset();
+	sdk.fork.mockReset();
+	sdk.create.mockReset();
 });
 
 const T1 = "Mon Dec  7 22:38:37 2026";
@@ -215,6 +230,68 @@ describe("getOrCreate", () => {
 		await expect(
 			createVercelSandboxClient().getOrCreate("rb-1", { timeoutMs: 1 }),
 		).rejects.toThrow("did not resume");
+	});
+});
+
+describe("forkFrom", () => {
+	it("forks the source's snapshot into a non-persistent sandbox with the given policy", async () => {
+		sdk.fork.mockResolvedValue({
+			name: "ub-r1",
+			currentSession: () => session(),
+		});
+
+		const info = await createVercelSandboxClient().forkFrom("rb-1", "ub-r1", {
+			timeoutMs: 5000,
+			networkPolicy: "deny-all",
+		});
+
+		expect(info).toEqual({
+			sandbox: "ub-r1",
+			sessionId: "s1",
+			status: "running",
+		});
+		expect(sdk.fork).toHaveBeenCalledWith({
+			sourceSandbox: "rb-1",
+			name: "ub-r1",
+			persistent: false,
+			timeout: 5000,
+			networkPolicy: "deny-all",
+		});
+		expect(sdk.create).not.toHaveBeenCalled();
+	});
+
+	it("creates a cold non-persistent sandbox from the image when the source does not exist", async () => {
+		sdk.fork.mockRejectedValue(new APIError({ status: 404 } as never));
+		sdk.create.mockResolvedValue({
+			name: "ub-r1",
+			currentSession: () => session(),
+		});
+
+		await createVercelSandboxClient().forkFrom("rb-1", "ub-r1", {
+			timeoutMs: 5000,
+			image: "img",
+			networkPolicy: "deny-all",
+		});
+
+		expect(sdk.create).toHaveBeenCalledWith({
+			name: "ub-r1",
+			persistent: false,
+			timeout: 5000,
+			image: "img",
+			networkPolicy: "deny-all",
+		});
+	});
+
+	it("does not fall back to a cold sandbox on any other failure", async () => {
+		sdk.fork.mockRejectedValue(new APIError({ status: 500 } as never));
+
+		await expect(
+			createVercelSandboxClient().forkFrom("rb-1", "ub-r1", {
+				timeoutMs: 5000,
+				networkPolicy: "deny-all",
+			}),
+		).rejects.toBeInstanceOf(APIError);
+		expect(sdk.create).not.toHaveBeenCalled();
 	});
 });
 

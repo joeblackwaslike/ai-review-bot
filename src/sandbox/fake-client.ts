@@ -34,6 +34,8 @@ export type LaunchMode = "normal" | "errorFile" | "silentFailure";
 export interface FakeSandboxClient extends SandboxClient {
 	sessionsCreated(name: string): number;
 	stopCalls(): string[];
+	/** Every `forkFrom` call, in order. */
+	forks(): { source: string; name: string }[];
 	/** The platform ends the session (timeout or crash) without the orchestrator asking. */
 	endSession(name: string): void;
 	killProcessesMatching(name: string, token: string): void;
@@ -99,6 +101,7 @@ const bytesOf = (content: string | Uint8Array) =>
 export function createFakeSandboxClient(): FakeSandboxClient {
 	const sandboxes = new Map<string, FakeSandbox>();
 	const stops: string[] = [];
+	const forks: { source: string; name: string }[] = [];
 	const log: CommandSpec[] = [];
 	const failures = new Map<string, { exitCode: number; stderr: string }>();
 	let listFailure: Error | null = null;
@@ -341,6 +344,23 @@ export function createFakeSandboxClient(): FakeSandboxClient {
 			else policies.set(name, creation);
 			return newSession(name, sandbox);
 		},
+		async forkFrom(source, name, options) {
+			pending.delete(name);
+			const origin = sandboxes.get(source);
+			const copy: FakeSandbox = {
+				sessions: [],
+				files: new Map(origin?.files),
+				processes: [],
+				pendingFiles: [],
+				deferredLaunches: [],
+				nextPid: 100,
+			};
+			sandboxes.set(name, copy);
+			policies.set(name, options.networkPolicy);
+			forks.push({ source, name });
+			return newSession(name, copy);
+		},
+		forks: () => [...forks],
 		async currentSession(name) {
 			const sandbox = sandboxes.get(name);
 			const session = sandbox && current(sandbox);
