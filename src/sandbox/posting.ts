@@ -1,5 +1,10 @@
 import { isDeepStrictEqual } from "node:util";
-import type { Lease, RunRecord, RunStore } from "./run-store.js";
+import {
+	type Lease,
+	LeaseConflictError,
+	type RunRecord,
+	type RunStore,
+} from "./run-store.js";
 import { type StoredSubmission, storedSubmissionSchema } from "./submission.js";
 
 export type { StoredSubmission } from "./submission.js";
@@ -372,8 +377,7 @@ export async function postWithState(
 		lookupDeadline: undefined,
 		rescanScheduledFor,
 	});
-	if (!(await store.renewLease(lease)))
-		throw new Error(`lease lost for run ${runId}`);
+	if (!(await store.renewLease(lease))) throw new LeaseConflictError(runId);
 	emit({ type: "review_post_attempt", runId });
 
 	let created: unknown;

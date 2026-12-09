@@ -15,6 +15,7 @@ import { lookupPrice } from "../pricing.js";
 import type { AgentStageContext, AgentStageResult } from "../review.js";
 import type { ToolSession } from "../reviewer-tools/checkout-env.js";
 import { main } from "./main.js";
+import { PLACEHOLDER_KEY } from "./placeholder-keys.js";
 import { FindingsFileSchema, JobStatusSchema } from "./protocol.js";
 import { stagePricing, stageSource } from "./stage-fixture.js";
 import { toAgentStageInput } from "./stage-input.js";
@@ -184,6 +185,27 @@ describe("main", () => {
 			"input.json",
 			"status.json",
 		]);
+	});
+
+	it("seeds placeholder provider keys before the agent stage runs", async () => {
+		await writeInput(input());
+		const before = process.env.ANTHROPIC_API_KEY;
+		delete process.env.ANTHROPIC_API_KEY;
+		let seen: string | undefined;
+
+		try {
+			await main(jobDir, root, {
+				runStage: async () => {
+					seen = process.env.ANTHROPIC_API_KEY;
+					return reviewed;
+				},
+			});
+		} finally {
+			if (before === undefined) delete process.env.ANTHROPIC_API_KEY;
+			else process.env.ANTHROPIC_API_KEY = before;
+		}
+
+		expect(seen).toBe(PLACEHOLDER_KEY);
 	});
 
 	it("publishes findings.json before status.json reports done", async () => {

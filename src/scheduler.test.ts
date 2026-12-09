@@ -232,3 +232,15 @@ describe("run identity", () => {
 		);
 	});
 });
+
+describe("scheduleReview dedupe override", () => {
+	it("publishes with the given dedupe id instead of the per-commit one", async () => {
+		publishJSON.mockResolvedValueOnce({ messageId: "m2" });
+
+		await scheduleReview(cfg, msg, 15, { dedupeId: "run1-re-9" });
+
+		expect(publishJSON).toHaveBeenCalledWith(
+			expect.objectContaining({ deduplicationId: "run1-re-9", delay: 15 }),
+		);
+	});
+});

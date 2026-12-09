@@ -163,6 +163,21 @@ export type SandboxEvent =
 	  }
 	| { type: "job_start"; runId: string; sandbox: string }
 	| { type: "job_end"; runId: string; sandbox: string }
+	| {
+			type: "job_poll";
+			runId: string;
+			sandbox: string;
+			state: "running" | "done" | "failed";
+			elapsedMs: number;
+	  }
+	| { type: "sandbox_fallback"; runId: string; sandbox: string; reason: string }
+	| {
+			type: "sandbox_findings_rejected";
+			runId: string;
+			sandbox: string;
+			reason?: string;
+			rejected: number;
+	  }
 	| { type: "run_record_corrupt"; runId: string }
 	| { type: "sandbox_policy_job_dropped"; runId: string; sandbox: string }
 	| { type: "sandbox_extend_failed"; runId: string; errorName: string }
@@ -732,6 +747,16 @@ export class SandboxBackend {
 			throw error;
 		}
 		return slot;
+	}
+
+	/** The slot and job a run left in Redis, or null when there is none or it cannot
+	 * be read. A retry uses it to cancel and release a run it will not resume. */
+	async recoverRun(
+		runId: string,
+	): Promise<{ slot: SlotRecord; job?: JobRecord } | null> {
+		assertRunId(runId);
+		const run = await this.loadRun(runId);
+		return run ? { slot: run.slot, ...(run.job && { job: run.job }) } : null;
 	}
 
 	/** Admits the run to its repo's sandbox, creating or resuming it. Returns the

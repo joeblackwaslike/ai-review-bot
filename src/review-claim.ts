@@ -54,3 +54,14 @@ export async function releaseReviewClaim(
 ): Promise<boolean> {
 	return (await kv.eval(CLAIM_RELEASE, [key], [runId])) === 1;
 }
+
+/** The per-commit claim key shared by the diff-only and sandbox review paths. */
+export function reviewClaimKey(
+	provider: string,
+	owner: string,
+	repo: string,
+	pullNumber: number,
+	headSha: string,
+): string {
+	return `review-claim:${provider}:${owner}/${repo}#${pullNumber}@${headSha}`;
+}

@@ -18,6 +18,7 @@ import { layoutFor } from "../materialize/paths.js";
 import { setPriceTable } from "../pricing.js";
 import { type AgentStageResult, runReviewAgents } from "../review.js";
 import type { ToolSession } from "../reviewer-tools/checkout-env.js";
+import { seedPlaceholderKeys } from "./placeholder-keys.js";
 import {
 	AGENT_NAME,
 	FindingSchema,
@@ -164,6 +165,7 @@ async function runJob(
 	runStage: typeof runReviewAgents,
 ): Promise<FindingsFile> {
 	setPriceTable(input.stage.pricing);
+	seedPlaceholderKeys(process.env);
 	const ctx = await cacheContextFor(input);
 	const toolSessions: ToolSession[] = [];
 	const context = rebuildAgentStageContext(input.stage, {
