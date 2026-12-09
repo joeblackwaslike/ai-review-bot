@@ -91,7 +91,7 @@ Rules:
 - Create a **non-persistent** sandbox (`persistent: false`) from the latest snapshot of `rb-<REPO_ID>`. It starts warm (as of the last stop), and nothing it writes survives, so an untrusted PR can't poison the repo's caches for later runs.
 - Run the resume cleanup, then use `wt-0` (it's a private copy). No lease or job registration is needed.
 - If the repo has no snapshot yet, create it from the image and cold-bootstrap inside it.
-- Global concurrency cap: `sem:untrusted` (a Redis counting semaphore, for example 10). Runs beyond the cap queue, so a flood of fork PRs can't turn into a cost denial of service.
+- Global concurrency cap: `sem:untrusted` (a Redis counting semaphore, for example 10). Runs beyond the cap fail fast (`UntrustedCapacityError`) and fall back to the diff-only review, so a flood of fork PRs can't turn into a cost denial of service. Permits are scored by expiry, so a holder that crashes frees its permit after `sessionTimeoutMs + jobBudgetSeconds*1000 + 60s`; the heartbeat and a re-entering run refresh it. The sandbox is created by forking `rb-<REPO_ID>`, which copies the source's config except what the fork overrides (non-persistent, `deny-all` network policy, and empty `env`, `ports`, `tags`, `mounts` and `credentials`), then runs the resume cleanup under `deny-all` before anything else. If cleanup fails the sandbox is discarded and the run goes diff-only.
 - Discard the sandbox in the compensation step, including on failure or cancellation.
 
 **Running the job**
