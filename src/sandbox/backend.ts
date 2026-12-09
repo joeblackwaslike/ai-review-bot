@@ -44,6 +44,7 @@ import {
 	unlock,
 	writeSbx,
 } from "./sbx-state.js";
+import { CountingSemaphore } from "./semaphore.js";
 
 const SLOT_TTL_SECONDS = 24 * 60 * 60;
 const ROTATE_AFTER_MS = 23 * 60 * 60_000;
@@ -216,12 +217,30 @@ export interface BackendDeps {
 	killGraceMs?: number;
 	launchWaitMs?: number;
 	pidWaitMs?: number;
+	/** Present only where untrusted-author runs may use a throwaway sandbox. `limit` caps how many run at once. Production wiring leaves it unset. */
+	untrusted?: { limit?: number };
 }
 
 export class SandboxBusyError extends Error {
 	constructor(sandbox: string, options?: ErrorOptions) {
 		super(`sandbox ${sandbox} is busy`, options);
 		this.name = "SandboxBusyError";
+	}
+}
+
+/** The untrusted path is not enabled for this backend. */
+export class UntrustedDisabledError extends Error {
+	constructor() {
+		super("untrusted sandbox runs are not enabled");
+		this.name = "UntrustedDisabledError";
+	}
+}
+
+/** Every untrusted permit is taken. The caller falls back to the diff-only review. */
+export class UntrustedCapacityError extends Error {
+	constructor() {
+		super("no untrusted sandbox capacity");
+		this.name = "UntrustedCapacityError";
 	}
 }
 
@@ -259,6 +278,10 @@ type StoredRun = z.infer<typeof storedRunSchema>;
 
 const releasedKey = (runId: string) => `run-released:${runId}`;
 export const sandboxNameOf = (repoId: number) => `rb-${repoId}`;
+export const untrustedNameOf = (runId: string) => `ub-${runId}`;
+export const UNTRUSTED_SEMAPHORE_KEY = "sem:untrusted";
+const DEFAULT_UNTRUSTED_LIMIT = 10;
+const PERMIT_MARGIN_MS = 60_000;
 const refOf = (slot: SlotRecord): SessionRef => ({
 	sandbox: slot.sandbox,
 	sessionId: slot.sessionId,
@@ -295,9 +318,17 @@ const sha256 = (bytes: Uint8Array) =>
  * re-enter with the same run id after a crash at any point. */
 export class SandboxBackend {
 	private readonly policy: PolicyManager;
+	private readonly untrustedPermits: CountingSemaphore;
 
 	constructor(private readonly deps: BackendDeps) {
 		this.policy = new PolicyManager(deps.policy, deps.client, deps.clock);
+		this.untrustedPermits = new CountingSemaphore(deps.kv, {
+			key: UNTRUSTED_SEMAPHORE_KEY,
+			limit: deps.untrusted?.limit ?? DEFAULT_UNTRUSTED_LIMIT,
+			ttlMs:
+				deps.sessionTimeoutMs + deps.jobBudgetSeconds * 1000 + PERMIT_MARGIN_MS,
+			clock: deps.clock,
+		});
 	}
 
 	private get waitMs() {
@@ -784,6 +815,99 @@ export class SandboxBackend {
 		return slot;
 	}
 
+	/** Admits an untrusted run to its own throwaway sandbox, forked from the repo's
+	 * latest snapshot with no network, never the repo's persistent one. A permit from
+	 * the `sem:untrusted` semaphore bounds how many exist; when none is free it throws
+	 * UntrustedCapacityError. Returns the existing slot when the run already has one.
+	 * Throws UntrustedDisabledError unless the backend was given `untrusted`. */
+	async acquireUntrustedSlot(input: RunInput): Promise<SlotRecord> {
+		assertRunId(input.runId);
+		assertRepoId(input.repoId);
+		if (input.trust !== "untrusted")
+			throw new Error("acquireUntrustedSlot serves untrusted runs only");
+		if (!this.deps.untrusted) throw new UntrustedDisabledError();
+		await this.assertNotReleased(input.runId);
+		const existing = await this.loadRun(input.runId);
+		if (existing) {
+			if (!existing.slot.ephemeral)
+				throw new Error("run already holds a persistent sandbox slot");
+			if (await this.sessionIsLive(existing.slot)) return existing.slot;
+			throw new SessionEndedError(refOf(existing.slot));
+		}
+		const { client, clock, root, image, sessionTimeoutMs } = this.deps;
+		if (!(await this.untrustedPermits.acquire(input.runId)))
+			throw new UntrustedCapacityError();
+		const started = clock();
+		let session: SessionRef | undefined;
+		try {
+			const info = await client.forkFrom(
+				sandboxNameOf(input.repoId),
+				untrustedNameOf(input.runId),
+				{
+					timeoutMs: sessionTimeoutMs,
+					networkPolicy: "deny-all",
+					...(image === undefined ? {} : { image }),
+				},
+			);
+			session = info;
+			const slot: SlotRecord = {
+				runId: input.runId,
+				repoId: input.repoId,
+				sandbox: info.sandbox,
+				sessionId: info.sessionId,
+				worktree: `${root}/wt/${input.repoId}`,
+				ephemeral: true,
+				repoName: input.repo,
+				providers: input.providers,
+			};
+			await this.saveRun({ slot });
+			await this.assertNotReleased(input.runId);
+			await this.emit({
+				type: "sandbox_acquire",
+				runId: input.runId,
+				sandbox: slot.sandbox,
+				durationMs: clock() - started,
+			});
+			return slot;
+		} catch (error) {
+			if (session === undefined) {
+				await this.untrustedPermits.release(input.runId);
+				throw error;
+			}
+			try {
+				await this.discard(session);
+				await this.deps.kv.del(slotKey(input.runId));
+				await this.untrustedPermits.release(input.runId);
+			} catch (discardError) {
+				if (error instanceof Error && error.cause === undefined)
+					error.cause = discardError;
+			}
+			throw error;
+		}
+	}
+
+	/** Stops a sandbox for good. A session that is already gone counts as discarded. */
+	private async discard(ref: SessionRef) {
+		try {
+			await this.deps.client.stop(ref);
+		} catch (error) {
+			if (!(error instanceof SessionEndedError)) throw error;
+		}
+	}
+
+	private async releaseUntrusted(slot: SlotRecord) {
+		const { kv } = this.deps;
+		await kv.set(releasedKey(slot.runId), "1", SLOT_TTL_SECONDS);
+		await this.discard(refOf(slot));
+		await this.untrustedPermits.release(slot.runId);
+		await kv.del(slotKey(slot.runId));
+		await this.emit({
+			type: "job_end",
+			runId: slot.runId,
+			sandbox: slot.sandbox,
+		});
+	}
+
 	private async sessionIsLive(slot: SlotRecord) {
 		const current = await this.deps.client.currentSession(slot.sandbox);
 		return (
@@ -1088,9 +1212,15 @@ export class SandboxBackend {
 		const { kv, client, clock } = this.deps;
 		const now = clock();
 		if (await this.isReleased(job.runId)) return;
-		await kv.zadd(jobsKey(job.slot.sandbox), Math.floor(now / 1000), job.runId);
+		if (!job.slot.ephemeral)
+			await kv.zadd(
+				jobsKey(job.slot.sandbox),
+				Math.floor(now / 1000),
+				job.runId,
+			);
 		if (await this.isReleased(job.runId)) {
-			await kv.zrem(jobsKey(job.slot.sandbox), job.runId);
+			if (!job.slot.ephemeral)
+				await kv.zrem(jobsKey(job.slot.sandbox), job.runId);
 			return;
 		}
 		const before = await this.loadRun(job.runId);
@@ -1286,6 +1416,7 @@ export class SandboxBackend {
 	/** Drops the cancelled run from the job set and marks its session draining, so
 	 * the next admission or sweep rotates the session once no other run is live. */
 	private async drainAfterCancel(job: JobRecord) {
+		if (job.slot.ephemeral) return;
 		const { kv, clock } = this.deps;
 		const { sandbox } = job.slot;
 		let policyError: unknown;
@@ -1399,6 +1530,7 @@ export class SandboxBackend {
 	 * `last_job_end`. Safe to call again. */
 	async releaseSlot(slot: SlotRecord): Promise<void> {
 		assertRunId(slot.runId);
+		if (slot.ephemeral) return this.releaseUntrusted(slot);
 		const { kv, clock } = this.deps;
 		await kv.set(releasedKey(slot.runId), "1", SLOT_TTL_SECONDS);
 		const run = await this.loadRun(slot.runId);
