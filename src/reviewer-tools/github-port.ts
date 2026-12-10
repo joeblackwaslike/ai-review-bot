@@ -107,6 +107,7 @@ interface ClosingIssuesResponse {
 					title: string;
 					body?: string | null;
 					labels?: { nodes: RawLabel[] };
+					repository?: { nameWithOwner?: string };
 				}>;
 			};
 		};
@@ -117,7 +118,7 @@ const CLOSING_ISSUES_QUERY = `query($owner: String!, $repo: String!, $number: In
   repository(owner: $owner, name: $repo) {
     pullRequest(number: $number) {
       closingIssuesReferences(first: 5) {
-        nodes { number title body labels(first: 10) { nodes { name } } }
+        nodes { number title body labels(first: 10) { nodes { name } } repository { nameWithOwner } }
       }
     }
   }
@@ -135,6 +136,16 @@ function labelNames(labels: Array<string | RawLabel> | undefined): string[] {
 		const name = typeof l === "string" ? l : l.name;
 		return name ? [name] : [];
 	});
+}
+
+const DETAIL_CHARS = 200;
+
+/** The HTTP status and message of a failed GitHub call, nothing else: request headers and tokens stay out. */
+export function describePortError(err: unknown): string {
+	const message = err instanceof Error ? err.message : String(err);
+	const status = (err as { status?: unknown } | null)?.status;
+	const prefix = typeof status === "number" ? `${status} ` : "";
+	return `${prefix}${message}`.slice(0, DETAIL_CHARS);
 }
 
 export function octokitGithubPort(
@@ -177,15 +188,16 @@ export function octokitGithubPort(
 				CLOSING_ISSUES_QUERY,
 				{ owner, repo, number: prNumber },
 			);
-			return data.repository.pullRequest.closingIssuesReferences.nodes.map(
-				(n) => ({
+			const here = `${owner}/${repo}`.toLowerCase();
+			return data.repository.pullRequest.closingIssuesReferences.nodes
+				.filter((n) => n.repository?.nameWithOwner?.toLowerCase() === here)
+				.map((n) => ({
 					kind: "closing_issue" as const,
 					ref: `#${n.number}`,
 					title: n.title,
 					body: n.body ?? "",
 					labels: labelNames(n.labels?.nodes),
-				}),
-			);
+				}));
 		},
 		async issue(ref) {
 			const match = ISSUE_REF.exec(ref);

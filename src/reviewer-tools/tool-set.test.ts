@@ -1048,6 +1048,37 @@ describe("GithubPort tools registration", () => {
 		expect(items[0]?.acceptance[0]?.text).toBe("works");
 	});
 
+	it("does not answer a ci_results timeout as a warming-up base call", async () => {
+		const slow: GithubPort = {
+			...github,
+			checkRuns: () => new Promise(() => undefined),
+		};
+		const set = await setup({}, { github: slow, pr, toolTimeoutMs: 20 });
+		expect((await call(set, "ci_results", {})).error).toBe("timeout");
+	});
+
+	it("passes swallowed port failures to onToolError", async () => {
+		const seen: { tool: string; detail?: string }[] = [];
+		const failing: GithubPort = {
+			...github,
+			checkRuns: async () => {
+				throw Object.assign(new Error("denied"), { status: 403 });
+			},
+		};
+		const set = await setup(
+			{},
+			{
+				github: failing,
+				pr,
+				onToolError: (i: { tool: string; detail?: string }) => seen.push(i),
+			},
+		);
+		await call(set, "ci_results", {});
+		expect(seen).toEqual([
+			expect.objectContaining({ tool: "ci_results", detail: "403 denied" }),
+		]);
+	});
+
 	it("reports an unavailable result, not an error, when the port fails", async () => {
 		const failing: GithubPort = {
 			...github,

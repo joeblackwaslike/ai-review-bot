@@ -247,6 +247,10 @@ function returnedLocations(
 	return out;
 }
 
+function isBaseCall(name: ToolName, input: unknown): boolean {
+	return name !== "ci_results" && (input as { ref?: unknown }).ref === "base";
+}
+
 function hasCheckout(ws: Workspace): boolean {
 	return ws.headRoot !== "";
 }
@@ -318,9 +322,15 @@ export function createReviewerTools(env: ToolEnv): {
 				: toolError("bad_args", "tool not available"),
 		agent_instructions: (input: { paths: string[] }, signal) =>
 			runAgentInstructions(blobs(), input.paths, signal, env.git),
-		ci_results: async (input: { ref?: string }) =>
+		ci_results: async (input: { ref?: string }, signal) =>
 			env.github && env.pr
-				? runCiResults(env.github, input, env.pr.headSha)
+				? runCiResults(
+						env.github,
+						input,
+						env.pr.headSha,
+						signal,
+						swallowed("ci_results"),
+					)
 				: toolError("bad_args", "tool not available"),
 		linked_work_item: async (_input, signal) =>
 			env.github && env.pr
@@ -329,12 +339,16 @@ export function createReviewerTools(env: ToolEnv): {
 						pr: env.pr,
 						blobs: blobs(),
 						signal,
+						report: swallowed("linked_work_item"),
 					})
 				: toolError("bad_args", "tool not available"),
 	};
 
 	const apiReady = (): boolean =>
 		env.github !== undefined && env.pr !== undefined;
+
+	const swallowed = (tool: string) => (detail: string) =>
+		reportToolError(tool, toolError("tool_failed", `${tool} failed`, detail));
 
 	function offered(name: ToolName, ready: Readiness): boolean {
 		if (!hasCheckout(env.ws)) return name === "read_file" && ready.files;
@@ -370,7 +384,7 @@ export function createReviewerTools(env: ToolEnv): {
 		const timedOut = new Promise<ToolError>((resolve) => {
 			timer = setTimeout(() => {
 				controller.abort();
-				const onBase = (input as { ref?: unknown }).ref === "base";
+				const onBase = isBaseCall(name, input);
 				resolve(
 					onBase
 						? toolError(
@@ -439,7 +453,7 @@ export function createReviewerTools(env: ToolEnv): {
 			callSignal.throwIfAborted();
 			used += 1;
 			result = await guarded(name, input, callSignal, ctx);
-			const onBase = (input as { ref?: unknown }).ref === "base";
+			const onBase = isBaseCall(name, input);
 			if (
 				isToolError(result) &&
 				(result.error === "warming_up" ||

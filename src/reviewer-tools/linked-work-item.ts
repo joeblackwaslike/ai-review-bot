@@ -1,21 +1,23 @@
 import { cutBytes } from "./agent-instructions.js";
-import type {
-	GithubPort,
-	IssueKind,
-	IssueSummary,
-	PrInfo,
+import {
+	describePortError,
+	type GithubPort,
+	type IssueKind,
+	type IssueSummary,
+	type PrInfo,
 } from "./github-port.js";
 import { normalizeRepoPath } from "./paths.js";
 import type { BlobReader } from "./types.js";
 
 const MAX_ITEMS = 3;
+const MAX_REFS = 5;
 const BODY_BYTES = 6 * 1024;
 const MAX_CRITERIA = 20;
 const CRITERION_CHARS = 300;
 const CLOSING_KEYWORD =
 	/\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b:?[ \t]+#(\d{1,9})\b/gi;
 const BEADS_ID =
-	/(?<![\w-])[a-z][a-z0-9]*(?:-[a-z][a-z0-9]*)*-(?=[a-z0-9.]*\d)(?:[a-z0-9]{2,8}(?:\.\d+)+|[a-z0-9]{3,8})(?!\w)/g;
+	/(?<![\w-])[a-z][a-z0-9]*(?:-[a-z][a-z0-9]*)+-(?=[a-z0-9.]*\d)(?:[a-z0-9]{2,8}(?:\.\d+)+|[a-z0-9]{3,8})(?!\w)/g;
 const SPEC_PATH =
 	/(?<![\w./-])(?:[\w.-]+\/)*(?:specs?|plans?)\/(?:[\w.-]+\/)*[\w.-]+\.md(?![\w])/g;
 const TASK_ITEM = /^[ \t]*[-*][ \t]+\[([ xX])\][ \t]+(.+)$/gm;
@@ -48,6 +50,7 @@ export interface LinkedWorkItemDeps {
 	pr: PrInfo;
 	blobs: BlobReader;
 	signal?: AbortSignal;
+	report?: (detail: string) => void;
 }
 
 function acceptance(body: string): AcceptanceCriterion[] {
@@ -95,7 +98,7 @@ async function specItem(
 export async function runLinkedWorkItem(
 	deps: LinkedWorkItemDeps,
 ): Promise<LinkedWorkItemResult> {
-	const { github, pr, blobs, signal } = deps;
+	const { github, pr, blobs, signal, report } = deps;
 	const items: WorkItem[] = [];
 	let githubFailed = false;
 	let overflow = false;
@@ -112,14 +115,18 @@ export async function runLinkedWorkItem(
 
 	try {
 		for (const issue of await github.closingIssues()) push(toWorkItem(issue));
-	} catch {
+	} catch (err) {
 		githubFailed = true;
+		report?.(describePortError(err));
 	}
 
 	const refs = unique(
 		[...pr.body.matchAll(CLOSING_KEYWORD)].map((m) => `#${m[1]}`),
-	).filter((ref) => !seen.has(ref));
+	)
+		.filter((ref) => !seen.has(ref))
+		.slice(0, MAX_REFS);
 	for (const ref of refs) {
+		if (signal?.aborted) break;
 		if (items.length >= MAX_ITEMS) {
 			overflow = true;
 			break;
@@ -127,9 +134,14 @@ export async function runLinkedWorkItem(
 		try {
 			const issue = await github.issue(ref);
 			if (issue) push(toWorkItem(issue));
-		} catch {
+		} catch (err) {
 			githubFailed = true;
+			report?.(describePortError(err));
 		}
+	}
+
+	for (const path of unique(pr.body.match(SPEC_PATH) ?? []).slice(0, 5)) {
+		push(await specItem(blobs, path, signal).catch(() => undefined));
 	}
 
 	const text = `${pr.title}\n${pr.body}\n${pr.branch}`;
@@ -142,10 +154,6 @@ export async function runLinkedWorkItem(
 			labels: [],
 			acceptance: [],
 		});
-	}
-
-	for (const path of unique(pr.body.match(SPEC_PATH) ?? []).slice(0, 5)) {
-		push(await specItem(blobs, path, signal).catch(() => undefined));
 	}
 
 	return {

@@ -1,5 +1,9 @@
 import { cutBytes } from "./agent-instructions.js";
-import type { Annotation, GithubPort } from "./github-port.js";
+import {
+	type Annotation,
+	describePortError,
+	type GithubPort,
+} from "./github-port.js";
 import type { ToolError } from "./types.js";
 
 const MAX_ANNOTATIONS = 30;
@@ -28,11 +32,13 @@ export interface CiRun {
 	summary: string;
 	annotations: CiAnnotation[];
 	annotations_unavailable?: true;
+	annotations_not_fetched?: true;
 }
 
 export interface CiResultsResult {
 	runs: CiRun[];
 	truncated: boolean;
+	annotations_omitted?: number;
 	items: { path: string; line: number }[];
 	unavailable?: true;
 	message?: string;
@@ -59,34 +65,54 @@ export async function runCiResults(
 	github: GithubPort,
 	input: { ref?: string },
 	headSha: string,
+	signal?: AbortSignal,
+	report?: (detail: string) => void,
 ): Promise<CiResultsResult | ToolError> {
-	const ref = input.ref ?? headSha;
-	if (!SAFE_REF.test(ref)) {
+	const requested = input.ref ?? "head";
+	const ref = requested === "head" ? headSha : requested;
+	if (
+		requested === "base" ||
+		requested.startsWith("-") ||
+		requested.includes("..") ||
+		!SAFE_REF.test(ref)
+	) {
 		return { error: "bad_args", message: "ref is not a valid git ref" };
 	}
 	let raw: Awaited<ReturnType<GithubPort["checkRuns"]>>;
 	try {
 		raw = await github.checkRuns(ref);
-	} catch {
+	} catch (err) {
+		report?.(describePortError(err));
 		return unavailable();
 	}
 	const sorted = [...raw].sort((a, b) => runRank(a) - runRank(b));
-	const fetched = await Promise.all(
-		sorted.map(async (r, index) => {
-			if (!failing(r.conclusion) || index >= MAX_ANNOTATION_RUNS) {
-				return { run: r, annotations: [] as Annotation[], failed: false };
-			}
+	const fetched: {
+		run: (typeof sorted)[number];
+		annotations: Annotation[];
+		failed: boolean;
+		omitted: boolean;
+	}[] = [];
+	let asked = 0;
+	for (const run of sorted) {
+		const entry = { run, annotations: [] as Annotation[], failed: false };
+		if (!failing(run.conclusion)) {
+			fetched.push({ ...entry, omitted: false });
+		} else if (asked >= MAX_ANNOTATION_RUNS || signal?.aborted) {
+			fetched.push({ ...entry, omitted: true });
+		} else {
+			asked += 1;
 			try {
-				return {
-					run: r,
-					annotations: await github.annotations(r.id),
-					failed: false,
-				};
-			} catch {
-				return { run: r, annotations: [] as Annotation[], failed: true };
+				fetched.push({
+					...entry,
+					annotations: await github.annotations(run.id),
+					omitted: false,
+				});
+			} catch (err) {
+				report?.(describePortError(err));
+				fetched.push({ ...entry, failed: true, omitted: false });
 			}
-		}),
-	);
+		}
+	}
 	const ranked = fetched
 		.flatMap((f, runIndex) => f.annotations.map((a) => ({ a, runIndex })))
 		.sort((x, y) => LEVEL_RANK[x.a.level] - LEVEL_RANK[y.a.level]);
@@ -105,10 +131,13 @@ export async function runCiResults(
 				message: a.message.slice(0, MESSAGE_CHARS),
 			})),
 		...(f.failed ? { annotations_unavailable: true as const } : {}),
+		...(f.omitted ? { annotations_not_fetched: true as const } : {}),
 	}));
+	const omitted = fetched.filter((f) => f.omitted).length;
 	return {
 		runs,
 		truncated: ranked.length > MAX_ANNOTATIONS,
+		...(omitted > 0 ? { annotations_omitted: omitted } : {}),
 		items: runs.flatMap((r) =>
 			r.annotations.map((a) => ({ path: a.path, line: a.line })),
 		),

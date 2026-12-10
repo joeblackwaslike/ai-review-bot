@@ -70,6 +70,7 @@ export function toolEnvForCheckout(
 	checkout: Checkout,
 	files: PullFile[],
 	signal?: AbortSignal,
+	extras: Pick<ToolEnv, "github" | "pr"> = {},
 ): ToolSession {
 	const renamed = renames(files);
 	let base: Promise<string> | undefined;
@@ -84,6 +85,7 @@ export function toolEnvForCheckout(
 		}),
 		changedPaths: new Set(files.map((f) => f.filename)),
 		onToolError: (info) => console.log("tool_error", info),
+		...extras,
 		...(signal ? { signal } : {}),
 		ws: {
 			headRoot: checkout.path,

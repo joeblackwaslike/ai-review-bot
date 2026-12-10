@@ -66,6 +66,7 @@ export function watchToolOpener(
 				url: repo.clone_url,
 				defaultBranch: repo.default_branch,
 			};
+			const github = options.github;
 			const opening = openToolsForPr(
 				ctx,
 				{
@@ -76,26 +77,23 @@ export function watchToolOpener(
 				},
 				files,
 				signal,
+				github && {
+					github: octokitGithubPort(github.octokit, {
+						owner: github.owner,
+						repo: github.repo,
+						prNumber: pullNumber,
+					}),
+					pr: {
+						title: pr.title,
+						body: pr.body ?? "",
+						branch: pr.head.ref ?? "",
+						headSha: pr.head.sha,
+					},
+				},
 			).then(async (session) => {
 				if (session && signal?.aborted) {
 					await session.dispose();
 					return null;
-				}
-				if (session && options.github) {
-					const { octokit, owner, repo: name } = options.github;
-					Object.assign(session.env, {
-						github: octokitGithubPort(octokit, {
-							owner,
-							repo: name,
-							prNumber: pullNumber,
-						}),
-						pr: {
-							title: pr.title,
-							body: pr.body ?? "",
-							branch: pr.head.ref ?? "",
-							headSha: pr.head.sha,
-						},
-					});
 				}
 				return session;
 			});

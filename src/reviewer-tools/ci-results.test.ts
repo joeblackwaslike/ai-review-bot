@@ -23,6 +23,11 @@ function port(
 	};
 }
 
+const failingRuns = (n: number): CheckRunSummary[] =>
+	Array.from({ length: n }, (_, i) =>
+		run({ id: i + 1, name: `r${i}`, conclusion: "failure" }),
+	);
+
 const ok = (r: unknown) => r as CiResultsResult;
 
 describe("runCiResults", () => {
@@ -141,6 +146,70 @@ describe("runCiResults", () => {
 	it("rejects a ref that is not a plain git ref", async () => {
 		const out = await runCiResults(port([]), { ref: "a b;c" }, "abc");
 		expect(out).toMatchObject({ error: "bad_args" });
+	});
+
+	it("maps ref head to the head commit and rejects base, dot-dot and a leading dash", async () => {
+		const seen: string[] = [];
+		const github: GithubPort = {
+			...port([]),
+			checkRuns: async (ref) => {
+				seen.push(ref);
+				return [];
+			},
+		};
+		await runCiResults(github, { ref: "head" }, "headsha");
+		expect(seen).toEqual(["headsha"]);
+		for (const ref of ["base", "a..b", "-x"]) {
+			expect(await runCiResults(github, { ref }, "headsha")).toMatchObject({
+				error: "bad_args",
+			});
+		}
+		expect(seen).toEqual(["headsha"]);
+	});
+
+	it("fetches annotations for at most 10 failing runs and counts the rest as omitted", async () => {
+		const asked: number[] = [];
+		const github: GithubPort = {
+			...port(failingRuns(12)),
+			annotations: async (id) => {
+				asked.push(id);
+				return [];
+			},
+		};
+		const out = ok(await runCiResults(github, {}, "abc"));
+		expect(asked).toHaveLength(10);
+		expect(out.annotations_omitted).toBe(2);
+		expect(out.runs.filter((r) => r.annotations_not_fetched)).toHaveLength(2);
+	});
+
+	it("skips annotation fetches once the signal is aborted", async () => {
+		const controller = new AbortController();
+		const asked: number[] = [];
+		const github: GithubPort = {
+			...port(failingRuns(5)),
+			annotations: async (id) => {
+				asked.push(id);
+				controller.abort();
+				return [];
+			},
+		};
+		await runCiResults(github, {}, "abc", controller.signal);
+		expect(asked.length).toBeLessThanOrEqual(1);
+	});
+
+	it("reports a swallowed port failure with status and message only", async () => {
+		const reports: string[] = [];
+		const github: GithubPort = {
+			...port([]),
+			checkRuns: async () => {
+				throw Object.assign(new Error("Resource not accessible"), {
+					status: 403,
+					request: { headers: { authorization: "token SECRET" } },
+				});
+			},
+		};
+		await runCiResults(github, {}, "abc", undefined, (d) => reports.push(d));
+		expect(reports).toEqual(["403 Resource not accessible"]);
 	});
 
 	it("returns an unavailable result when the port throws", async () => {

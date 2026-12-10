@@ -87,6 +87,74 @@ describe("runLinkedWorkItem", () => {
 		expect(out.work_items.map((w) => w.ref)).toEqual(["#7", "#9"]);
 	});
 
+	it("looks up at most 5 referenced issues", async () => {
+		let calls = 0;
+		const github = port({
+			issue: async () => {
+				calls += 1;
+				return undefined;
+			},
+		});
+		const body = Array.from({ length: 50 }, (_, i) => `Fixes #${i + 1}`).join(
+			"\n",
+		);
+		await run(github, { body });
+		expect(calls).toBeLessThanOrEqual(5);
+	});
+
+	it("stops looking up issues once the signal is aborted", async () => {
+		const controller = new AbortController();
+		let calls = 0;
+		const github = port({
+			issue: async () => {
+				calls += 1;
+				controller.abort();
+				return undefined;
+			},
+		});
+		await runLinkedWorkItem({
+			github,
+			pr: pr({ body: "Fixes #1\nFixes #2\nFixes #3" }),
+			blobs: blobs({}),
+			signal: controller.signal,
+		});
+		expect(calls).toBe(1);
+	});
+
+	it("skips a spec path whose blob is binary, oversize or unreadable", async () => {
+		const reader: BlobReader = {
+			read: async (_ref, path) => {
+				if (path.endsWith("bin.md")) return { kind: "binary" };
+				if (path.endsWith("big.md")) return { kind: "too_large", bytes: 9e9 };
+				throw new Error("read failed");
+			},
+		};
+		const out = await runLinkedWorkItem({
+			github: port(),
+			pr: pr({
+				body: "docs/specs/bin.md docs/specs/big.md docs/specs/boom.md",
+			}),
+			blobs: reader,
+		});
+		expect(out.work_items).toEqual([]);
+	});
+
+	it("reports a swallowed GitHub failure with status and message only", async () => {
+		const reports: string[] = [];
+		const github = port({
+			closingIssues: async () => {
+				throw Object.assign(new Error("Bad credentials"), { status: 401 });
+			},
+		});
+		await runLinkedWorkItem({
+			github,
+			pr: pr(),
+			blobs: blobs({}),
+			report: (d) => reports.push(d),
+		});
+		expect(reports).toEqual(["401 Bad credentials"]);
+	});
+
 	it("ignores cross-repository references", async () => {
 		const asked: string[] = [];
 		const github = port({
@@ -119,7 +187,8 @@ describe("runLinkedWorkItem", () => {
 
 	it("does not treat ordinary hyphenated words as beads ids", async () => {
 		const out = await run(port(), {
-			title: "pre-commit utf-8 re-run for gpt-4o",
+			title: "pre-commit utf-8 re-run for gpt-4o sha-256 es-2022 fix-123",
+			body: "v2-beta1 and e2e-test1",
 		});
 		expect(out.work_items).toEqual([]);
 	});
@@ -165,7 +234,7 @@ describe("runLinkedWorkItem", () => {
 		expect(out.work_items.map((w) => w.kind)).toEqual([
 			"closing_issue",
 			"referenced_issue",
-			"beads",
+			"spec",
 		]);
 	});
 
