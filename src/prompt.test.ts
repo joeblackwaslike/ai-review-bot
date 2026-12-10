@@ -9,6 +9,7 @@ import {
 	MAX_REASON_CHARS,
 	wholePrInputComplete,
 } from "./prompt.js";
+import { TOOL_NAMES } from "./reviewer-tools/tool-set.js";
 
 describe("buildAgentSystemPrompt epistemic guardrails", () => {
 	const prompt = buildAgentSystemPrompt("code-reviewer.md", "");
@@ -867,6 +868,26 @@ describe("buildAgentSystemPrompt reviewer tools", () => {
 		expect(prompt.slice(prompt.indexOf("## Custom Instructions"))).toBe(golden);
 	});
 
+	it("explains how to call and cite each newer tool, with the sides they cover", () => {
+		const prompt = withTools([
+			"moved_code",
+			"agent_instructions",
+			"ci_results",
+			"linked_work_item",
+		]);
+		expect(prompt).toContain("- `moved_code`:");
+		expect(prompt).toContain("`moved_code(head): b.ts:10-20`");
+		expect(prompt).toContain("- `agent_instructions`:");
+		expect(prompt).toContain("`agent_instructions(head): AGENTS.md:4`");
+		expect(prompt).toContain("- `ci_results`:");
+		expect(prompt).toContain("`ci_results(head): src/a.ts:12`");
+		expect(prompt).toContain("- `linked_work_item`:");
+		expect(prompt).toContain("`linked_work_item(head): docs/spec.md:3`");
+		expect(prompt).toMatch(/ci_results.*no base side/);
+		expect(prompt).toMatch(/linked_work_item.*no base side/);
+		expect(prompt).toMatch(/agent_instructions.*base branch.*no `ref`/);
+	});
+
 	it("names the stop signals warming_up and calls_exhausted", () => {
 		const prompt = withTools(["read_file"]);
 		expect(prompt).toContain("`warming_up`");
@@ -900,15 +921,7 @@ describe("buildAgentSystemPrompt reviewer tools", () => {
 		expect(withTools(["read_file", "search"])).toContain(
 			"symbol tools may appear later",
 		);
-		expect(
-			withTools([
-				"read_file",
-				"search",
-				"symbols_overview",
-				"find_symbol",
-				"find_references",
-			]),
-		).not.toContain("may appear later");
+		expect(withTools([...TOOL_NAMES])).not.toContain("may appear later");
 	});
 
 	it("says read_file is the only tool and makes no growth claim when nothing else can appear", () => {
