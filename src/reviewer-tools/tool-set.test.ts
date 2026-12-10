@@ -956,4 +956,22 @@ describe("agent_instructions registration", () => {
 			.map((l) => l.line);
 		expect(lines).toEqual([1, 2, 3]);
 	});
+
+	it("does not read a sensitive file through an @ import", async () => {
+		const set = await withRules(
+			{
+				"CLAUDE.md": "@.env\n",
+				".env": "SECRET_TOKEN=hunter2\n",
+				"a.ts": "x\n",
+			},
+			{},
+		);
+		const wrapped = await rawExec(
+			set,
+			"agent_instructions",
+			{ paths: ["a.ts"] },
+			"ai-3",
+		);
+		expect(wrapped).not.toContain("hunter2");
+	});
 });

@@ -22,8 +22,14 @@ export interface InstructionBlock {
 	text: string;
 }
 
+export interface InstructionRef {
+	source: string;
+	rule: string;
+}
+
 export interface AgentInstructionsResult {
-	results: { path: string; blocks: InstructionBlock[] }[];
+	results: { path: string; blocks: InstructionRef[] }[];
+	sources: { source: string; text: string }[];
 	skipped: { source: string; reason: string }[];
 	truncated: boolean;
 	items: { path: string; line: number; end: number }[];
@@ -107,6 +113,7 @@ function importTargets(text: string): string[] {
 interface Resolver {
 	blocksFor(path: string): Promise<InstructionBlock[]>;
 	skipped: Map<string, { source: string; reason: string }>;
+	skip(source: string, reason: string): void;
 }
 
 function createResolver(
@@ -327,6 +334,7 @@ function createResolver(
 
 	return {
 		skipped,
+		skip,
 		async blocksFor(path) {
 			const seen = new Set<string>();
 			const out: InstructionBlock[] = [];
@@ -407,40 +415,43 @@ export async function runAgentInstructions(
 	}
 	const resolver = createResolver(blobs, git, signal);
 	const results: AgentInstructionsResult["results"] = [];
-	const itemLines = new Map<string, number>();
+	const sourceTexts = new Map<string, string>();
 	let total = 0;
 	let truncated = false;
 	for (const raw of paths) {
 		const normalized = normalizeRepoPath(raw);
 		if (!("ok" in normalized)) {
-			resolver.skipped.set(raw, {
-				source: raw,
-				reason: `bad path: ${normalized.message}`,
-			});
+			resolver.skip(raw, `bad path: ${normalized.message}`);
+			results.push({ path: raw, blocks: [] });
 			continue;
 		}
-		const blocks: InstructionBlock[] = [];
+		const blocks: InstructionRef[] = [];
 		for (const block of await resolver.blocksFor(normalized.path)) {
-			const room = MAX_TOTAL_BYTES - total;
-			if (room <= 0) {
-				truncated = true;
-				break;
+			if (!sourceTexts.has(block.source)) {
+				const room = MAX_TOTAL_BYTES - total;
+				if (room <= 0) {
+					truncated = true;
+					continue;
+				}
+				const text = cutBytes(block.text, Math.min(MAX_BLOCK_BYTES, room));
+				if (text.length < block.text.length) truncated = true;
+				total += Buffer.byteLength(text, "utf8");
+				sourceTexts.set(block.source, text);
 			}
-			const text = cutBytes(block.text, Math.min(MAX_BLOCK_BYTES, room));
-			if (text.length < block.text.length) truncated = true;
-			total += Buffer.byteLength(text, "utf8");
-			blocks.push({ ...block, text });
-			itemLines.set(
-				block.source,
-				Math.max(itemLines.get(block.source) ?? 0, text.split("\n").length),
-			);
+			blocks.push({ source: block.source, rule: block.rule });
 		}
 		results.push({ path: normalized.path, blocks });
 	}
+	const sources = [...sourceTexts].map(([source, text]) => ({ source, text }));
 	return {
 		results,
+		sources,
 		skipped: [...resolver.skipped.values()],
 		truncated,
-		items: [...itemLines].map(([path, end]) => ({ path, line: 1, end })),
+		items: sources.map(({ source, text }) => ({
+			path: source,
+			line: 1,
+			end: text.split("\n").length,
+		})),
 	};
 }
