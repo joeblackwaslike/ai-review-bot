@@ -28,6 +28,7 @@ const bash = which("bash");
 const mv = which("mv");
 const rm = which("rm");
 const sleep = which("sleep");
+const grep = which("grep");
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -46,7 +47,7 @@ function scratch() {
 function toolbox(
 	dir: string,
 	tools: ("flock" | "timeout" | "node")[],
-	options: { failingMv?: boolean } = {},
+	options: { failingMv?: boolean; noGrep?: boolean } = {},
 ) {
 	const bin = join(dir, "bin");
 	mkdirSync(bin);
@@ -55,6 +56,7 @@ function toolbox(
 	else if (mv) symlinkSync(mv, join(bin, "mv"));
 	if (rm) symlinkSync(rm, join(bin, "rm"));
 	if (sleep) symlinkSync(sleep, join(bin, "sleep"));
+	if (grep && !options.noGrep) symlinkSync(grep, join(bin, "grep"));
 	if (tools.includes("flock") && flock) symlinkSync(flock, join(bin, "flock"));
 	if (tools.includes("timeout")) {
 		writeFileSync(
@@ -207,6 +209,59 @@ describe.skipIf(!flock || !bash)("launch wrapper under a real shell", () => {
 
 		await first.exited;
 		expect(readFileSync(join(jobDir, "ran"), "utf8")).toBe("ran\n");
+	});
+
+	it("a launch that arrives after the job finished leaves its outputs alone and does not rerun it", async () => {
+		const { dir, jobDir } = scratch();
+		const bin = toolbox(dir, ["flock", "timeout", "node"]);
+		expect(await launch(bin, jobDir).exited).toBe(0);
+		writeFileSync(join(jobDir, "status.json"), '{"state":"done"}');
+		writeFileSync(join(jobDir, "findings.json"), "{}");
+
+		expect(await launch(bin, jobDir).exited).toBe(0);
+
+		expect(readFileSync(join(jobDir, "ran"), "utf8")).toBe("ran\n");
+		expect(readFileSync(join(jobDir, "status.json"), "utf8")).toBe(
+			'{"state":"done"}',
+		);
+		expect(existsSync(join(jobDir, "findings.json"))).toBe(true);
+	});
+
+	it.each([
+		["no status", undefined],
+		["a running status", '{"state":"running"}'],
+	])("reruns a job that died with %s and clears the stale marker first", async (_name, status) => {
+		const { dir, jobDir } = scratch();
+		const bin = toolbox(dir, ["flock", "timeout", "node"]);
+		expect(await launch(bin, jobDir).exited).toBe(0);
+		if (status !== undefined)
+			writeFileSync(join(jobDir, "status.json"), status);
+
+		expect(await launch(bin, jobDir).exited).toBe(0);
+
+		expect(readFileSync(join(jobDir, "ran"), "utf8")).toBe("ran\nran\n");
+	});
+
+	it("does not mark a launch as run when the cancel marker stopped it", async () => {
+		const { dir, jobDir } = scratch();
+		const bin = toolbox(dir, ["flock", "timeout", "node"]);
+		writeFileSync(join(jobDir, "cancelled"), "1");
+
+		expect(await launch(bin, jobDir).exited).toBe(0);
+
+		expect(existsSync(join(jobDir, "launched"))).toBe(false);
+	});
+
+	it("leaves launch-error and no pid when grep is missing", async () => {
+		const { dir, jobDir } = scratch();
+		const bin = toolbox(dir, ["flock", "timeout", "node"], { noGrep: true });
+
+		expect(await launch(bin, jobDir).exited).toBe(127);
+
+		expect(readFileSync(join(jobDir, "launch-error"), "utf8")).toBe(
+			"grep is missing\n",
+		);
+		expect(existsSync(join(jobDir, "pid"))).toBe(false);
 	});
 
 	it("a cancel marker blocks the job but the pid file is already written", async () => {
