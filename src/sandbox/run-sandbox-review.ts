@@ -279,12 +279,20 @@ async function withLeaseHeartbeat<T>(
 	work: () => Promise<T>,
 ): Promise<T> {
 	const beat = setInterval(() => {
-		inv.deps.store.renewLease(inv.lease).catch((error) => {
-			console.warn("run lease heartbeat failed", {
-				runId: inv.message.runId,
-				error,
+		inv.deps.store
+			.renewLease(inv.lease)
+			.then((renewed) => {
+				if (!renewed)
+					console.warn("run lease lost during diff-only", {
+						runId: inv.message.runId,
+					});
+			})
+			.catch((error) => {
+				console.warn("run lease heartbeat failed", {
+					runId: inv.message.runId,
+					error,
+				});
 			});
-		});
 	}, LEASE_HEARTBEAT_MS);
 	try {
 		return await work();

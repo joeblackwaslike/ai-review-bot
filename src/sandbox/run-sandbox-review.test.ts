@@ -879,10 +879,14 @@ describe("permission lookup failures", () => {
 });
 
 describe("the run lease during the inline diff-only fallback", () => {
-	it("keeps renewing the lease while diff-only runs and stops afterwards", async () => {
+	it.each([
+		["a failed admission", false],
+		["a re-entry on a stored fallback record", true],
+	])("keeps renewing the lease while diff-only runs after %s and stops afterwards", async (_name, seeded) => {
 		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
 		try {
 			const t = setup({ backendOverrides: failAcquire });
+			if (seeded) await seedRecord(t, { state: "fallback", updatedAt: 1 });
 			const renew = vi.spyOn(t.store, "renewLease");
 			let during = 0;
 			t.diffOnly.mockImplementation(async () => {

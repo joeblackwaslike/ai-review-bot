@@ -37,7 +37,7 @@ export type CheckRunPayload = {
 	output: {
 		title: string;
 		summary: string;
-		annotations: ReturnType<typeof buildAnnotations>;
+		annotations: Annotation[];
 	};
 };
 
