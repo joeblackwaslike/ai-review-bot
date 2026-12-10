@@ -73,7 +73,7 @@ Windsurf, Cline and Junie are left out of v1 and listed as follow-ups (their dis
 
 ### `ci_results`
 
-Input: none (head commit) or `ref`. Calls `check-runs` for the commit and, for each non-success run, its annotations. Returns runs with name, conclusion, summary (capped at 1 KB) and annotations (path, start line, level, message capped at 300 chars), 30 annotations in all, failures first, with a truncation flag. A run still in progress is listed as `pending`. No log fetching.
+Input: none, head commit only. Calls `check-runs` for the head commit and, for each non-success run, its annotations. Returns runs with name, conclusion, summary (capped at 1 KB) and annotations (path, start line, level, message capped at 300 chars), 30 annotations in all, failures first, with a truncation flag. A run still in progress is listed as `pending`. No log fetching.
 
 ### `linked_work_item`
 

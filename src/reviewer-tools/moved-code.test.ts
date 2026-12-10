@@ -314,6 +314,27 @@ describe("runMovedCode origins", () => {
 		]);
 	});
 
+	it("reports a blame failure through the callback and keeps the rename and move data", async () => {
+		const { git, changed } = await originRepo();
+		const reports: string[] = [];
+		const result = ok(
+			await runMovedCode(
+				git,
+				{ origin: { path: "b.ts", start: 50, end: 60 } },
+				changed,
+				undefined,
+				undefined,
+				(d) => reports.push(d),
+			),
+		);
+		expect(result.origins_unavailable).toBe(true);
+		expect(reports).toHaveLength(1);
+		expect(reports[0]?.length).toBeLessThanOrEqual(200);
+		const note = result.notes.at(-1) ?? "";
+		expect(note).toContain("git blame failed");
+		expect(note.length).toBeLessThanOrEqual(400);
+	});
+
 	it("reports the PR commit for a newly added range", async () => {
 		const { repo, git, changed } = await originRepo();
 		const result = ok(

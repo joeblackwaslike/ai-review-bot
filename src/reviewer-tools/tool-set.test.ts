@@ -820,6 +820,18 @@ describe("moved_code registration", () => {
 		});
 	}
 
+	it("passes moved_code blame failures to onToolError", async () => {
+		const seen: { tool: string; detail?: string }[] = [];
+		const set = await withGit({
+			onToolError: (i: { tool: string; detail?: string }) => seen.push(i),
+		});
+		const out = await call(set, "moved_code", {
+			origin: { path: "b.ts", start: 50, end: 60 },
+		});
+		expect(out.origins_unavailable).toBe(true);
+		expect(seen).toEqual([expect.objectContaining({ tool: "moved_code" })]);
+	});
+
 	it("is offered only when the environment has a git runner", async () => {
 		const without = await setup();
 		expect(without.activeTools(allReady)).not.toContain("moved_code");
@@ -1089,6 +1101,29 @@ describe("GithubPort tools registration", () => {
 		expect(seen).toEqual([
 			expect.objectContaining({ tool: "ci_results", detail: "403 denied" }),
 		]);
+	});
+
+	it("checks the head commit whatever ref the caller sends and drops ref from the schema", async () => {
+		const asked: string[] = [];
+		const spy: GithubPort = {
+			...github,
+			checkRuns: async (ref) => {
+				asked.push(ref);
+				return { runs: [], total: 0 };
+			},
+		};
+		const set = await setup({}, { github: spy, pr });
+		await call(set, "ci_results", { ref: "other-branch" });
+		expect(asked).toEqual(["abc"]);
+		const schema = (
+			set.tools.ci_results as unknown as {
+				inputSchema: {
+					safeParse(v: unknown): { success: boolean; data?: unknown };
+				};
+			}
+		).inputSchema;
+		const parsed = schema.safeParse({ ref: "other-branch" });
+		expect(parsed.success ? parsed.data : undefined).toEqual({});
 	});
 
 	it("reports an unavailable result, not an error, when the port fails", async () => {

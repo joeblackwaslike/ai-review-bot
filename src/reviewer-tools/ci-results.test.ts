@@ -34,7 +34,7 @@ const ok = (r: unknown) => r as CiResultsResult;
 
 describe("runCiResults", () => {
 	it("returns an empty list when the commit has no check runs", async () => {
-		const out = ok(await runCiResults(port([]), {}, "abc"));
+		const out = ok(await runCiResults(port([]), "abc"));
 		expect(out.runs).toEqual([]);
 		expect(out.truncated).toBe(false);
 	});
@@ -43,7 +43,6 @@ describe("runCiResults", () => {
 		const out = ok(
 			await runCiResults(
 				port([run({ status: "in_progress", conclusion: null })]),
-				{},
 				"abc",
 			),
 		);
@@ -68,7 +67,7 @@ describe("runCiResults", () => {
 				};
 			},
 		};
-		const out = ok(await runCiResults(github, {}, "abc"));
+		const out = ok(await runCiResults(github, "abc"));
 		expect(asked).toEqual([2]);
 		expect(out.runs[0]?.name).toBe("lint");
 		expect(out.items).toEqual([{ path: "a.ts", line: 3 }]);
@@ -78,7 +77,6 @@ describe("runCiResults", () => {
 		const out = ok(
 			await runCiResults(
 				port([run({ id: 1 }), run({ id: 2, conclusion: "failure" })]),
-				{},
 				"abc",
 			),
 		);
@@ -103,7 +101,6 @@ describe("runCiResults", () => {
 		const out = ok(
 			await runCiResults(
 				port([run({ conclusion: "failure" })], { 1: many }),
-				{},
 				"abc",
 			),
 		);
@@ -126,7 +123,6 @@ describe("runCiResults", () => {
 						},
 					],
 				}),
-				{},
 				"abc",
 			),
 		);
@@ -134,44 +130,6 @@ describe("runCiResults", () => {
 		expect(out.runs[0]?.annotations[0]?.message.length).toBeLessThanOrEqual(
 			300,
 		);
-	});
-
-	it("queries the head commit by default and the given ref when one is passed", async () => {
-		const seen: string[] = [];
-		const github: GithubPort = {
-			...port([]),
-			checkRuns: async (ref) => {
-				seen.push(ref);
-				return { runs: [], total: 0 };
-			},
-		};
-		await runCiResults(github, {}, "headsha");
-		await runCiResults(github, { ref: "feature/x" }, "headsha");
-		expect(seen).toEqual(["headsha", "feature/x"]);
-	});
-
-	it("rejects a ref that is not a plain git ref", async () => {
-		const out = await runCiResults(port([]), { ref: "a b;c" }, "abc");
-		expect(out).toMatchObject({ error: "bad_args" });
-	});
-
-	it("maps ref head to the head commit and rejects base, dot-dot and a leading dash", async () => {
-		const seen: string[] = [];
-		const github: GithubPort = {
-			...port([]),
-			checkRuns: async (ref) => {
-				seen.push(ref);
-				return { runs: [], total: 0 };
-			},
-		};
-		await runCiResults(github, { ref: "head" }, "headsha");
-		expect(seen).toEqual(["headsha"]);
-		for (const ref of ["base", "a..b", "-x"]) {
-			expect(await runCiResults(github, { ref }, "headsha")).toMatchObject({
-				error: "bad_args",
-			});
-		}
-		expect(seen).toEqual(["headsha"]);
 	});
 
 	it("fetches annotations for at most 10 failing runs and counts the rest as omitted", async () => {
@@ -183,7 +141,7 @@ describe("runCiResults", () => {
 				return { items: [], full: false };
 			},
 		};
-		const out = ok(await runCiResults(github, {}, "abc"));
+		const out = ok(await runCiResults(github, "abc"));
 		expect(asked).toHaveLength(10);
 		expect(out.annotations_omitted).toBe(2);
 		expect(out.runs.filter((r) => r.annotations_not_fetched)).toHaveLength(2);
@@ -200,7 +158,7 @@ describe("runCiResults", () => {
 				return { items: [], full: false };
 			},
 		};
-		await runCiResults(github, {}, "abc", controller.signal);
+		await runCiResults(github, "abc", controller.signal);
 		expect(asked).toHaveLength(1);
 	});
 
@@ -215,8 +173,21 @@ describe("runCiResults", () => {
 				});
 			},
 		};
-		await runCiResults(github, {}, "abc", undefined, (d) => reports.push(d));
+		await runCiResults(github, "abc", undefined, (d) => reports.push(d));
 		expect(reports).toEqual(["403 Resource not accessible"]);
+	});
+
+	it("queries the head commit it was given", async () => {
+		const seen: string[] = [];
+		const github: GithubPort = {
+			...port([]),
+			checkRuns: async (ref) => {
+				seen.push(ref);
+				return { runs: [], total: 0 };
+			},
+		};
+		await runCiResults(github, "headsha");
+		expect(seen).toEqual(["headsha"]);
 	});
 
 	it("returns an unavailable result when the port throws", async () => {
@@ -226,7 +197,7 @@ describe("runCiResults", () => {
 				throw new Error("403 Resource not accessible");
 			},
 		};
-		const out = await runCiResults(github, {}, "abc");
+		const out = await runCiResults(github, "abc");
 		expect(out).toMatchObject({ unavailable: true, runs: [], items: [] });
 	});
 
@@ -237,7 +208,7 @@ describe("runCiResults", () => {
 				throw new Error("boom");
 			},
 		};
-		const out = ok(await runCiResults(github, {}, "abc"));
+		const out = ok(await runCiResults(github, "abc"));
 		expect(out.runs[0]?.annotations).toEqual([]);
 		expect(out.runs[0]?.annotations_unavailable).toBe(true);
 	});

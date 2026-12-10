@@ -4,13 +4,11 @@ import {
 	describePortError,
 	type GithubPort,
 } from "./github-port.js";
-import type { ToolError } from "./types.js";
 
 const MAX_ANNOTATIONS = 30;
 const MAX_ANNOTATION_RUNS = 10;
 const SUMMARY_BYTES = 1024;
 const MESSAGE_CHARS = 300;
-const SAFE_REF = /^[\w./@-]{1,255}$/;
 const PASSING = new Set(["success", "neutral", "skipped"]);
 const LEVEL_RANK: Record<Annotation["level"], number> = {
 	failure: 0,
@@ -61,28 +59,17 @@ const runRank = (r: { status: string; conclusion: string | null }): number => {
 	return r.status === "completed" ? 2 : 1;
 };
 
-/** Check runs for the head commit (or `input.ref`) with annotations on the runs that did not pass. Never throws: a failing port yields an `unavailable` result. */
+/** Check runs for the head commit with annotations on the runs that did not pass. Never throws: a failing port yields an `unavailable` result. */
 export async function runCiResults(
 	github: GithubPort,
-	input: { ref?: string },
 	headSha: string,
 	signal?: AbortSignal,
 	report?: (detail: string) => void,
-): Promise<CiResultsResult | ToolError> {
-	const requested = input.ref ?? "head";
-	const ref = requested === "head" ? headSha : requested;
-	if (
-		requested === "base" ||
-		requested.startsWith("-") ||
-		requested.includes("..") ||
-		!SAFE_REF.test(ref)
-	) {
-		return { error: "bad_args", message: "ref is not a valid git ref" };
-	}
+): Promise<CiResultsResult> {
 	let raw: Awaited<ReturnType<GithubPort["checkRuns"]>>["runs"];
 	let total = 0;
 	try {
-		const page = await github.checkRuns(ref);
+		const page = await github.checkRuns(headSha);
 		raw = page.runs;
 		total = page.total;
 	} catch (err) {

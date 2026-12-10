@@ -56,7 +56,7 @@ to 4 are cheapest to ship there first.
 | `commits` | none | The PR's commits with messages | Commit boundaries show whether mechanical edits were separated |
 | `blame` | `path`, `ref`, line range | For each line, the commit, author, date and message | GitHub exposes blame through GraphQL |
 | `file_history` | `path`, `limit` | Commits that touched the file, following renames where the API allows | |
-| `ci_results` | optional `ref` (head only, no base side) | Check runs with conclusion, summary and annotations, 30 annotations at most, failures first | Lint, typecheck and test failures usually arrive as annotations with file and line; when a failing check has none, fall back to the check summary or a bounded `job_log` slice |
+| `ci_results` | none (head commit only, no base side) | Check runs with conclusion, summary and annotations, 30 annotations at most, failures first | Lint, typecheck and test failures usually arrive as annotations with file and line; when a failing check has none, fall back to the check summary or a bounded `job_log` slice |
 | `job_log` | `job_id`, `tail` or `grep` | A bounded slice of a job's log | Logs can be large; never return the whole log |
 | `ci_artifact` | `ref`, artifact `name`, optional file `path` inside it | The named workflow artifact (a coverage report, a SARIF file), bounded in size | GitHub Actions artifacts API; this is how `coverage_gaps` and the scanners read CI output without running code |
 | `linked_work_item` | none | The issue, bead or spec the PR implements: title, body, acceptance criteria, labels. Comments are not read in v1. At most 3 items | See below |

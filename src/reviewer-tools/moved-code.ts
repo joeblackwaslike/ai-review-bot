@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { TRUNCATED_MARK } from "./git-runner.js";
+import { describePortError } from "./github-port.js";
 import { normalizeRepoPath } from "./paths.js";
 import type { GitRunner } from "./tool-set.js";
 import type { ToolError } from "./types.js";
@@ -73,8 +74,10 @@ export interface MovedCodeResult {
 	items: { path: string; line: number; end: number }[];
 }
 
-const BLAME_FAILED_NOTE =
-	"git blame failed for the requested origin range, so origins are unavailable; the rename and move data above is unaffected.";
+const BLAME_REASON_CHARS = 120;
+
+const blameFailedNote = (reason: string): string =>
+	`git blame failed for the requested origin range (${reason}), so origins are unavailable; the rename and move data above is unaffected.`;
 
 const NOTES = [
 	"A body that changed in transit shows as unmoved lines at the changed spots; only its unchanged runs are reported as moved.",
@@ -310,6 +313,7 @@ export async function runMovedCode(
 	changedPaths: ReadonlySet<string>,
 	signal?: AbortSignal,
 	timeoutMs?: number,
+	report?: (detail: string) => void,
 ): Promise<MovedCodeResult | ToolError> {
 	signal?.throwIfAborted();
 	let filter: string | undefined;
@@ -392,7 +396,9 @@ export async function runMovedCode(
 					.then(cut)
 					.catch((err: unknown) => {
 						if (signal?.aborted) throw err;
-						return "failed" as const;
+						const detail = describePortError(err);
+						report?.(detail);
+						return { failed: detail.slice(0, BLAME_REASON_CHARS) };
 					})
 			: undefined,
 	]);
@@ -412,8 +418,10 @@ export async function runMovedCode(
 	signal?.throwIfAborted();
 	let origins: MovedCodeResult["origins"];
 	let blameFailed = false;
-	if (blame === "failed") {
+	let blameReason = "";
+	if (blame && "failed" in blame) {
 		blameFailed = true;
+		blameReason = blame.failed;
 	} else if (blame) {
 		const kept = capped(parseBlame(blame.text));
 		origins = kept.kept;
@@ -433,7 +441,7 @@ export async function runMovedCode(
 		...(blameFailed ? { origins_unavailable: true as const } : {}),
 		truncated,
 		omitted,
-		notes: blameFailed ? [...NOTES, BLAME_FAILED_NOTE] : NOTES,
+		notes: blameFailed ? [...NOTES, blameFailedNote(blameReason)] : NOTES,
 		items,
 	};
 }
