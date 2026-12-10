@@ -1,4 +1,4 @@
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -31,7 +31,10 @@ const config = {
 	reviewCommentPrefix: "ai-review",
 } as unknown as AppConfig;
 
-function wire(env: Record<string, string | undefined>) {
+function wire(
+	env: Record<string, string | undefined>,
+	extra: { buildDir?: string } = {},
+) {
 	const kv = createFakeKv();
 	const request = vi.fn(async () => ({ data: {} }));
 	const deps = buildSandboxReviewDeps({
@@ -43,6 +46,7 @@ function wire(env: Record<string, string | undefined>) {
 		config,
 		message,
 		kv,
+		...extra,
 		loadOverrides: async () => ({}),
 		diffOnly: async () => "reviewed" as const,
 		env,
@@ -86,8 +90,36 @@ describe("jobBundle", () => {
 		expect(found?.entry).toBe("/root/bin/job-abc123abc123.mjs");
 	});
 
+	it("finds the single hashed bundle in the build dir when JOB_BUNDLE_PATH is unset", () => {
+		expect(jobBundle("/root", {}, dir)?.entry).toBe(
+			"/root/bin/job-abc123abc123.mjs",
+		);
+	});
+
+	it("stays off when the build dir holds two bundles", () => {
+		const two = mkdtempSync(join(tmpdir(), "bundle2-"));
+		writeFileSync(join(two, "job-aaaaaaaaaaaa.mjs"), "");
+		writeFileSync(join(two, "job-bbbbbbbbbbbb.mjs"), "");
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+		expect(jobBundle("/root", {}, two)).toBeNull();
+		warn.mockRestore();
+	});
+
+	it("stays off with a warning when the build dir cannot be read", () => {
+		const locked = mkdtempSync(join(tmpdir(), "bundle3-"));
+		chmodSync(locked, 0o000);
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+		try {
+			expect(jobBundle("/root", {}, locked)).toBeNull();
+			expect(String(warn.mock.calls[0]?.[0])).toContain("cannot read");
+		} finally {
+			chmodSync(locked, 0o700);
+			warn.mockRestore();
+		}
+	});
+
 	it("refuses anything that is not a hashed job bundle", () => {
-		expect(jobBundle("/root", {})).toBeNull();
+		expect(jobBundle("/root", {}, "/nonexistent")).toBeNull();
 		expect(jobBundle("/root", { JOB_BUNDLE_PATH: "/x/evil.sh" })).toBeNull();
 	});
 });
@@ -113,7 +145,9 @@ describe("buildSandboxReviewDeps", () => {
 
 	it("returns null without a job bundle", () => {
 		REVIEWER_TUNING.toolLoop = true;
-		expect(wire({ RUNNER_IMAGE: "img" }).deps).toBeNull();
+		expect(
+			wire({ RUNNER_IMAGE: "img" }, { buildDir: "/nonexistent" }).deps,
+		).toBeNull();
 	});
 
 	it("takes the same per-commit claim as the diff-only path", async () => {

@@ -17,7 +17,7 @@ const { jobBundle } = await import("../src/sandbox/job-bundle.js");
 
 if (!jobBundle("/", process.env)) {
 	console.error(
-		`sandbox:e2e did not run: JOB_BUNDLE_PATH (${process.env.JOB_BUNDLE_PATH}) is not an existing job-<hash>.mjs bundle, so the run would fall back and post a diff-only review`,
+		`sandbox:e2e did not run: no job bundle found (JOB_BUNDLE_PATH=${process.env.JOB_BUNDLE_PATH ?? "unset"}, none in dist/; run pnpm bundle:job), so the run would fall back and post a diff-only review`,
 	);
 	process.exit(2);
 }

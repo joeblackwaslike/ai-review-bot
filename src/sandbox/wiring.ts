@@ -70,6 +70,8 @@ export interface SandboxWiring {
 	diffOnly(): Promise<"reviewed" | "superseded">;
 	requestStartedAtMs?: number;
 	env?: Env;
+	/** Where to look for a built job bundle when `JOB_BUNDLE_PATH` is unset. */
+	buildDir?: string;
 	client?: SandboxClient;
 	emit?: (event: SandboxEvent) => void;
 }
@@ -85,7 +87,7 @@ export function buildSandboxReviewDeps(
 	const env = wiring.env ?? process.env;
 	if (!sandboxEnabled(env)) return null;
 	const root = sandboxRoot();
-	const found = jobBundle(root, env);
+	const found = jobBundle(root, env, wiring.buildDir);
 	if (!found) return null;
 	const { config, message, kv, octokit } = wiring;
 	const { owner, repo, pullNumber, runId } = message;

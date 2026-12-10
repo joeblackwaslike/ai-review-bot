@@ -1,5 +1,5 @@
 {
-	"buildCommand": "",
+	"buildCommand": "pnpm bundle:job && mkdir -p public && touch public/.keep",
 	"functions": {
 		"api/github/**/*.ts": {
 			"maxDuration": 800,
