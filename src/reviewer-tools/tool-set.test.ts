@@ -6,7 +6,11 @@ import { isolatedEnv } from "./git-env.js";
 import { createGitRunner } from "./git-runner.js";
 import { gitShowReader } from "./git-show-reader.js";
 import type { GithubPort } from "./github-port.js";
-import { createReviewerTools, type Readiness } from "./tool-set.js";
+import {
+	createReviewerTools,
+	type Readiness,
+	returnedLocations,
+} from "./tool-set.js";
 import type { SymbolBackend, Workspace } from "./types.js";
 
 const dirs: string[] = [];
@@ -1098,5 +1102,24 @@ describe("GithubPort tools registration", () => {
 		const out = await call(set, "ci_results", {});
 		expect(out.unavailable).toBe(true);
 		expect(out.error).toBeUndefined();
+	});
+});
+
+describe("returnedLocations", () => {
+	const moved = (line: number, end: number) =>
+		returnedLocations(
+			"moved_code",
+			{},
+			{ items: [{ path: "a.ts", line, end }] },
+			undefined,
+		);
+
+	it("records every line of a range up to the 2000 line cap and no more", () => {
+		expect(moved(1, 5000)).toHaveLength(2000);
+		expect(moved(1, 5000).at(-1)).toEqual({ path: "a.ts", line: 2000 });
+	});
+
+	it("records a short range in full", () => {
+		expect(moved(3, 5)).toHaveLength(3);
 	});
 });

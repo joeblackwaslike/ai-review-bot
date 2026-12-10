@@ -197,7 +197,7 @@ function isToolError(result: unknown): result is ToolError {
 	return typeof result === "object" && result !== null && "error" in result;
 }
 
-function returnedLocations(
+export function returnedLocations(
 	name: ToolName,
 	input: unknown,
 	result: unknown,
@@ -221,7 +221,7 @@ function returnedLocations(
 				line !== undefined &&
 				end !== undefined
 			) {
-				const last = Math.min(end, line + MAX_MOVED_LINES);
+				const last = Math.min(end, line + MAX_MOVED_LINES - 1);
 				for (let n = line; n <= last; n++)
 					out.push({ path: item.path, line: n });
 			} else if (

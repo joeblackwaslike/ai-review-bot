@@ -66,11 +66,15 @@ export interface MovedCodeResult {
 	files: { status: "R" | "C"; old: string; new: string; similarity: number }[];
 	blocks: { from?: Range; to?: Range; lines: number }[];
 	origins?: { path: string; sha: string; lines: number }[];
+	origins_unavailable?: true;
 	truncated: boolean;
 	omitted: number;
 	notes: string[];
 	items: { path: string; line: number; end: number }[];
 }
+
+const BLAME_FAILED_NOTE =
+	"git blame failed for the requested origin range, so origins are unavailable; the rename and move data above is unaffected.";
 
 const NOTES = [
 	"A body that changed in transit shows as unmoved lines at the changed spots; only its unchanged runs are reported as moved.",
@@ -386,6 +390,10 @@ export async function runMovedCode(
 						callOptions,
 					)
 					.then(cut)
+					.catch((err: unknown) => {
+						if (signal?.aborted) throw err;
+						return "failed" as const;
+					})
 			: undefined,
 	]);
 
@@ -403,7 +411,10 @@ export async function runMovedCode(
 
 	signal?.throwIfAborted();
 	let origins: MovedCodeResult["origins"];
-	if (blame) {
+	let blameFailed = false;
+	if (blame === "failed") {
+		blameFailed = true;
+	} else if (blame) {
 		const kept = capped(parseBlame(blame.text));
 		origins = kept.kept;
 		omitted += kept.omitted;
@@ -419,9 +430,10 @@ export async function runMovedCode(
 		files: keptFiles.kept,
 		blocks: keptBlocks.kept,
 		...(origins ? { origins } : {}),
+		...(blameFailed ? { origins_unavailable: true as const } : {}),
 		truncated,
 		omitted,
-		notes: NOTES,
+		notes: blameFailed ? [...NOTES, BLAME_FAILED_NOTE] : NOTES,
 		items,
 	};
 }

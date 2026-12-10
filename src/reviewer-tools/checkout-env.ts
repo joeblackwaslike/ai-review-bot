@@ -83,7 +83,11 @@ export function toolEnvForCheckout(
 			headSha: checkout.headSha,
 			env: checkout.gitEnv ?? isolatedEnv(),
 		}),
-		changedPaths: new Set(files.map((f) => f.filename)),
+		changedPaths: new Set(
+			files.flatMap((f) =>
+				f.previous_filename ? [f.filename, f.previous_filename] : [f.filename],
+			),
+		),
 		onToolError: (info) => console.log("tool_error", info),
 		...extras,
 		...(signal ? { signal } : {}),
