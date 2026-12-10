@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import { makeFixtureRepo } from "./fixture-repo.js";
 import { isolatedEnv } from "./git-env.js";
-import { createGitRunner } from "./git-runner.js";
+import { createGitRunner, TRUNCATED_MARK } from "./git-runner.js";
 import { type MovedCodeResult, runMovedCode } from "./moved-code.js";
 import type { ToolError } from "./types.js";
 
@@ -413,5 +413,123 @@ describe("runMovedCode repository-supplied programs", () => {
 			),
 		);
 		expect(await exists(marker)).toBe(false);
+	});
+});
+
+describe("runMovedCode name-status truncation", () => {
+	it("drops the final entry when the name-status output was cut off", async () => {
+		const git = {
+			baseSha: "b",
+			headSha: "h",
+			run: async (args: string[]) =>
+				args.includes("--name-status")
+					? `R100\0a.ts\0b.ts\0R100\0c.ts\0d${TRUNCATED_MARK}`
+					: "",
+		};
+		const result = ok(await runMovedCode(git, {}, new Set()));
+		expect(result.files).toEqual([
+			{ status: "R", old: "a.ts", new: "b.ts", similarity: 100 },
+		]);
+		expect(result.truncated).toBe(true);
+	});
+});
+
+describe("runMovedCode awkward inputs", () => {
+	const moved = block("awkward", 6);
+
+	it("handles a filename starting with a dash, including blame", async () => {
+		const { git, changed } = await setup(
+			{
+				"-a.ts": text(["header line stays in the first file", ...moved]),
+				"-b.ts": text(["other file start line stays put"]),
+			},
+			{
+				"-a.ts": text(["header line stays in the first file"]),
+				"-b.ts": text(["other file start line stays put", ...moved]),
+			},
+		);
+		const result = ok(
+			await runMovedCode(
+				git,
+				{ origin: { path: "-b.ts", start: 2, end: 7 } },
+				changed,
+			),
+		);
+		expect(result.blocks).toHaveLength(1);
+		expect(result.blocks[0]?.to?.path).toBe("-b.ts");
+		expect(result.origins?.[0]).toMatchObject({ path: "-a.ts", lines: 6 });
+	});
+
+	it("reports a renamed file whose name contains a newline", async () => {
+		const body = block("newline", 20);
+		const { git, changed } = await setup(
+			{ "we\nird.ts": text(body) },
+			{ "we\nird.ts": null, "normal.ts": text(body) },
+		);
+		const result = ok(await runMovedCode(git, {}, changed));
+		expect(result.files).toEqual([
+			{ status: "R", old: "we\nird.ts", new: "normal.ts", similarity: 100 },
+		]);
+	});
+
+	it("normalizes the origin path before blaming", async () => {
+		const { git, changed } = await setup(
+			{
+				"a.ts": text(["header line stays in the first file", ...moved]),
+				"b.ts": text(["other file start line stays put"]),
+			},
+			{
+				"a.ts": text(["header line stays in the first file"]),
+				"b.ts": text(["other file start line stays put", ...moved]),
+			},
+		);
+		const result = ok(
+			await runMovedCode(
+				git,
+				{ origin: { path: "./b.ts", start: 2, end: 7 } },
+				changed,
+			),
+		);
+		expect(result.origins?.[0]?.path).toBe("a.ts");
+	});
+
+	it("does not report moves when repository config recolors added and removed lines", async () => {
+		const { repo, git, changed } = await setup(
+			{ "a.ts": text(block("recolor", 10)) },
+			{
+				"a.ts": text([...block("recolor", 5), ...block("different", 5)]),
+			},
+		);
+		for (const [key, value] of [
+			["color.diff.old", "blue"],
+			["color.diff.new", "magenta"],
+		] as const) {
+			await exec("git", ["config", key, value], { cwd: repo.dir });
+		}
+		const result = ok(await runMovedCode(git, {}, changed));
+		expect(result.blocks).toEqual([]);
+	});
+});
+
+describe("createGitRunner limits", () => {
+	const slow = ["-c", "alias.slow=!sleep 5", "slow"];
+
+	async function runner() {
+		const { git } = await setup({ "a.ts": "x\n" }, { "a.ts": "y\n" });
+		return git.run.bind(git);
+	}
+
+	it("returns the truncation mark when a call passes its timeout", async () => {
+		const run = await runner();
+		const out = await run(slow, { timeoutMs: 200 });
+		expect(out.endsWith(TRUNCATED_MARK)).toBe(true);
+	});
+
+	it("rejects and stops the child when the caller aborts", async () => {
+		const run = await runner();
+		const controller = new AbortController();
+		const pending = run(slow, { signal: controller.signal });
+		setTimeout(() => controller.abort(), 100);
+		await expect(pending).rejects.toThrow();
 	});
 });

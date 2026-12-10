@@ -81,7 +81,9 @@ const backend: SymbolBackend = {
 	references: async () => [],
 };
 
-async function toolEnv(over: Partial<ToolEnv> = {}): Promise<ToolEnv> {
+async function toolEnv(
+	over: Partial<Omit<ToolEnv, "git" | "changedPaths">> = {},
+): Promise<ToolEnv> {
 	const repo = await makeFixtureRepo({ "a.ts": "one\ntwo\nthree\n" });
 	dirs.push(repo.dir);
 	const ws: Workspace = {

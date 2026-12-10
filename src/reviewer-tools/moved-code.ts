@@ -74,6 +74,7 @@ export interface MovedCodeResult {
 
 const NOTES = [
 	"A body that changed in transit shows as unmoved lines at the changed spots; only its unchanged runs are reported as moved.",
+	"Git marks a moved run only when it holds 20 or more alphanumeric characters, so smaller moved blocks are not reported.",
 	"A renamed symbol is invisible unless its body lines survive unchanged. Use read_file on a pair of ranges to check whether a moved body is byte-identical.",
 ];
 
@@ -93,7 +94,10 @@ function cut(output: string): Cut {
 		: { text: output, truncated: false };
 }
 
-function parseNameStatus(raw: string): MovedCodeResult["files"] {
+function parseNameStatus(
+	raw: string,
+	truncated: boolean,
+): MovedCodeResult["files"] {
 	const tokens = raw.split("\0");
 	const files: MovedCodeResult["files"] = [];
 	for (let i = 0; i < tokens.length; i++) {
@@ -114,7 +118,7 @@ function parseNameStatus(raw: string): MovedCodeResult["files"] {
 			i += 1;
 		}
 	}
-	return files;
+	return truncated ? files.slice(0, -1) : files;
 }
 
 interface Piece {
@@ -269,7 +273,7 @@ function parseBlame(raw: string): NonNullable<MovedCodeResult["origins"]> {
 function checkOrigin(
 	origin: Range,
 	changedPaths: ReadonlySet<string>,
-): ToolError | undefined {
+): Range | ToolError {
 	const normalized = normalizeRepoPath(origin.path);
 	if ("error" in normalized) return normalized;
 	if (!changedPaths.has(normalized.path)) {
@@ -283,7 +287,7 @@ function checkOrigin(
 	if (end - start + 1 > MAX_BLAME_LINES) {
 		return badArgs(`origin range is longer than ${MAX_BLAME_LINES} lines`);
 	}
-	return undefined;
+	return { path: normalized.path, start, end };
 }
 
 const capped = <T>(list: T[]): { kept: T[]; omitted: number } => ({
@@ -301,6 +305,7 @@ export async function runMovedCode(
 	input: MovedCodeInput,
 	changedPaths: ReadonlySet<string>,
 	signal?: AbortSignal,
+	timeoutMs?: number,
 ): Promise<MovedCodeResult | ToolError> {
 	signal?.throwIfAborted();
 	let filter: string | undefined;
@@ -312,44 +317,80 @@ export async function runMovedCode(
 		}
 		filter = normalized.path;
 	}
+	let origin: Range | undefined;
 	if (input.origin) {
-		const problem = checkOrigin(input.origin, changedPaths);
-		if (problem) return problem;
+		const checked = checkOrigin(input.origin, changedPaths);
+		if ("error" in checked) return checked;
+		origin = checked;
 	}
 
 	const range = `${git.baseSha}...${git.headSha}`;
 	const quiet = ["-c", "core.quotePath=false"];
-	const names = cut(
-		await git.run([
-			...quiet,
-			"diff",
-			"-M",
-			"-C",
-			"--find-copies-harder",
-			"--name-status",
-			"-z",
-			...SAFE_FLAGS,
-			range,
-		]),
-	);
-	signal?.throwIfAborted();
-	const moved = cut(
-		await git.run([
-			...quiet,
-			...colorConfig(),
-			"diff",
-			"--color=always",
-			"--color-moved=zebra",
-			"--color-moved-ws=allow-indentation-change",
-			"--src-prefix=a/",
-			"--dst-prefix=b/",
-			...SAFE_FLAGS,
-			range,
-		]),
-	);
+	const callOptions = {
+		...(signal ? { signal } : {}),
+		...(timeoutMs === undefined ? {} : { timeoutMs }),
+	};
+	const [names, moved, blame] = await Promise.all([
+		git
+			.run(
+				[
+					...quiet,
+					"diff",
+					"-M",
+					"-C",
+					"--find-copies-harder",
+					"--name-status",
+					"-z",
+					...SAFE_FLAGS,
+					range,
+				],
+				callOptions,
+			)
+			.then(cut),
+		git
+			.run(
+				[
+					...quiet,
+					...colorConfig(),
+					"diff",
+					"--color=always",
+					"--color-moved=zebra",
+					"--color-moved-ws=allow-indentation-change",
+					"--src-prefix=a/",
+					"--dst-prefix=b/",
+					...SAFE_FLAGS,
+					range,
+				],
+				callOptions,
+			)
+			.then(cut),
+		origin
+			? git
+					.run(
+						[
+							...quiet,
+							"blame",
+							"--line-porcelain",
+							"-w",
+							"-M",
+							"-C",
+							"-C",
+							"-C",
+							...SAFE_FLAGS,
+							"-L",
+							`${origin.start},${origin.end}`,
+							git.headSha,
+							"--",
+							origin.path,
+						],
+						callOptions,
+					)
+					.then(cut)
+			: undefined,
+	]);
 
 	const touches = (r?: Range): boolean => r?.path === filter;
-	const files = parseNameStatus(names.text).filter(
+	const files = parseNameStatus(names.text, names.truncated).filter(
 		(f) => filter === undefined || f.old === filter || f.new === filter,
 	);
 	const blocks = pairBlocks(parseMovedPieces(moved.text)).filter(
@@ -362,26 +403,7 @@ export async function runMovedCode(
 
 	signal?.throwIfAborted();
 	let origins: MovedCodeResult["origins"];
-	if (input.origin) {
-		const { path, start, end } = input.origin;
-		const blame = cut(
-			await git.run([
-				...quiet,
-				"blame",
-				"--line-porcelain",
-				"-w",
-				"-M",
-				"-C",
-				"-C",
-				"-C",
-				...SAFE_FLAGS,
-				"-L",
-				`${start},${end}`,
-				git.headSha,
-				"--",
-				path,
-			]),
-		);
+	if (blame) {
 		const kept = capped(parseBlame(blame.text));
 		origins = kept.kept;
 		omitted += kept.omitted;

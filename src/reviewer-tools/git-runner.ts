@@ -24,14 +24,16 @@ export function createGitRunner(options: GitRunnerOptions): GitRunner {
 	return {
 		baseSha,
 		headSha,
-		async run(args) {
+		async run(args, callOptions) {
 			try {
 				const { stdout } = await run("git", args, {
 					cwd,
 					env,
 					encoding: "utf8",
 					maxBuffer: options.maxBytes ?? DEFAULT_MAX_BYTES,
-					timeout: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+					timeout:
+						callOptions?.timeoutMs ?? options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+					...(callOptions?.signal ? { signal: callOptions.signal } : {}),
 					killSignal: "SIGKILL",
 				});
 				return stdout;

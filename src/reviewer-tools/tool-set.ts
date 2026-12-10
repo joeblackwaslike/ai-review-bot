@@ -24,20 +24,22 @@ const DEFAULT_MAX_CALLS = 12;
 const DEFAULT_TOOL_TIMEOUT_MS = 30_000;
 const MAX_WARMING_REFUNDS = 3;
 const MAX_MOVED_LINES = 2000;
+const GIT_TIMEOUT_SHARE = 0.8;
 
 /** Runs git in the PR checkout; `run` takes argv after `git` and returns stdout, ending in a truncation mark when a cap or timeout cut it short. */
 export interface GitRunner {
-	run(args: string[]): Promise<string>;
+	run(
+		args: string[],
+		options?: { signal?: AbortSignal; timeoutMs?: number },
+	): Promise<string>;
 	baseSha: string;
 	headSha: string;
 }
 
-export interface ToolEnv {
+interface BaseToolEnv {
 	blobs: BlobReader;
 	ws: Workspace;
 	symbols: SymbolBackend;
-	git?: GitRunner;
-	changedPaths?: ReadonlySet<string>;
 	signal?: AbortSignal;
 	onToolError?: (info: {
 		tool: string;
@@ -50,6 +52,13 @@ export interface ToolEnv {
 	ready?: () => Readiness;
 	semanticLanguages?: ReadonlySet<string>;
 }
+
+type GitToolEnv =
+	| { git: GitRunner; changedPaths: ReadonlySet<string> }
+	| { git?: undefined; changedPaths?: undefined };
+
+/** Environment for the reviewer tools. `git` and `changedPaths` come together: `moved_code` needs both. */
+export type ToolEnv = BaseToolEnv & GitToolEnv;
 
 export interface Readiness {
 	files: boolean;
@@ -274,7 +283,13 @@ export function createReviewerTools(env: ToolEnv): {
 			findReferences(symbolEnv(signal), input),
 		moved_code: async (input, signal) =>
 			env.git
-				? runMovedCode(env.git, input, env.changedPaths ?? new Set(), signal)
+				? runMovedCode(
+						env.git,
+						input,
+						env.changedPaths,
+						signal,
+						Math.floor(timeoutMs * GIT_TIMEOUT_SHARE),
+					)
 				: toolError("bad_args", "tool not available"),
 	};
 
