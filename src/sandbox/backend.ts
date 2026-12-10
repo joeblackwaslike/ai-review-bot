@@ -80,7 +80,7 @@ export const LAUNCH_WRAPPER = [
 	'JOBDIR="$1"; BUDGET="$2"; ENTRY="$3"; ROOT="$4"; ATTEMPT="$5"',
 	'ERRFILE="$JOBDIR/launch-error"; [ -n "$ATTEMPT" ] && ERRFILE="$ERRFILE.$ATTEMPT"',
 	'exec 2>>"$JOBDIR/launch.log"',
-	'for tool in flock timeout node; do command -v "$tool" >/dev/null || { echo "$tool is missing" > "$ERRFILE"; exit 127; }; done',
+	'for tool in flock timeout node grep; do command -v "$tool" >/dev/null || { echo "$tool is missing" > "$ERRFILE"; exit 127; }; done',
 	'exec 9>"$JOBDIR/lock"',
 	"flock -n 9 || exit 0",
 	'[ -e "$JOBDIR/launched" ] && grep -Eq \'"state": ?"(done|failed)"\' "$JOBDIR/status.json" 2>/dev/null && exit 0',

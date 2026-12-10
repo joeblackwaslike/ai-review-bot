@@ -47,7 +47,7 @@ function scratch() {
 function toolbox(
 	dir: string,
 	tools: ("flock" | "timeout" | "node")[],
-	options: { failingMv?: boolean } = {},
+	options: { failingMv?: boolean; noGrep?: boolean } = {},
 ) {
 	const bin = join(dir, "bin");
 	mkdirSync(bin);
@@ -56,7 +56,7 @@ function toolbox(
 	else if (mv) symlinkSync(mv, join(bin, "mv"));
 	if (rm) symlinkSync(rm, join(bin, "rm"));
 	if (sleep) symlinkSync(sleep, join(bin, "sleep"));
-	if (grep) symlinkSync(grep, join(bin, "grep"));
+	if (grep && !options.noGrep) symlinkSync(grep, join(bin, "grep"));
 	if (tools.includes("flock") && flock) symlinkSync(flock, join(bin, "flock"));
 	if (tools.includes("timeout")) {
 		writeFileSync(
@@ -250,6 +250,18 @@ describe.skipIf(!flock || !bash)("launch wrapper under a real shell", () => {
 		expect(await launch(bin, jobDir).exited).toBe(0);
 
 		expect(existsSync(join(jobDir, "launched"))).toBe(false);
+	});
+
+	it("leaves launch-error and no pid when grep is missing", async () => {
+		const { dir, jobDir } = scratch();
+		const bin = toolbox(dir, ["flock", "timeout", "node"], { noGrep: true });
+
+		expect(await launch(bin, jobDir).exited).toBe(127);
+
+		expect(readFileSync(join(jobDir, "launch-error"), "utf8")).toBe(
+			"grep is missing\n",
+		);
+		expect(existsSync(join(jobDir, "pid"))).toBe(false);
 	});
 
 	it("a cancel marker blocks the job but the pid file is already written", async () => {
