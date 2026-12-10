@@ -27,6 +27,20 @@ export function buildAnnotations(review: ReviewDecision): Annotation[] {
 	}));
 }
 
+export type CheckRunPayload = {
+	owner: string;
+	repo: string;
+	name: string;
+	head_sha: string;
+	status: "completed";
+	conclusion: "action_required" | "success" | "neutral";
+	output: {
+		title: string;
+		summary: string;
+		annotations: Annotation[];
+	};
+};
+
 /** The body of the check-run POST, or null when there is nothing to annotate. */
 export function buildCheckRunPayload(
 	owner: string,
@@ -34,7 +48,7 @@ export function buildCheckRunPayload(
 	headSha: string,
 	review: ReviewDecision,
 	commentPrefix: string,
-): Record<string, unknown> | null {
+): CheckRunPayload | null {
 	const annotations = buildAnnotations(review);
 	if (annotations.length === 0) return null;
 

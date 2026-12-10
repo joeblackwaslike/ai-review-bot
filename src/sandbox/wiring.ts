@@ -126,6 +126,7 @@ export function buildSandboxReviewDeps(
 			owner,
 			repo,
 			pullNumber,
+			appSlug: config.appSlug,
 			scheduleRescan: async (_runId, atMs) => {
 				if (!(await reentry.at(atMs, "rescan")))
 					throw new Error("could not schedule the duplicate re-scan");
