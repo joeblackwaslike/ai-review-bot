@@ -45,7 +45,7 @@
 		"db:generate": "drizzle-kit generate",
 		"db:migrate": "drizzle-kit migrate",
 		"bundle:job": "bun scripts/bundle-job.ts",
-		"sandbox:e2e": "bun scripts/sandbox-e2e.ts",
+		"sandbox:e2e": "vite-node scripts/sandbox-e2e.ts",
 		"config:check": "bun scripts/config-check.ts",
 		"docs:config": "bun scripts/gen-config-docs.ts",
 		"docs:dev": "vitepress dev docs",
