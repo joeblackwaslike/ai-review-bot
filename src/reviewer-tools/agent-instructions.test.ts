@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { cutBytes, runAgentInstructions } from "./agent-instructions.js";
+import { TRUNCATED_MARK } from "./git-runner.js";
 import type { GitRunner } from "./tool-set.js";
 import type { BlobReader, BlobResult } from "./types.js";
 
@@ -383,5 +384,105 @@ describe("cutBytes", () => {
 	it("keeps the longest whole-character prefix that fits", () => {
 		expect(cutBytes("é€", 3)).toBe("é");
 		expect(cutBytes("abc", 3)).toBe("abc");
+	});
+});
+
+describe("runAgentInstructions import detection", () => {
+	const importing = (line: string, extra: Tree = {}) =>
+		resolve({ "CLAUDE.md": `rules ${line}`, ...extra }, ["a.ts"]);
+
+	it("ignores scoped-package and handle-like tokens", async () => {
+		const out = await importing("see @types/node and @user.name and @v2/api", {
+			"types/node": "x",
+		});
+		expect(sources(out)).toEqual(["CLAUDE.md"]);
+		expect(out.skipped).toEqual([]);
+	});
+
+	it.each([
+		["@CONVENTIONS.md", "CONVENTIONS.md"],
+		["@docs/x.md", "docs/x.md"],
+		["@./y.md", "y.md"],
+	])("still follows %s", async (token, target) => {
+		const out = await importing(token, { [target]: "body" });
+		expect(sources(out)).toEqual(["CLAUDE.md", target]);
+	});
+
+	it("follows a ../ import from a nested file", async () => {
+		const out = await resolve(
+			{ "docs/CLAUDE.md": "see @../z.md", "z.md": "z" },
+			["docs/a.ts"],
+		);
+		expect(sources(out)).toEqual(["docs/CLAUDE.md", "z.md"]);
+	});
+
+	it("skips a home-directory import with the outside-the-repository reason", async () => {
+		const out = await importing("@~/rules.md");
+		expect(out.skipped).toEqual([
+			{
+				source: "~/rules.md",
+				reason: "import outside the repository is not read",
+			},
+		]);
+	});
+
+	it("skips an import that climbs above the repository root with a rejection reason", async () => {
+		const out = await importing("@../../x.md");
+		expect(out.skipped).toHaveLength(1);
+		expect(out.skipped[0]?.reason).toMatch(/^import path rejected: /);
+	});
+});
+
+describe("runAgentInstructions directory listing", () => {
+	const tree: Tree = { "AGENTS.md": "root", ".claude/rules/r.md": "rule" };
+	const run = (
+		git: GitRunner,
+		signal?: AbortSignal,
+		report?: (d: string) => void,
+	) => runAgentInstructions(readerOf(tree), ["a.ts"], signal, git, report);
+
+	it("keeps base-file blocks, lists skip reasons and reports the git error when the listing fails", async () => {
+		const reports: string[] = [];
+		const git: GitRunner = {
+			baseSha: "b",
+			headSha: "h",
+			run: async () => {
+				throw new Error("fatal: bad object");
+			},
+		};
+		const out = await run(git, undefined, (d) => reports.push(d));
+		if ("error" in out) throw new Error(out.message);
+		expect(sources(out)).toEqual(["AGENTS.md"]);
+		expect(out.skipped.map((s) => s.reason)).toContain(
+			"directory listing failed",
+		);
+		expect(reports).toEqual(["fatal: bad object"]);
+	});
+
+	it("notes a listing that was cut short", async () => {
+		const git: GitRunner = {
+			baseSha: "b",
+			headSha: "h",
+			run: async () => `.claude/rules/r.md\0${TRUNCATED_MARK}`,
+		};
+		const out = await run(git);
+		if ("error" in out) throw new Error(out.message);
+		expect(out.skipped).toContainEqual({
+			source: "directory listing",
+			reason: "listing was cut short, some rule files may be missing",
+		});
+	});
+
+	it("rethrows an abort instead of treating it as a failed listing", async () => {
+		const controller = new AbortController();
+		const git: GitRunner = {
+			baseSha: "b",
+			headSha: "h",
+			run: async () => {
+				controller.abort();
+				throw controller.signal.reason;
+			},
+		};
+		await expect(run(git, controller.signal)).rejects.toBeDefined();
 	});
 });

@@ -321,7 +321,13 @@ export function createReviewerTools(env: ToolEnv): {
 					)
 				: toolError("bad_args", "tool not available"),
 		agent_instructions: (input: { paths: string[] }, signal) =>
-			runAgentInstructions(blobs(), input.paths, signal, env.git),
+			runAgentInstructions(
+				blobs(),
+				input.paths,
+				signal,
+				env.git,
+				swallowed("agent_instructions"),
+			),
 		ci_results: async (input: { ref?: string }, signal) =>
 			env.github && env.pr
 				? runCiResults(

@@ -1,6 +1,7 @@
 import { posix } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { TRUNCATED_MARK } from "./git-runner.js";
+import { describePortError } from "./github-port.js";
 import { globMatches } from "./glob-match.js";
 import { normalizeRepoPath } from "./paths.js";
 import type { GitRunner } from "./tool-set.js";
@@ -100,12 +101,23 @@ function ancestors(path: string): string[] {
 const inDir = (dir: string, name: string): string =>
 	dir === "" ? name : `${dir}/${name}`;
 
+const DOC_EXTENSION = /\.(?:md|mdc|mdx|txt)$/i;
+const FILE_EXTENSION = /\.[A-Za-z0-9]+$/;
+const EXPLICIT_PATH = /^(?:\.{1,2}\/|\/|~)/;
+
+function looksLikeFile(target: string): boolean {
+	if (EXPLICIT_PATH.test(target)) return true;
+	const last = target.split("/").at(-1) ?? "";
+	if (!FILE_EXTENSION.test(last)) return false;
+	return target.includes("/") || DOC_EXTENSION.test(last);
+}
+
 function importTargets(text: string): string[] {
 	const stripped = text.replace(FENCE, "").replace(CODE_SPAN, "");
 	const targets: string[] = [];
 	for (const match of stripped.matchAll(IMPORT)) {
 		const target = (match[1] ?? "").replace(/[.,;:!?]+$/, "");
-		if (target.includes("/") || target.includes(".")) targets.push(target);
+		if (looksLikeFile(target)) targets.push(target);
 	}
 	return targets;
 }
@@ -120,6 +132,7 @@ function createResolver(
 	blobs: BlobReader,
 	git: GitRunner | undefined,
 	signal: AbortSignal | undefined,
+	report: ((detail: string) => void) | undefined,
 ): Resolver {
 	const skipped = new Map<string, { source: string; reason: string }>();
 	const cache = new Map<string, Promise<string | undefined>>();
@@ -188,7 +201,9 @@ function createResolver(
 					.filter((p) => p !== "")
 					.sort();
 			})
-			.catch(() => {
+			.catch((err: unknown) => {
+				if (signal?.aborted) throw err;
+				report?.(describePortError(err));
 				for (const dir of FAMILY_DIRS) {
 					skip(dir, "directory listing failed");
 				}
@@ -406,6 +421,7 @@ export async function runAgentInstructions(
 	paths: string[],
 	signal?: AbortSignal,
 	git?: GitRunner,
+	report?: (detail: string) => void,
 ): Promise<AgentInstructionsResult | ToolError> {
 	if (paths.length === 0 || paths.length > MAX_PATHS) {
 		return {
@@ -413,7 +429,7 @@ export async function runAgentInstructions(
 			message: `pass between 1 and ${MAX_PATHS} paths`,
 		};
 	}
-	const resolver = createResolver(blobs, git, signal);
+	const resolver = createResolver(blobs, git, signal, report);
 	const results: AgentInstructionsResult["results"] = [];
 	const sourceTexts = new Map<string, { text: string; truncated: boolean }>();
 	const dropped = new Set<string>();

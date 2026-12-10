@@ -42,6 +42,7 @@ export function createGitRunner(options: GitRunnerOptions): GitRunner {
 					killed?: boolean;
 					stdout?: string;
 				};
+				if (callOptions?.signal?.aborted) throw err;
 				const capped = failure.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER";
 				if (capped || failure.killed === true) {
 					return `${failure.stdout ?? ""}${TRUNCATED_MARK}`;

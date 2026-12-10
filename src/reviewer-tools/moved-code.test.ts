@@ -542,8 +542,10 @@ describe("createGitRunner limits", () => {
 	it("rejects and stops the child when the caller aborts", async () => {
 		const run = await runner();
 		const controller = new AbortController();
+		const started = Date.now();
 		const pending = run(slow, { signal: controller.signal });
 		setTimeout(() => controller.abort(), 100);
-		await expect(pending).rejects.toThrow();
+		await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+		expect(Date.now() - started).toBeLessThan(3000);
 	});
 });
