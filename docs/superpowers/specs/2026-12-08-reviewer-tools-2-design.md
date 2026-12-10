@@ -8,7 +8,7 @@ An engineer reviewing a PR asks four things before commenting on a line that the
 
 ## Goals
 
-- `moved_code`: the reviewer can ask which blocks the PR moved, copied or renamed, with source and destination ranges and what differs. It reads the diff model already built per review, so it adds no git work.
+- `moved_code`: the reviewer can ask which files the PR renamed or copied and which blocks it moved, with source and destination ranges. It runs the git commands the context-building reference already defines (`git-diff-M`, `color-moved`, and `blame-C` for origin), so it needs no model of its own.
 - `agent_instructions`: for a path, the instruction blocks that apply from the base branch, in precedence order, with source.
 - `ci_results`: check runs for the head commit with conclusion, summary and annotations (file, line, message).
 - `linked_work_item`: the issue or spec the PR says it implements, with title, body and acceptance criteria.
@@ -16,10 +16,10 @@ An engineer reviewing a PR asks four things before commenting on a line that the
 
 ## Non-goals
 
-- `job_log`, `ci_artifact`, `blame`, `file_history`, `function_history`, scanners, `structural_diff`, `renames` (the diff model already reports renames inside `moved_code`). Each is its own spec.
+- `job_log`, `ci_artifact`, `blame`, `file_history`, `function_history`, scanners, `structural_diff`, `renames` (file renames come out of the same `git diff -M` that `moved_code` runs). Each is its own spec.
 - External trackers (Jira, Linear). Sources are GitHub closing references, beads ids found in the PR text, and spec files the body links. More sources arrive through customization (t0c.47).
 - Choosing the review architecture. That stays with t0c.46. These are tools; which agent calls them is not decided here.
-- Turning `REVIEWER_TUNING.diffModel` on. The yu6 seed comparison (2026-12-07) did not show the notes helping. `moved_code` is a query tool and does not depend on that switch.
+- Turning `REVIEWER_TUNING.diffModel` on, or reading the diff model from the tool. The yu6 seed comparison (2026-12-07) did not show the notes helping, and the git commands answer the same question with less code. The diff model stays as it is.
 
 ## Anti-goals
 
@@ -29,6 +29,7 @@ An engineer reviewing a PR asks four things before commenting on a line that the
 
 ## Constraints
 
+- Git commands run through argv (never a shell) with the isolated git environment the checkout already uses, and a per-command timeout and output cap.
 - Tools live in `src/reviewer-tools/`. Adding one touches four places in `tool-set.ts`: the `SCHEMAS` entry, the `runners` entry, the `define(...)` entry and `offered()`. `evidence.ts` picks up the name from `TOOL_NAMES`.
 - Per-session call budget (12) and per-call timeout (30 s) stay as they are. New tools count against the same budget.
 - File reads go through `BlobReader`, never the contents API (spec of 2026-11-28, anti-goal).
@@ -37,7 +38,7 @@ An engineer reviewing a PR asks four things before commenting on a line that the
 ## Approaches considered
 
 1. **All four through one new `GithubPort` on `ToolEnv`.** One seam, but it forces `moved_code` and `agent_instructions`, which need no API, to wait on a token being plumbed into the sandbox job.
-2. **Split by what each needs (recommended).** `moved_code` reads the diff model and `agent_instructions` reads base blobs, so they ship with no new plumbing. `ci_results` and `linked_work_item` share a small `GithubPort` added in a later task. The sandbox job gets API access only for these two and only through the port.
+2. **Split by what each needs (recommended).** `moved_code` runs git in the checkout and `agent_instructions` reads base blobs, so they ship with no new plumbing. `ci_results` and `linked_work_item` share a small `GithubPort` added in a later task. The sandbox job gets API access only for these two and only through the port.
 3. **Run a pre-pass instead of tools.** Triage detects operations and code fetches everything into the shared prompt. Rejected for this spec: process-design.md leaves that choice to t0c.46, and tools work under either outcome.
 
 Chosen: 2.
@@ -46,9 +47,17 @@ Chosen: 2.
 
 ### `moved_code`
 
-Input: none, or an optional `path` filter. Returns the diff model's operations of type `relocation`, `copy` and `rename`: for each, source and destination spans (file, side, lines), whether the body is exact, the divergence classes (comment-only, rename, signature, receiver, code), and `shape.sourceNew` for copies. Capped at 20 operations, ordered by `reviewWeight` descending, with a truncation flag and the omitted count. Operations the model's independent checker rejected are not returned.
+Powered by the git commands in [context-building.md](../../review-ontology/context-building.md), run in the checkout against `base...head`. Input: none, or an optional `path` filter. Three commands, in order:
 
-The model reaches the tool through a new optional `diffModel` field on `ToolEnv`, set from the model `review.ts` already builds in `prepareDiffInput`. The model is built whether or not the prompt switch is on, so the tool works with the switch off. When the build failed or timed out, the tool returns `unavailable: diff model not built`.
+1. **File renames and copies.** `git diff -M -C --find-copies-harder --name-status base...head` (`git-diff-M`). Yields `R092 old new` and `C..` lines: old path, new path, similarity.
+2. **Moved blocks.** `git diff --color=always --color-moved=zebra --color-moved-ws=allow-indentation-change base...head` (`color-moved`), with `color.diff.oldMoved`, `newMoved` and their `Alternative` variants set to distinct sentinel colors through `-c`. The output is ANSI text, so the tool parses lines by those sentinel codes and groups consecutive moved lines into blocks with file, side and line range from the hunk headers. It pairs a removed block with an added block when the zebra alternation and line counts agree, and reports the two ranges unpaired otherwise. Indentation-only changes still count as moved.
+3. **Origin of added code, on request.** With `path` and a line range, `git blame -w -M -C -C -C -L start,end head -- path` (`blame-C`), parsed from `--line-porcelain`. A line blamed to an older commit in another file is a move or copy. A line blamed to a commit inside the PR is new.
+
+Output: file operations (status, old, new, similarity), moved blocks (source and destination range, line count), and for the blame mode each distinct origin commit with its path. At most 20 entries per list, largest first, with a truncation flag and the omitted count.
+
+What it cannot see, and says so in the result's `notes`: a body that changed in transit shows as unmoved lines at the changed spots, and a renamed symbol is invisible unless its body lines survive unchanged (both from the reference's notes on `color-moved`). Whether a moved body is byte-identical is answerable from the pair of ranges with `read_file`. The `tree-sitter-diff` (difftastic) check is left out: the reference marks its machine-readable output and large-input fallback as unverified.
+
+`ToolEnv` gains `git?: { run(args: string[]): Promise<string>; baseSha: string; headSha: string }`, built in `toolEnvForCheckout` from the checkout path, SHAs and `gitEnv` it already holds. Without it the tool is not offered. The hosted sandbox job has the same checkout, so it gets the tool with no extra credentials.
 
 ### `agent_instructions`
 
@@ -84,7 +93,8 @@ interface GithubPort {
 ## Calls I made without asking Joe
 
 - Four tools in one spec, three plan tasks: (1) `moved_code`, (2) `agent_instructions`, (3) `GithubPort` with `ci_results` and `linked_work_item`.
-- `moved_code` also covers renames and copies; no separate `renames` tool.
+- `moved_code` is git commands from the context-building reference, not the diff model; it also covers renames and copies, so there is no separate `renames` tool.
+- `difft` and the diff model's divergence classes are out of v1.
 - Caps: 20 operations, 20 paths, 8 KB per instruction block, 32 KB total, 30 annotations, 3 work items.
 - Windsurf, Cline, Junie instruction formats, ticket comments and external trackers deferred.
 - Instruction files read at base always, even when the PR edits them; the edited version is reviewed as a normal changed file.
@@ -92,10 +102,10 @@ interface GithubPort {
 
 ## Verification
 
-- Unit tests per tool with the existing fakes: `moved_code` against a diff model built from a fixture patch (move, copy, rename, checker-rejected claim, truncation); `agent_instructions` against a fixture tree (nested AGENTS.md precedence, `@` import hops and cycle, `paths:` glob, missing file, oversize file, hostile text stays wrapped); `ci_results` and `linked_work_item` against a fake `GithubPort` (pending run, annotation cap, no linked issue, beads id, spec path).
+- Unit tests per tool with the existing fakes: `moved_code` against a real fixture repo built with git in a temp dir (file rename with edits, copy, a block moved between files, an indentation-only move, a body changed in transit, blame origin inside and outside the PR, truncation); `agent_instructions` against a fixture tree (nested AGENTS.md precedence, `@` import hops and cycle, `paths:` glob, missing file, oversize file, hostile text stays wrapped); `ci_results` and `linked_work_item` against a fake `GithubPort` (pending run, annotation cap, no linked issue, beads id, spec path).
 - Evidence test: a finding citing each new tool verifies against the call ledger, and a citation of a call that did not happen is prefixed `unverified:`.
-- Seed check: `replay --seeds --strategy a` with the tools on for REL-01 and REL-10 shows `moved_code` called on the move seeds. Detection is reported, no pass threshold, and the live cost run needs Joe's cost approval as in 0vwz.
+- Seed check: `replay --seeds --strategy a` with the tools on for REL-01 and REL-10 shows `moved_code` called on the move seeds and its blocks matching each seed's truth list. Detection is reported, no pass threshold, and the live cost run needs Joe's cost approval as in 0vwz.
 
 ## Left to the builder
 
-Glob matching library (reuse what `search` uses if it fits), exact GraphQL query text, and the file layout inside `src/reviewer-tools/`.
+Glob matching library (reuse what `search` uses if it fits), the sentinel color values and ANSI parser for `color-moved`, exact GraphQL query text, and the file layout inside `src/reviewer-tools/`.
