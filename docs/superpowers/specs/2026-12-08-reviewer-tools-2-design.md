@@ -77,15 +77,15 @@ Input: none (head commit) or `ref`. Calls `check-runs` for the commit and, for e
 
 ### `linked_work_item`
 
-Input: none. Sources in order: GraphQL `closingIssuesReferences`, `Fixes #n` style references in the body, beads ids found in the title, body or branch name, and spec or plan paths in the body that exist at base (read through `BlobReader`). Returns for each item its source kind, title, body (capped at 6 KB), labels, and acceptance criteria parsed from a task list when present. Comments are left out of v1. At most 3 items.
+Input: none. Sources in order: GraphQL `closingIssuesReferences`, `Fixes #n` style references in the body, beads ids found in the title, body or branch name, and spec or plan paths in the body (read through `BlobReader`, at base first and at head when the file is missing at base, because a PR often adds its own spec). Only the first 16 KB of the body is scanned, at most 5 `Fixes #n` references are looked up and at most 5 spec paths are read. Returns for each item its source kind, title, body (capped at 6 KB), labels, and acceptance criteria parsed from a task list when present. Spec paths that could not be read are listed in `skipped` with a reason, and `truncated` is set whenever a cap dropped something. Comments are left out of v1. At most 3 items.
 
 ### `GithubPort`
 
 ```ts
 interface GithubPort {
-  checkRuns(ref: string): Promise<CheckRunSummary[]>;
-  annotations(checkRunId: number): Promise<Annotation[]>;
-  closingIssues(): Promise<IssueSummary[]>;
+  checkRuns(ref: string): Promise<{ runs: CheckRunSummary[]; total: number }>;
+  annotations(checkRunId: number): Promise<{ items: Annotation[]; full: boolean }>;
+  closingIssues(): Promise<{ issues: IssueSummary[]; truncated: boolean; omitted: number }>;
   issue(ref: string): Promise<IssueSummary | undefined>;
 }
 ```
@@ -99,6 +99,7 @@ interface GithubPort {
 - `difft` and the diff model's divergence classes are out of v1.
 - Caps: 20 operations, 20 paths, 8 KB per instruction block, 32 KB total, 30 annotations, 3 work items.
 - Windsurf, Cline, Junie instruction formats, ticket comments and external trackers deferred.
+- Specs named in a PR body are read at base and fall back to head when missing at base. The PR author is trusted whenever tools are offered, and the text is still wrapped as untrusted.
 - Instruction files read at base always, even when the PR edits them; the edited version is reviewed as a normal changed file.
 - No change to `REVIEWER_TUNING`; the tools are offered under the existing tools flag.
 
