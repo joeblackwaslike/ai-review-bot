@@ -47,7 +47,7 @@ export interface LinkedWorkItemResult {
 	skipped: { path: string; reason: string }[];
 	notes: string[];
 	closing_issues_omitted?: number;
-	items: { path: string }[];
+	items: { path: string; line: number; end: number }[];
 	unavailable?: true;
 	message?: string;
 }
@@ -223,7 +223,13 @@ export async function runLinkedWorkItem(
 		truncated: overflow,
 		skipped,
 		notes,
-		items: items.filter((i) => i.kind === "spec").map((i) => ({ path: i.ref })),
+		items: items
+			.filter((i) => i.kind === "spec")
+			.map((i) => ({
+				path: i.ref,
+				line: 1,
+				end: i.body.replace(/\n$/, "").split("\n").length,
+			})),
 		...(closingOmitted > 0 ? { closing_issues_omitted: closingOmitted } : {}),
 		...(githubFailed
 			? {

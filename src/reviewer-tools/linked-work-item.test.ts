@@ -252,7 +252,31 @@ describe("runLinkedWorkItem", () => {
 			title: "X design",
 		});
 		expect(out.items).toEqual([
-			{ path: "docs/superpowers/specs/2026-12-08-x-design.md" },
+			{
+				path: "docs/superpowers/specs/2026-12-08-x-design.md",
+				line: 1,
+				end: 3,
+			},
+		]);
+	});
+
+	it("ends the spec range at the last line of the capped body", async () => {
+		const text = `# Big\n${"line of spec text\n".repeat(2000)}`;
+		const out = await run(
+			port(),
+			{ body: "Spec: docs/specs/big.md" },
+			{
+				"docs/specs/big.md": text,
+			},
+		);
+		const body = out.work_items[0]?.body ?? "";
+		expect(out.work_items[0]?.truncated).toBe(true);
+		expect(out.items).toEqual([
+			{
+				path: "docs/specs/big.md",
+				line: 1,
+				end: body.replace(/\n$/, "").split("\n").length,
+			},
 		]);
 	});
 
