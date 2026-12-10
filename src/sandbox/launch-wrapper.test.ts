@@ -28,6 +28,7 @@ const bash = which("bash");
 const mv = which("mv");
 const rm = which("rm");
 const sleep = which("sleep");
+const grep = which("grep");
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -55,6 +56,7 @@ function toolbox(
 	else if (mv) symlinkSync(mv, join(bin, "mv"));
 	if (rm) symlinkSync(rm, join(bin, "rm"));
 	if (sleep) symlinkSync(sleep, join(bin, "sleep"));
+	if (grep) symlinkSync(grep, join(bin, "grep"));
 	if (tools.includes("flock") && flock) symlinkSync(flock, join(bin, "flock"));
 	if (tools.includes("timeout")) {
 		writeFileSync(
@@ -223,6 +225,21 @@ describe.skipIf(!flock || !bash)("launch wrapper under a real shell", () => {
 			'{"state":"done"}',
 		);
 		expect(existsSync(join(jobDir, "findings.json"))).toBe(true);
+	});
+
+	it.each([
+		["no status", undefined],
+		["a running status", '{"state":"running"}'],
+	])("reruns a job that died with %s and clears the stale marker first", async (_name, status) => {
+		const { dir, jobDir } = scratch();
+		const bin = toolbox(dir, ["flock", "timeout", "node"]);
+		expect(await launch(bin, jobDir).exited).toBe(0);
+		if (status !== undefined)
+			writeFileSync(join(jobDir, "status.json"), status);
+
+		expect(await launch(bin, jobDir).exited).toBe(0);
+
+		expect(readFileSync(join(jobDir, "ran"), "utf8")).toBe("ran\nran\n");
 	});
 
 	it("does not mark a launch as run when the cancel marker stopped it", async () => {
