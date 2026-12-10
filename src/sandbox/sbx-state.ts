@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { KvClient } from "../feedback/kv.js";
 import {
 	DEL_IF_EQ,
+	EXPIRE_IF_EQ,
 	SET_IF_HELD,
 	ZREM_IF_STALE,
 } from "../feedback/kv-scripts.js";
@@ -147,6 +148,21 @@ export async function writeSbx(
 
 export const tryLock = (kv: KvClient, sandbox: string, token: string) =>
 	kv.setNx(lockKey(sandbox), token, LOCK_TTL_SECONDS);
+
+/** Extends the lock's TTL while `token` still holds it. False means the lock is gone or taken. */
+export async function renewLock(
+	kv: KvClient,
+	sandbox: string,
+	token: string,
+): Promise<boolean> {
+	return (
+		(await kv.eval(
+			EXPIRE_IF_EQ,
+			[lockKey(sandbox)],
+			[token, String(LOCK_TTL_SECONDS)],
+		)) === 1
+	);
+}
 
 export async function unlock(
 	kv: KvClient,

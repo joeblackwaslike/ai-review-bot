@@ -31,9 +31,11 @@ import {
 	jobDirOf,
 	jobProcesses,
 	jobsKey,
+	LOCK_TTL_SECONDS,
 	liveJobs,
 	lockKey,
 	readSbx,
+	renewLock,
 	SBX_INDEX,
 	type SbxRecord,
 	sessionOf,
@@ -51,6 +53,7 @@ const ROTATE_AFTER_MS = 23 * 60 * 60_000;
 const EXTEND_EVERY_MS = 60_000;
 const LAUNCH_GRACE_MS = 30_000;
 const POLL_STEP_MS = 250;
+const LOCK_HEARTBEAT_MS = (LOCK_TTL_SECONDS * 1000) / 3;
 const MAX_STATUS_BYTES = 64 * 1024;
 const MAX_FINDINGS_BYTES = 4 * 1024 * 1024;
 const MAX_PID_BYTES = 32;
@@ -384,10 +387,24 @@ export class SandboxBackend {
 		for (let attempt = 0; attempt < attempts; attempt++) {
 			const token = newRunId();
 			if (await tryLock(this.deps.kv, sandbox, token)) {
+				const beat = setInterval(() => {
+					renewLock(this.deps.kv, sandbox, token).then(
+						(renewed) => {
+							if (!renewed)
+								console.warn("sandbox lock lost while work was running", {
+									sandbox,
+								});
+						},
+						(error) => {
+							console.warn("sandbox lock renewal failed", { sandbox, error });
+						},
+					);
+				}, LOCK_HEARTBEAT_MS);
 				try {
 					const result = await work(token);
 					if (result !== null) return result;
 				} finally {
+					clearInterval(beat);
 					await unlock(this.deps.kv, sandbox, token);
 				}
 			}
