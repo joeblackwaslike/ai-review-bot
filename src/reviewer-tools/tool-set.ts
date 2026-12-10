@@ -6,6 +6,7 @@ import {
 	createCallLedger,
 	type LedgerLocation,
 } from "./ledger.js";
+import { runMovedCode } from "./moved-code.js";
 import { normalizeRepoPath } from "./paths.js";
 import { readFile } from "./read-file.js";
 import { search } from "./search.js";
@@ -22,11 +23,21 @@ import { wrapUntrusted } from "./wrap.js";
 const DEFAULT_MAX_CALLS = 12;
 const DEFAULT_TOOL_TIMEOUT_MS = 30_000;
 const MAX_WARMING_REFUNDS = 3;
+const MAX_MOVED_LINES = 2000;
+
+/** Runs git in the PR checkout; `run` takes argv after `git` and returns stdout, ending in a truncation mark when a cap or timeout cut it short. */
+export interface GitRunner {
+	run(args: string[]): Promise<string>;
+	baseSha: string;
+	headSha: string;
+}
 
 export interface ToolEnv {
 	blobs: BlobReader;
 	ws: Workspace;
 	symbols: SymbolBackend;
+	git?: GitRunner;
+	changedPaths?: ReadonlySet<string>;
 	signal?: AbortSignal;
 	onToolError?: (info: {
 		tool: string;
@@ -44,6 +55,7 @@ export interface Readiness {
 	files: boolean;
 	search_head: boolean;
 	symbols_head: boolean;
+	git: boolean;
 }
 
 const ref = z.enum(["base", "head"]);
@@ -96,6 +108,20 @@ const SCHEMAS = {
 			path: z.string().optional(),
 			glob: z.string().optional(),
 			...paging,
+		}),
+	},
+	moved_code: {
+		description:
+			"List the files the PR renamed or copied and the blocks of code it moved, with source and destination ranges. Pass path to narrow to one changed file. Pass origin (a changed path and a line range of at most 200 lines) to see which older commits and paths those added lines came from.",
+		schema: z.object({
+			path: z.string().optional(),
+			origin: z
+				.object({
+					path: z.string(),
+					start: z.number().int().min(1),
+					end: z.number().int().min(1),
+				})
+				.optional(),
 		}),
 	},
 } as const;
@@ -160,7 +186,15 @@ function returnedLocations(
 		if (typeof item.path === "string") {
 			const line = typeof item.line === "number" ? item.line : undefined;
 			const end = typeof item.end === "number" ? item.end : undefined;
-			if (name === "find_symbol" && line !== undefined && end !== undefined) {
+			if (name === "moved_code" && line !== undefined && end !== undefined) {
+				const last = Math.min(end, line + MAX_MOVED_LINES);
+				for (let n = line; n <= last; n++)
+					out.push({ path: item.path, line: n });
+			} else if (
+				name === "find_symbol" &&
+				line !== undefined &&
+				end !== undefined
+			) {
 				const source = typeof item.source === "string" ? item.source : "";
 				const shown = source === "" ? 1 : source.split("\n").length;
 				const last = Math.min(end, line + shown - 1);
@@ -238,10 +272,15 @@ export function createReviewerTools(env: ToolEnv): {
 		find_symbol: (input, signal) => findSymbol(symbolEnv(signal), input),
 		find_references: (input, signal) =>
 			findReferences(symbolEnv(signal), input),
+		moved_code: async (input, signal) =>
+			env.git
+				? runMovedCode(env.git, input, env.changedPaths ?? new Set(), signal)
+				: toolError("bad_args", "tool not available"),
 	};
 
 	function offered(name: ToolName, ready: Readiness): boolean {
 		if (!hasCheckout(env.ws)) return name === "read_file" && ready.files;
+		if (name === "moved_code") return ready.git && env.git !== undefined;
 		if (FILE_TOOLS.includes(name)) return ready.files;
 		if (SEARCH_TOOLS.includes(name)) return ready.search_head;
 		return ready.symbols_head;
@@ -250,6 +289,9 @@ export function createReviewerTools(env: ToolEnv): {
 	function available(name: ToolName): boolean {
 		const ready = env.ready?.();
 		if (ready !== undefined) return offered(name, ready);
+		if (name === "moved_code") {
+			return hasCheckout(env.ws) && env.git !== undefined;
+		}
 		return hasCheckout(env.ws) || name === "read_file";
 	}
 
@@ -375,6 +417,7 @@ export function createReviewerTools(env: ToolEnv): {
 		),
 		find_symbol: define("find_symbol", SCHEMAS.find_symbol.schema),
 		find_references: define("find_references", SCHEMAS.find_references.schema),
+		moved_code: define("moved_code", SCHEMAS.moved_code.schema),
 	};
 
 	return {

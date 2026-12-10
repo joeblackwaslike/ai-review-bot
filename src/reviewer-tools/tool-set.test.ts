@@ -2,6 +2,8 @@ import { rm } from "node:fs/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { checkEvidence } from "./evidence.js";
 import { makeFixtureRepo } from "./fixture-repo.js";
+import { isolatedEnv } from "./git-env.js";
+import { createGitRunner } from "./git-runner.js";
 import { gitShowReader } from "./git-show-reader.js";
 import { createReviewerTools, type Readiness } from "./tool-set.js";
 import type { SymbolBackend, Workspace } from "./types.js";
@@ -17,6 +19,7 @@ const allReady: Readiness = {
 	files: true,
 	search_head: true,
 	symbols_head: true,
+	git: true,
 };
 
 const backend: SymbolBackend = {
@@ -105,7 +108,12 @@ describe("activeTools", () => {
 	it("offers a tool only after its head capability is ready", async () => {
 		const set = await setup();
 		expect(
-			set.activeTools({ files: true, search_head: false, symbols_head: false }),
+			set.activeTools({
+				files: true,
+				search_head: false,
+				symbols_head: false,
+				git: false,
+			}),
 		).toEqual(["read_file"]);
 		expect(set.activeTools(allReady)).toEqual([
 			"read_file",
@@ -771,5 +779,90 @@ describe("reader signal", () => {
 		const out = await call(set, "read_file", readA);
 		expect(out.error).toBe("timeout");
 		expect(seen?.aborted).toBe(true);
+	});
+});
+
+describe("moved_code registration", () => {
+	async function withGit(
+		envOver: Record<string, unknown> = {},
+		files: Record<string, string> = { "a.ts": "one\ntwo\nthree\n" },
+		second: Record<string, string | null> = { "b.ts": "one\ntwo\nthree\n" },
+	) {
+		const repo = await makeFixtureRepo(files, { second });
+		dirs.push(repo.dir);
+		const git = createGitRunner({
+			cwd: repo.dir,
+			baseSha: repo.baseSha,
+			headSha: repo.headSha,
+			env: isolatedEnv(),
+		});
+		const ws: Workspace = {
+			headRoot: repo.dir,
+			baseRoot: async () => repo.dir,
+			renamedFrom: () => undefined,
+			excluded: () => false,
+			skippedPaths: [],
+			trusted: true,
+		};
+		return createReviewerTools({
+			blobs: gitShowReader(repo.dir, repo),
+			ws,
+			symbols: backend,
+			git,
+			changedPaths: new Set(["b.ts"]),
+			...envOver,
+		});
+	}
+
+	it("is offered only when the environment has a git runner", async () => {
+		const without = await setup();
+		expect(without.activeTools(allReady)).not.toContain("moved_code");
+		const withRunner = await withGit();
+		expect(withRunner.activeTools(allReady)).toContain("moved_code");
+		expect(withRunner.activeTools({ ...allReady, git: false })).not.toContain(
+			"moved_code",
+		);
+	});
+
+	it("returns bad_args without using the budget when no git runner exists", async () => {
+		const set = await setup({}, { maxCalls: 1 });
+		expect((await call(set, "moved_code", {})).error).toBe("bad_args");
+		expect((await call(set, "read_file", readA)).error).toBeUndefined();
+	});
+
+	it("wraps its result and counts against the call budget", async () => {
+		const set = await withGit({ maxCalls: 1 });
+		const wrapped = await rawExec(set, "moved_code", {}, "m-1");
+		expect(wrapped).toContain("untrusted");
+		const body = JSON.parse(wrapped.split("\n").slice(1, -1).join("\n"));
+		expect(body.files).toEqual([
+			{ status: "C", old: "a.ts", new: "b.ts", similarity: 100 },
+		]);
+		expect((await call(set, "moved_code", {})).error).toBe("calls_exhausted");
+	});
+
+	it("records every line of a moved block in the ledger", async () => {
+		const moved = [
+			"export const movedValueOne = computeMovedResult(1);",
+			"export const movedValueTwo = computeMovedResult(2);",
+			"export const movedValueThree = computeMovedResult(3);",
+		];
+		const set = await withGit(
+			{ changedPaths: new Set(["a.ts", "b.ts"]) },
+			{
+				"a.ts": `header stays here in a\n${moved.join("\n")}\n`,
+				"b.ts": "other stays here in b\n",
+			},
+			{
+				"a.ts": "header stays here in a\n",
+				"b.ts": `other stays here in b\n${moved.join("\n")}\n`,
+			},
+		);
+		await rawExec(set, "moved_code", {}, "m-2");
+		const lines = set.ledger
+			.get("m-2")
+			?.returned.filter((l) => l.path === "b.ts")
+			.map((l) => l.line);
+		expect(lines).toEqual([2, 3, 4]);
 	});
 });

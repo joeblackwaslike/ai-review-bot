@@ -34,6 +34,7 @@ const PRIMARY_ARG: Record<string, string> = {
 	find_symbol: "name",
 	find_references: "name",
 };
+const REFLESS_TOOLS: ReadonlySet<string> = new Set(["moved_code"]);
 const TOOL_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const POSITIVE_INT = /^[1-9][0-9]{0,8}$/;
 
@@ -200,11 +201,12 @@ export function checkEvidence(
 		typeof input === "object" && input !== null && "ref" in input
 			? (input as { ref: unknown }).ref
 			: undefined;
+	const refless = REFLESS_TOOLS.has(parsed.tool);
 	const ok =
 		entry !== undefined &&
 		entry.tool === parsed.tool &&
-		entryRef === parsed.ref &&
-		argsMatch(parsed.tool, parsed.args, input) &&
+		(refless || entryRef === parsed.ref) &&
+		(refless || argsMatch(parsed.tool, parsed.args, input)) &&
 		parsed.cites.every((cite) => covers(cite, entry.returned));
 	return ok
 		? { evidence: line, verified: true }

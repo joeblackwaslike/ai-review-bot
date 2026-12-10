@@ -100,7 +100,12 @@ async function toolEnv(over: Partial<ToolEnv> = {}): Promise<ToolEnv> {
 	};
 }
 
-const allReady = { files: true, search_head: true, symbols_head: true };
+const allReady = {
+	files: true,
+	search_head: true,
+	symbols_head: true,
+	git: true,
+};
 
 type Script = (index: number, signal: AbortSignal | undefined) => unknown;
 

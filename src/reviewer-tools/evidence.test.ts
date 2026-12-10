@@ -349,3 +349,34 @@ describe("checkEvidence multi-argument citations", () => {
 		).toBe(true);
 	});
 });
+
+describe("checkEvidence for moved_code", () => {
+	const ledger = () => {
+		const l = createCallLedger();
+		l.record(
+			"tc-1",
+			"moved_code",
+			{},
+			[2, 3, 4].map((line) => ({ path: "b.ts", line })),
+		);
+		return l;
+	};
+
+	it("verifies a citation of lines the call returned", () => {
+		expect(
+			checkEvidence("moved_code(b.ts, head): b.ts:2-4", "tc-1", ledger()),
+		).toEqual({ evidence: "moved_code(b.ts, head): b.ts:2-4", verified: true });
+	});
+
+	it("marks a citation of lines the call did not return as unverified", () => {
+		expect(
+			checkEvidence("moved_code(b.ts, head): b.ts:2-9", "tc-1", ledger()),
+		).toEqual({ evidence: UNVERIFIED, verified: false });
+	});
+
+	it("marks a citation of a call that was never made as unverified", () => {
+		expect(
+			checkEvidence("moved_code(b.ts, head): b.ts:2-4", "tc-9", ledger()),
+		).toEqual({ evidence: UNVERIFIED, verified: false });
+	});
+});

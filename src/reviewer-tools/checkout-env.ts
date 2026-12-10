@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import type { PullFile } from "../review.js";
 import { isolatedEnv } from "./git-env.js";
+import { createGitRunner } from "./git-runner.js";
 import { gitShowReader } from "./git-show-reader.js";
 import type { ToolEnv } from "./tool-set.js";
 import type { SymbolBackend } from "./types.js";
@@ -75,6 +76,13 @@ export function toolEnvForCheckout(
 	const env: ToolEnv = {
 		blobs: gitShowReader(checkout.path, checkout, checkout.gitEnv),
 		symbols: lexicalOnly,
+		git: createGitRunner({
+			cwd: checkout.path,
+			baseSha: checkout.baseSha,
+			headSha: checkout.headSha,
+			env: checkout.gitEnv ?? isolatedEnv(),
+		}),
+		changedPaths: new Set(files.map((f) => f.filename)),
 		onToolError: (info) => console.log("tool_error", info),
 		...(signal ? { signal } : {}),
 		ws: {
