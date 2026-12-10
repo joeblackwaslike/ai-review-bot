@@ -217,7 +217,9 @@ export function returnedLocations(
 			const line = typeof item.line === "number" ? item.line : undefined;
 			const end = typeof item.end === "number" ? item.end : undefined;
 			if (
-				(name === "moved_code" || name === "agent_instructions") &&
+				(name === "moved_code" ||
+					name === "agent_instructions" ||
+					name === "linked_work_item") &&
 				line !== undefined &&
 				end !== undefined
 			) {

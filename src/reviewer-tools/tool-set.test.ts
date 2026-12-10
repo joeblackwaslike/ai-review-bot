@@ -6,6 +6,7 @@ import { isolatedEnv } from "./git-env.js";
 import { createGitRunner } from "./git-runner.js";
 import { gitShowReader } from "./git-show-reader.js";
 import type { GithubPort } from "./github-port.js";
+import { createCallLedger } from "./ledger.js";
 import {
 	createReviewerTools,
 	type Readiness,
@@ -1157,5 +1158,60 @@ describe("returnedLocations", () => {
 
 	it("records a short range in full", () => {
 		expect(moved(3, 5)).toHaveLength(3);
+	});
+});
+
+describe("returnedLocations for linked_work_item and ci_results", () => {
+	it("expands a linked spec line range so a citation inside it can verify", () => {
+		expect(
+			returnedLocations(
+				"linked_work_item",
+				{},
+				{ items: [{ path: "docs/spec.md", line: 1, end: 4 }] },
+				undefined,
+			),
+		).toEqual([1, 2, 3, 4].map((line) => ({ path: "docs/spec.md", line })));
+	});
+
+	it("caps a linked spec range at 2000 lines", () => {
+		expect(
+			returnedLocations(
+				"linked_work_item",
+				{},
+				{ items: [{ path: "s.md", line: 1, end: 5000 }] },
+				undefined,
+			),
+		).toHaveLength(2000);
+	});
+
+	it("records a ci_results annotation as one line", () => {
+		expect(
+			returnedLocations(
+				"ci_results",
+				{},
+				{ items: [{ path: "a.ts", line: 7 }] },
+				undefined,
+			),
+		).toEqual([{ path: "a.ts", line: 7 }]);
+	});
+
+	it("verifies a linked spec citation inside the range and rejects one beyond it", () => {
+		const ledger = createCallLedger();
+		const items = [{ path: "docs/spec.md", line: 1, end: 4 }];
+		ledger.record(
+			"tc-1",
+			"linked_work_item",
+			{},
+			returnedLocations("linked_work_item", {}, { items }, undefined),
+		);
+		const inside = "linked_work_item(head): docs/spec.md:3";
+		expect(checkEvidence(inside, "tc-1", ledger)).toEqual({
+			evidence: inside,
+			verified: true,
+		});
+		expect(
+			checkEvidence("linked_work_item(head): docs/spec.md:5", "tc-1", ledger)
+				.verified,
+		).toBe(false);
 	});
 });
