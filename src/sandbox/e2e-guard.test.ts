@@ -166,37 +166,34 @@ describe("checkE2eEnv refusals", () => {
 
 describe("the e2e script", () => {
 	const script = join(import.meta.dirname, "../../scripts/sandbox-e2e.ts");
-	const hasBun = spawnSync("bun", ["--version"]).status === 0;
-
-	it.skipIf(!hasBun)(
-		"exits 2 before touching GitHub or Vercel when the environment is empty",
-		() => {
-			const run = spawnSync("bun", [script], {
-				env: { PATH: process.env.PATH ?? "" },
-				encoding: "utf8",
-			});
-
-			expect(run.status).toBe(2);
-			expect(run.stderr).toContain("did not run");
-			expect(run.stdout).not.toContain("starting");
-		},
+	const viteNode = join(
+		import.meta.dirname,
+		"../../node_modules/.bin/vite-node",
 	);
 
-	it.skipIf(!hasBun)(
-		"exits non-zero on a missing job bundle before any review is posted",
-		() => {
-			const run = spawnSync("bun", [script], {
-				env: {
-					PATH: process.env.PATH ?? "",
-					...ready,
-					JOB_BUNDLE_PATH: "/nonexistent/job-abc123abc123.mjs",
-				},
-				encoding: "utf8",
-			});
+	it("exits 2 before touching GitHub or Vercel when the environment is empty", () => {
+		const run = spawnSync(viteNode, [script], {
+			env: { PATH: process.env.PATH ?? "" },
+			encoding: "utf8",
+		});
 
-			expect(run.status).toBe(2);
-			expect(run.stderr).toContain("job-abc123abc123.mjs");
-			expect(run.stdout).not.toContain("starting");
-		},
-	);
+		expect(run.status).toBe(2);
+		expect(run.stderr).toContain("did not run");
+		expect(run.stdout).not.toContain("starting");
+	});
+
+	it("exits non-zero on a missing job bundle before any review is posted", () => {
+		const run = spawnSync(viteNode, [script], {
+			env: {
+				PATH: process.env.PATH ?? "",
+				...ready,
+				JOB_BUNDLE_PATH: "/nonexistent/job-abc123abc123.mjs",
+			},
+			encoding: "utf8",
+		});
+
+		expect(run.status).toBe(2);
+		expect(run.stderr).toContain("job-abc123abc123.mjs");
+		expect(run.stdout).not.toContain("starting");
+	});
 });
