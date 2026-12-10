@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { SET_IF_HELD } from "../feedback/kv-scripts.js";
 import { createHarness, jobInput, ROOT, runInput } from "./backend.fake.js";
 import {
 	SandboxBusyError,
@@ -312,6 +313,36 @@ describe("descendants that cannot be found", () => {
 
 		expect((await readSbx(kv, NAME))?.state).toBe("running");
 		await backend.releaseSlot(slot);
+	});
+
+	it("marks the sandbox draining before the first kill signal is sent", async () => {
+		const { backend, kv, client, job } = await started();
+		const states: (string | undefined)[] = [];
+		const run = client.run.bind(client);
+		client.run = async (ref, command) => {
+			if (command.cmd === "kill") states.push((await readSbx(kv, NAME))?.state);
+			return run(ref, command);
+		};
+
+		await backend.cancelJob(job);
+
+		expect(states.length).toBeGreaterThan(0);
+		expect(new Set(states)).toEqual(new Set(["draining"]));
+	});
+
+	it("still sends the kill signals when marking the sandbox draining fails", async () => {
+		const { backend, kv, client, job } = await started();
+		const writes = kv.eval.bind(kv);
+		kv.eval = async (...args: Parameters<typeof kv.eval>) => {
+			if (args[0] === SET_IF_HELD) throw new Error("kv down");
+			return writes(...args);
+		};
+
+		await expect(backend.cancelJob(job)).rejects.toThrow("kv down");
+
+		expect(client.liveProcesses(NAME).some((p) => p.args.includes(DIR))).toBe(
+			false,
+		);
 	});
 
 	it("marks the sandbox draining when a process survives SIGKILL", async () => {

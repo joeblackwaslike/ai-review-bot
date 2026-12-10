@@ -1443,7 +1443,8 @@ export class SandboxBackend {
 	 * its recorded identity. Failing to write the marker does not stop the
 	 * signals; it is rethrown afterwards. With no pid on record it waits briefly
 	 * for one to appear. A session that already ended has nothing to kill. After a
-	 * cancel that had processes to kill, the sandbox is marked draining, because
+	 * cancel that had processes to kill, the sandbox is marked draining before the
+	 * first signal is sent, so a crash mid-kill cannot leave it unmarked, because
 	 * descendants that leave the process group and drop the token cannot be found
 	 * by listing: they are only bounded by the job timeout and session rotation. */
 	async cancelJob(job: JobRecord): Promise<void> {
@@ -1462,22 +1463,28 @@ export class SandboxBackend {
 				if (error instanceof SessionEndedError) throw error;
 				prepError = error;
 			}
-			let signalled: boolean;
-			try {
-				signalled = await this.killJobProcesses(job, ref, jobDir);
-			} catch (error) {
-				if (!(error instanceof SessionEndedError))
-					await this.drainAfterCancel(job).catch((drainError) => {
-						if (error instanceof Error && error.cause === undefined)
-							error.cause = drainError;
-					});
-				throw error;
-			}
 			let drainError: unknown;
-			if (signalled)
+			let drained = false;
+			const drain = async () => {
+				drained = true;
 				await this.drainAfterCancel(job).catch((error) => {
 					drainError = error;
 				});
+			};
+			try {
+				await this.killJobProcesses(job, ref, jobDir, drain);
+			} catch (error) {
+				if (!(error instanceof SessionEndedError)) {
+					if (!drained) await drain();
+					if (
+						drainError !== undefined &&
+						error instanceof Error &&
+						error.cause === undefined
+					)
+						error.cause = drainError;
+				}
+				throw error;
+			}
 			if (prepError !== undefined) {
 				if (
 					drainError !== undefined &&
@@ -1558,6 +1565,7 @@ export class SandboxBackend {
 		job: JobRecord,
 		ref: SessionRef,
 		jobDir: string,
+		beforeKill: () => Promise<void>,
 	): Promise<boolean> {
 		const { client, clock, sleep } = this.deps;
 		let known = await this.knownSeen(job);
@@ -1578,6 +1586,7 @@ export class SandboxBackend {
 			}
 		}
 		if (processes.length === 0) return false;
+		await beforeKill();
 		for (const signal of ["-TERM", "-KILL"]) {
 			for (const target of (await scan()).targets) {
 				if (!(await scan()).targets.includes(target)) continue;
