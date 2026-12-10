@@ -24,6 +24,7 @@ interface Call {
 
 function harness(
 	respond: (call: Call) => Promise<{ data: unknown }> | { data: unknown },
+	appSlug?: string,
 ) {
 	const calls: Call[] = [];
 	const octokit = {
@@ -38,16 +39,23 @@ function harness(
 		owner: "o",
 		repo: "r",
 		pullNumber: 4,
+		appSlug,
 		scheduleRescan: async () => undefined,
 		emit: () => undefined,
 	});
 	return { calls, deps };
 }
 
-const review = (id: number, body: string, commit = SHA) => ({
+const review = (
+	id: number,
+	body: string,
+	commit = SHA,
+	login = "bot[bot]",
+) => ({
 	id,
 	body,
 	commit_id: commit,
+	user: { login },
 });
 
 describe("listReviewsWithMarker", () => {
@@ -69,6 +77,21 @@ describe("listReviewsWithMarker", () => {
 	it("returns an empty list only after checking a short final page", async () => {
 		const { deps } = harness(() => ({ data: [review(1, "x")] }));
 		await expect(deps.listReviewsWithMarker(SHA, MARKER)).resolves.toEqual([]);
+	});
+
+	it("ignores a marked review from another author when the app slug is known", async () => {
+		const { deps } = harness(
+			() => ({
+				data: [
+					review(1, MARKER, SHA, "mallory"),
+					review(2, MARKER, SHA, "Bot[bot]"),
+				],
+			}),
+			"bot",
+		);
+		await expect(deps.listReviewsWithMarker(SHA, MARKER)).resolves.toEqual([
+			{ id: 2 },
+		]);
 	});
 
 	it("throws when a page request fails", async () => {

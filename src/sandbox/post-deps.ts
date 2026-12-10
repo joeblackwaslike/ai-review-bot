@@ -1,3 +1,4 @@
+import { isOwnBotLogin } from "../review-metadata.js";
 import type { PostDeps, PostEvent, StoredSubmission } from "./posting.js";
 
 /** Pages read before a marker lookup gives up and throws. */
@@ -24,6 +25,7 @@ interface ListedReview {
 	id: number;
 	body: string | null;
 	commit_id?: string;
+	user?: { login?: string | null } | null;
 }
 
 export interface PostDepsOptions {
@@ -31,6 +33,8 @@ export interface PostDepsOptions {
 	owner: string;
 	repo: string;
 	pullNumber: number;
+	/** The reviewer app's slug; when set, only reviews its `[bot]` account posted match a marker. */
+	appSlug?: string;
 	scheduleRescan(runId: string, atMs: number): Promise<void> | void;
 	clock?: () => number;
 	emit?: (event: PostEvent) => void;
@@ -41,7 +45,7 @@ export interface PostDepsOptions {
  * `postReviewWithRetry`, whose own retries and marker would add POSTs inside the
  * state machine's attempt budget. */
 export function createPostDeps(options: PostDepsOptions): PostDeps {
-	const { octokit, owner, repo, pullNumber } = options;
+	const { octokit, owner, repo, pullNumber, appSlug } = options;
 	return {
 		async listReviewsWithMarker(headSha, marker) {
 			const found: { id: number }[] = [];
@@ -59,7 +63,11 @@ export function createPostDeps(options: PostDepsOptions): PostDeps {
 				if (!Array.isArray(data))
 					throw new ReviewLookupError("page is not a list");
 				for (const review of data)
-					if (review.commit_id === headSha && review.body?.includes(marker))
+					if (
+						review.commit_id === headSha &&
+						review.body?.includes(marker) &&
+						isOwnBotLogin(review.user?.login, appSlug)
+					)
 						found.push({ id: review.id });
 				if (data.length < PER_PAGE) return found;
 			}

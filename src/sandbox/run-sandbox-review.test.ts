@@ -877,3 +877,29 @@ describe("permission lookup failures", () => {
 		);
 	});
 });
+
+describe("the run lease during the inline diff-only fallback", () => {
+	it("keeps renewing the lease while diff-only runs and stops afterwards", async () => {
+		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+		try {
+			const t = setup({ backendOverrides: failAcquire });
+			const renew = vi.spyOn(t.store, "renewLease");
+			let during = 0;
+			t.diffOnly.mockImplementation(async () => {
+				const before = renew.mock.calls.length;
+				await vi.advanceTimersByTimeAsync(120_000);
+				during = renew.mock.calls.length - before;
+				return "reviewed";
+			});
+
+			await expect(t.run()).resolves.toBe("fallback");
+			expect(during).toBeGreaterThanOrEqual(2);
+
+			const after = renew.mock.calls.length;
+			await vi.advanceTimersByTimeAsync(240_000);
+			expect(renew.mock.calls.length).toBe(after);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+});

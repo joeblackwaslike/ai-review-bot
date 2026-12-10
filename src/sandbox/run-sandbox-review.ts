@@ -48,6 +48,7 @@ import {
 export type SandboxReviewResult = "posted" | "fallback" | "superseded";
 
 const LEASE_TTL_MS = 120_000;
+const LEASE_HEARTBEAT_MS = LEASE_TTL_MS / 3;
 const BUSY_RETRY_MS = 30_000;
 const DIFF_ONLY_NEED_MS = 300_000;
 const HEAD_CHECK_EVERY_MS = 30_000;
@@ -273,15 +274,35 @@ function timeLeftMs(deps: SandboxReviewDeps): number {
 	);
 }
 
+async function withLeaseHeartbeat<T>(
+	inv: Invocation,
+	work: () => Promise<T>,
+): Promise<T> {
+	const beat = setInterval(() => {
+		inv.deps.store.renewLease(inv.lease).catch((error) => {
+			console.warn("run lease heartbeat failed", {
+				runId: inv.message.runId,
+				error,
+			});
+		});
+	}, LEASE_HEARTBEAT_MS);
+	try {
+		return await work();
+	} finally {
+		clearInterval(beat);
+	}
+}
+
 async function runDiffOnly(
-	deps: SandboxReviewDeps,
+	inv: Invocation,
 ): Promise<"reviewed" | "superseded" | "queued"> {
+	const { deps } = inv;
 	if (timeLeftMs(deps) < DIFF_ONLY_NEED_MS) {
 		if (!(await deps.reentry.diffOnly()))
 			throw new Error("could not hand the run to the diff-only path");
 		return "queued";
 	}
-	return deps.diffOnly();
+	return withLeaseHeartbeat(inv, () => deps.diffOnly());
 }
 
 async function fallback(
@@ -297,9 +318,7 @@ async function fallback(
 	});
 	await put(inv, { state: "fallback", updatedAt: inv.deps.clock() });
 	await attempt("review claim release failed", () => inv.deps.claim.release());
-	return (await runDiffOnly(inv.deps)) === "superseded"
-		? "superseded"
-		: "fallback";
+	return (await runDiffOnly(inv)) === "superseded" ? "superseded" : "fallback";
 }
 
 async function supersede(inv: Invocation): Promise<SandboxReviewResult> {
@@ -593,7 +612,7 @@ async function dispatch(
 	if (record?.state === "cancelled") return "superseded";
 	if (record?.state === "fallback") {
 		await attempt("review claim release failed", () => deps.claim.release());
-		return (await runDiffOnly(deps)) === "superseded"
+		return (await runDiffOnly(inv)) === "superseded"
 			? "superseded"
 			: "fallback";
 	}
