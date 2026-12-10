@@ -493,21 +493,35 @@ describe("runMovedCode awkward inputs", () => {
 		expect(result.origins?.[0]?.path).toBe("a.ts");
 	});
 
-	it("does not report moves when repository config recolors added and removed lines", async () => {
+	it("reports only the real move when repository config recolors ordinary lines", async () => {
+		const header = "header line stays in the first file";
 		const { repo, git, changed } = await setup(
-			{ "a.ts": text(block("recolor", 10)) },
 			{
-				"a.ts": text([...block("recolor", 5), ...block("different", 5)]),
+				"a.ts": text([header, ...moved, ...block("removedPlain", 5)]),
+				"b.ts": text(["other file start line stays put"]),
+			},
+			{
+				"a.ts": text([header, ...block("addedPlain", 5)]),
+				"b.ts": text(["other file start line stays put", ...moved]),
 			},
 		);
 		for (const [key, value] of [
 			["color.diff.old", "blue"],
 			["color.diff.new", "magenta"],
+			["color.diff.oldMoved", "red"],
+			["color.diff.newMoved", "green"],
+			["color.diff.frag", "yellow"],
 		] as const) {
 			await exec("git", ["config", key, value], { cwd: repo.dir });
 		}
 		const result = ok(await runMovedCode(git, {}, changed));
-		expect(result.blocks).toEqual([]);
+		expect(result.blocks).toEqual([
+			{
+				from: { path: "a.ts", start: 2, end: 7 },
+				to: { path: "b.ts", start: 2, end: 7 },
+				lines: 6,
+			},
+		]);
 	});
 });
 
