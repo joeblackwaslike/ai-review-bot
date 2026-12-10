@@ -119,9 +119,18 @@ export function parseEvidence(line: string): ParsedEvidence | undefined {
 	if (!TOOL_NAME.test(tool)) return undefined;
 	const close = scanGroup(text, open);
 	if (close < 0) return undefined;
-	const callArgs = splitTopLevel(text.slice(open + 1, close));
-	const ref = callArgs.pop()?.trim() ?? "";
-	if (!isRef(ref) || callArgs.length === 0) return undefined;
+	const refless = REFLESS_TOOLS.has(tool);
+	const inner = text.slice(open + 1, close);
+	const callArgs = inner.trim() === "" ? [] : splitTopLevel(inner);
+	const last = callArgs.at(-1)?.trim() ?? "";
+	let ref: Ref = "head";
+	if (isRef(last)) {
+		ref = last;
+		callArgs.pop();
+	} else if (!refless) {
+		return undefined;
+	}
+	if (!refless && callArgs.length === 0) return undefined;
 	const tail = text.slice(close + 1);
 	if (!tail.startsWith(":")) return undefined;
 	const cites: EvidenceCite[] = [];

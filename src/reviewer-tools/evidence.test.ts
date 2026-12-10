@@ -411,3 +411,43 @@ describe("checkEvidence for agent_instructions", () => {
 		).toEqual({ evidence: UNVERIFIED, verified: false });
 	});
 });
+
+describe("checkEvidence for zero-argument tools", () => {
+	const cases: [string, string][] = [
+		["moved_code", "a.ts"],
+		["agent_instructions", "AGENTS.md"],
+		["ci_results", "a.ts"],
+		["linked_work_item", "x.md"],
+	];
+
+	for (const [tool, path] of cases) {
+		for (const call of [`${tool}()`, `${tool}(head)`, `${tool}(base)`]) {
+			it(`verifies ${call} against the call's returned lines`, () => {
+				const l = createCallLedger();
+				l.record(
+					"tc-1",
+					tool,
+					{},
+					[1, 2, 3].map((line) => ({ path, line })),
+				);
+				const text = `${call}: ${path}:1-3`;
+				expect(checkEvidence(text, "tc-1", l)).toEqual({
+					evidence: text,
+					verified: true,
+				});
+			});
+		}
+
+		it(`marks ${tool}() cited for a call that never happened as unverified`, () => {
+			const text = `${tool}(head): ${path}:1`;
+			expect(checkEvidence(text, "tc-9", createCallLedger())).toEqual({
+				evidence: UNVERIFIED,
+				verified: false,
+			});
+		});
+	}
+
+	it("still requires a ref-bearing tool to name a ref", () => {
+		expect(parseEvidence("find_symbol(): a.ts:1")).toBeUndefined();
+	});
+});
