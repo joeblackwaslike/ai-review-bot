@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { filesUnder } from "./files-under.js";
@@ -77,4 +77,10 @@ const outdir = resolve(values.outdir ?? "dist");
 const target = join(outdir, `job-${hash}.mjs`);
 await mkdir(outdir, { recursive: true });
 await writeFile(target, source);
+const STALE = /^job-[0-9a-f]{12}\.mjs$/;
+for (const name of await readdir(outdir)) {
+	if (STALE.test(name) && name !== `job-${hash}.mjs`) {
+		await rm(join(outdir, name));
+	}
+}
 console.log(target);
