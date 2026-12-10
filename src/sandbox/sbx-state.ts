@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { KvClient } from "../feedback/kv.js";
 import {
 	DEL_IF_EQ,
+	EXPIRE_IF_EQ,
 	SET_IF_HELD,
 	ZREM_IF_STALE,
 } from "../feedback/kv-scripts.js";
@@ -147,6 +148,51 @@ export async function writeSbx(
 
 export const tryLock = (kv: KvClient, sandbox: string, token: string) =>
 	kv.setNx(lockKey(sandbox), token, LOCK_TTL_SECONDS);
+
+/** Extends the lock's TTL while `token` still holds it. False means the lock is gone or taken. */
+export async function renewLock(
+	kv: KvClient,
+	sandbox: string,
+	token: string,
+): Promise<boolean> {
+	return (
+		(await kv.eval(
+			EXPIRE_IF_EQ,
+			[lockKey(sandbox)],
+			[token, String(LOCK_TTL_SECONDS)],
+		)) === 1
+	);
+}
+
+const LOCK_HEARTBEAT_MS = (LOCK_TTL_SECONDS * 1000) / 3;
+
+/** Renews the lock on a timer so work that outlives its TTL keeps it. Returns the
+ * function that stops renewing; call it before `unlock`. A lost lock is logged once and
+ * ends the renewals, since only the holder's own fenced writes can protect the work. */
+export function keepLockAlive(
+	kv: KvClient,
+	sandbox: string,
+	token: string,
+): () => void {
+	let stopped = false;
+	const beat = setInterval(() => {
+		renewLock(kv, sandbox, token).then(
+			(renewed) => {
+				if (renewed || stopped) return;
+				clearInterval(beat);
+				console.warn("sandbox lock lost while work was running", { sandbox });
+			},
+			(error) => {
+				if (!stopped)
+					console.warn("sandbox lock renewal failed", { sandbox, error });
+			},
+		);
+	}, LOCK_HEARTBEAT_MS);
+	return () => {
+		stopped = true;
+		clearInterval(beat);
+	};
+}
 
 export async function unlock(
 	kv: KvClient,

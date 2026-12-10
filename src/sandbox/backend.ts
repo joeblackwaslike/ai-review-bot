@@ -31,6 +31,8 @@ import {
 	jobDirOf,
 	jobProcesses,
 	jobsKey,
+	keepLockAlive,
+	LOCK_TTL_SECONDS,
 	liveJobs,
 	lockKey,
 	readSbx,
@@ -384,10 +386,12 @@ export class SandboxBackend {
 		for (let attempt = 0; attempt < attempts; attempt++) {
 			const token = newRunId();
 			if (await tryLock(this.deps.kv, sandbox, token)) {
+				const stopBeat = keepLockAlive(this.deps.kv, sandbox, token);
 				try {
 					const result = await work(token);
 					if (result !== null) return result;
 				} finally {
+					stopBeat();
 					await unlock(this.deps.kv, sandbox, token);
 				}
 			}
