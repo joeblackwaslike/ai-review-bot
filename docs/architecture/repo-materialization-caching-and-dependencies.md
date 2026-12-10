@@ -69,7 +69,7 @@ When a repo's concurrent jobs exceed one sandbox's worktree maximum, create `rb-
 Redis keys:
 - `sbx:<sandbox>` (hash): `state` = `stopped | starting | running | draining | stopping | maintenance`, `session_id`, `session_started_at`, `token_minted_at`, `last_job_end`, `last_maintenance`
 - `jobs:<sandbox>`: a sorted set of `RUN_ID` → last heartbeat (unix seconds)
-- `lock:sbx:<sandbox>`: the per-sandbox lock, with a 2-minute TTL and a fencing token. Hold it only for state transitions, never for long work.
+- `lock:sbx:<sandbox>`: the per-sandbox lock, with a 2-minute TTL and a fencing token. The admission and lifecycle paths renew it every 40 seconds while they hold it, so slow resume calls cannot outlive the TTL; a lost lock is logged and the fenced writes refuse. The sweeper does not renew: it bounds its work with a per-sandbox timeout and lets the lock lapse on a timeout.
 
 Rules:
 - **Pinned sessions**: always operate on the sandbox through a pinned session handle (`session_id`). A stopped persistent sandbox auto-resumes on any SDK call, so an unpinned call from a stale or cancelled step would wake it behind the state machine's back. With a pinned session, operations on an ended session error instead of resuming. Treat that error as "job lost" (§13).
