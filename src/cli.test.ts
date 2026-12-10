@@ -258,6 +258,7 @@ describe("cmdWatch reviewer tools", () => {
 
 		expect(watchToolOpener).toHaveBeenCalledWith(expect.anything(), 5, {
 			credentials: true,
+			github: expect.objectContaining({ owner: "o", repo: "r" }),
 		});
 		expect(vi.mocked(watchPr).mock.calls[0]?.[0].openTools).toBeTypeOf(
 			"function",
@@ -297,6 +298,7 @@ describe("cmdWatch reviewer tools", () => {
 		);
 		expect(watchToolOpener).toHaveBeenCalledWith(expect.anything(), 5, {
 			credentials: true,
+			github: expect.objectContaining({ owner: "o", repo: "r" }),
 		});
 		expect(closeCredentials.mock.invocationCallOrder[0]).toBeLessThan(
 			stop.mock.invocationCallOrder[0] ?? 0,
@@ -349,6 +351,7 @@ describe("cmdWatch reviewer tools", () => {
 		expect(startCredentialServer).not.toHaveBeenCalled();
 		expect(watchToolOpener).toHaveBeenCalledWith(expect.anything(), 5, {
 			credentials: false,
+			github: expect.objectContaining({ owner: "o", repo: "r" }),
 		});
 		expect(error).toHaveBeenCalledWith(
 			expect.stringContaining("git credentials unavailable"),
@@ -405,6 +408,7 @@ describe("cmdWatch reviewer tools", () => {
 
 		expect(watchToolOpener).toHaveBeenCalledWith(expect.anything(), 5, {
 			credentials: false,
+			github: expect.objectContaining({ owner: "o", repo: "r" }),
 		});
 	});
 

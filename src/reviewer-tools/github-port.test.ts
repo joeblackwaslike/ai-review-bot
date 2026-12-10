@@ -1,0 +1,155 @@
+import { describe, expect, it } from "vitest";
+import { type OctokitLike, octokitGithubPort } from "./github-port.js";
+
+function fake(
+	over: Partial<{
+		runs: unknown[];
+		annotations: unknown[];
+		issue: unknown;
+		graphql: unknown;
+	}> = {},
+) {
+	const calls: { name: string; args: unknown }[] = [];
+	const octokit: OctokitLike = {
+		rest: {
+			checks: {
+				listForRef: async (args) => {
+					calls.push({ name: "listForRef", args });
+					return { data: { check_runs: (over.runs ?? []) as never } };
+				},
+				listAnnotations: async (args) => {
+					calls.push({ name: "listAnnotations", args });
+					return { data: (over.annotations ?? []) as never };
+				},
+			},
+			issues: {
+				get: async (args) => {
+					calls.push({ name: "issues.get", args });
+					return { data: over.issue as never };
+				},
+			},
+		},
+		graphql: (async (query: string, vars: unknown) => {
+			calls.push({ name: "graphql", args: { query, vars } });
+			return over.graphql as never;
+		}) as OctokitLike["graphql"],
+	};
+	return { octokit, calls };
+}
+
+const target = { owner: "o", repo: "r", prNumber: 5 };
+
+describe("octokitGithubPort", () => {
+	it("maps check runs and reports the summary from the output", async () => {
+		const { octokit, calls } = fake({
+			runs: [
+				{
+					id: 9,
+					name: "ci",
+					status: "completed",
+					conclusion: "failure",
+					output: { summary: "2 failed" },
+				},
+				{
+					id: 10,
+					name: "x",
+					status: "queued",
+					conclusion: null,
+					output: { summary: null },
+				},
+			],
+		});
+		const runs = await octokitGithubPort(octokit, target).checkRuns("abc");
+		expect(runs).toEqual([
+			{
+				id: 9,
+				name: "ci",
+				status: "completed",
+				conclusion: "failure",
+				summary: "2 failed",
+			},
+			{ id: 10, name: "x", status: "queued", conclusion: null, summary: "" },
+		]);
+		expect(calls[0]).toMatchObject({
+			name: "listForRef",
+			args: { owner: "o", repo: "r", ref: "abc" },
+		});
+	});
+
+	it("maps annotations to path, start line, level and message", async () => {
+		const { octokit } = fake({
+			annotations: [
+				{
+					path: "a.ts",
+					start_line: 4,
+					annotation_level: "warning",
+					message: "m",
+				},
+			],
+		});
+		expect(await octokitGithubPort(octokit, target).annotations(9)).toEqual([
+			{ path: "a.ts", startLine: 4, level: "warning", message: "m" },
+		]);
+	});
+
+	it("reads closing issues for the pull request over GraphQL", async () => {
+		const { octokit, calls } = fake({
+			graphql: {
+				repository: {
+					pullRequest: {
+						closingIssuesReferences: {
+							nodes: [
+								{
+									number: 3,
+									title: "T",
+									body: "B",
+									labels: { nodes: [{ name: "bug" }] },
+								},
+							],
+						},
+					},
+				},
+			},
+		});
+		expect(await octokitGithubPort(octokit, target).closingIssues()).toEqual([
+			{
+				kind: "closing_issue",
+				ref: "#3",
+				title: "T",
+				body: "B",
+				labels: ["bug"],
+			},
+		]);
+		expect(calls[0]?.args).toMatchObject({
+			vars: { owner: "o", repo: "r", number: 5 },
+		});
+	});
+
+	it("reads one issue by reference", async () => {
+		const { octokit, calls } = fake({
+			issue: {
+				number: 9,
+				title: "T",
+				body: null,
+				labels: [{ name: "x" }, "y"],
+			},
+		});
+		expect(await octokitGithubPort(octokit, target).issue("#9")).toEqual({
+			kind: "referenced_issue",
+			ref: "#9",
+			title: "T",
+			body: "",
+			labels: ["x", "y"],
+		});
+		expect(calls[0]?.args).toMatchObject({ issue_number: 9 });
+	});
+
+	it("returns undefined for a pull request reference or a malformed one", async () => {
+		const { octokit } = fake({
+			issue: { number: 9, title: "T", body: "", labels: [], pull_request: {} },
+		});
+		const port = octokitGithubPort(octokit, target);
+		expect(await port.issue("#9")).toBeUndefined();
+		expect(await port.issue("nope")).toBeUndefined();
+	});
+});

@@ -2,6 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { OctokitLike } from "../reviewer-tools/github-port.js";
 import type { PolledPullRequest } from "../watch.js";
 import { buildEnv } from "./env.js";
 import { layoutFor } from "./paths.js";
@@ -69,6 +70,36 @@ describe("watchToolOpener", () => {
 	it("opens tools for a trusted author on a public repo", async () => {
 		const session = await watchToolOpener(backend, 1)(polled(), []);
 		expect(session).not.toBeNull();
+		await session?.dispose();
+	});
+
+	it("attaches the GitHub port and the pull request text when given an octokit", async () => {
+		const octokit = {} as OctokitLike;
+		const open = watchToolOpener(backend, 1, {
+			github: { octokit, owner: "o", repo: "r" },
+		});
+		const session = await open(
+			polled({
+				title: "feat: x",
+				body: "Fixes #3",
+				head: { sha: headSha, ref: "feat/x" },
+			}),
+			[],
+		);
+		expect(session?.env.github).toBeDefined();
+		expect(session?.env.pr).toEqual({
+			title: "feat: x",
+			body: "Fixes #3",
+			branch: "feat/x",
+			headSha,
+		});
+		await session?.dispose();
+	});
+
+	it("leaves the GitHub port off when no octokit is given", async () => {
+		const session = await watchToolOpener(backend, 1)(polled(), []);
+		expect(session?.env.github).toBeUndefined();
+		expect(session?.env.pr).toBeUndefined();
 		await session?.dispose();
 	});
 

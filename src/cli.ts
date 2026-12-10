@@ -92,6 +92,7 @@ import { runVerifierSpike } from "./replay/verifier-spike/command.js";
 import { modelCall } from "./replay/verifier-spike/model.js";
 import { formatCost, slugify } from "./report.js";
 import { type LegacyProvider, reviewerFromLegacy } from "./reviewer-id.js";
+import type { OctokitLike as GithubOctokitLike } from "./reviewer-tools/github-port.js";
 import { REVIEWER_TUNING } from "./reviewer-tuning.js";
 import {
 	getReviewerAppConfig,
@@ -664,7 +665,14 @@ export async function cmdWatch(args: string[]): Promise<void> {
 	}
 	credentials = await startWatchCredentials(backend, targets[0], owner, repo);
 	const opener = backend
-		? watchToolOpener(backend, pr, { credentials: credentials !== null })
+		? watchToolOpener(backend, pr, {
+				credentials: credentials !== null,
+				github: {
+					octokit: pollOctokit as unknown as GithubOctokitLike,
+					owner,
+					repo,
+				},
+			})
 		: null;
 	let result: Awaited<ReturnType<typeof watchPr>>;
 	try {

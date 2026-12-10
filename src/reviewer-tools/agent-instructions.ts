@@ -82,7 +82,7 @@ function globList(value: unknown): string[] {
 	return [];
 }
 
-function cutBytes(text: string, limit: number): string {
+export function cutBytes(text: string, limit: number): string {
 	const buffer = Buffer.from(text, "utf8");
 	if (buffer.length <= limit) return text;
 	return buffer.subarray(0, limit).toString("utf8").replace(/�+$/, "");

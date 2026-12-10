@@ -37,6 +37,8 @@ const PRIMARY_ARG: Record<string, string> = {
 const REFLESS_TOOLS: ReadonlySet<string> = new Set([
 	"moved_code",
 	"agent_instructions",
+	"ci_results",
+	"linked_work_item",
 ]);
 const TOOL_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const POSITIVE_INT = /^[1-9][0-9]{0,8}$/;

@@ -19,6 +19,7 @@ export { reviewerAuthProvider };
 /** Enough of the GET /pulls/{n} response shape for watchPr's own merged/closed
  * check plus everything maybeSubmitReview's pullRequest param needs. */
 export interface PolledPullRequest extends PullRequestDetails {
+	head: { sha: string; ref?: string };
 	merged: boolean;
 	state: string;
 	author_association?: string;

@@ -1,6 +1,10 @@
 import { isTrustedAuthorAssociation } from "../commands.js";
 import type { PullFile } from "../review.js";
 import type { ToolSession } from "../reviewer-tools/checkout-env.js";
+import {
+	type OctokitLike,
+	octokitGithubPort,
+} from "../reviewer-tools/github-port.js";
 import type { PolledPullRequest } from "../watch.js";
 import type { CacheContext } from "./cache.js";
 import type { LocalBackend } from "./local-backend.js";
@@ -27,12 +31,16 @@ function notOpened(pullNumber: number, reason: string): null {
  * Private repositories get tools only when `credentials` says the watcher serves git
  * credentials for this repository; without them the clone would fail. An opening whose caller stopped waiting
  * (`signal` aborted) disposes its own session, and `drain` lets the caller wait for that
- * before releasing the backend.
+ * before releasing the backend. With `github`, each session also gets the GitHub port and the
+ * pull request text, which switches on `ci_results` and `linked_work_item`.
  */
 export function watchToolOpener(
 	backend: Pick<LocalBackend, "layout" | "gitEnv">,
 	pullNumber: number,
-	options: { credentials?: boolean } = {},
+	options: {
+		credentials?: boolean;
+		github?: { octokit: OctokitLike; owner: string; repo: string };
+	} = {},
 ): WatchToolOpener {
 	const inFlight = new Set<Promise<unknown>>();
 	const open: WatchToolOpener = Object.assign(
@@ -72,6 +80,22 @@ export function watchToolOpener(
 				if (session && signal?.aborted) {
 					await session.dispose();
 					return null;
+				}
+				if (session && options.github) {
+					const { octokit, owner, repo: name } = options.github;
+					Object.assign(session.env, {
+						github: octokitGithubPort(octokit, {
+							owner,
+							repo: name,
+							prNumber: pullNumber,
+						}),
+						pr: {
+							title: pr.title,
+							body: pr.body ?? "",
+							branch: pr.head.ref ?? "",
+							headSha: pr.head.sha,
+						},
+					});
 				}
 				return session;
 			});
