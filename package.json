@@ -83,6 +83,7 @@
 		"husky": "^9.1.7",
 		"pg-mem": "^3.0.14",
 		"typescript": "^7.0.2",
+		"vite-node": "^3.2.4",
 		"vitepress": "^1.6.4",
 		"vitest": "^3.2.4"
 	},
