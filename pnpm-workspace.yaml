@@ -1,4 +1,5 @@
 packages:
   - 'dashboard'
 allowBuilds:
+  bun: true
   esbuild: true

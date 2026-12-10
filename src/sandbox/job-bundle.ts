@@ -1,6 +1,6 @@
-import { statSync } from "node:fs";
+import { readdirSync, statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { basename } from "node:path";
+import { basename, join } from "node:path";
 
 const BUNDLE_NAME = /^job-[0-9a-f]{12}\.mjs$/;
 
@@ -13,14 +13,28 @@ function warnOnce(message: string) {
 	console.warn(message);
 }
 
-/** The bundle named by `JOB_BUNDLE_PATH` (`job-<hash>.mjs`), where it goes in the sandbox and how to read it. Null, with a one-time warning saying why, when it is unset, misnamed or missing, which keeps the sandbox path off. */
+function discover(dir: string): string | undefined {
+	if (!statSync(dir, { throwIfNoEntry: false })?.isDirectory())
+		return undefined;
+	const found = readdirSync(dir).filter((n) => BUNDLE_NAME.test(n));
+	if (found.length > 1) {
+		warnOnce(`sandbox path off: ${found.length} job bundles in ${dir}`);
+		return undefined;
+	}
+	return found[0] ? join(dir, found[0]) : undefined;
+}
+
+/** The bundle named by `JOB_BUNDLE_PATH`, else the single `job-<hash>.mjs` in `buildDir` (what `bundle:job` writes at deploy). Where it goes in the sandbox and how to read it. Null, with a one-time warning saying why, when it is unset, misnamed or missing, which keeps the sandbox path off. */
 export function jobBundle(
 	root: string,
 	env: Env = process.env,
+	buildDir: string = join(process.cwd(), "dist"),
 ): { entry: string; bundle: { content(): Promise<Uint8Array> } } | null {
-	const path = env.JOB_BUNDLE_PATH?.trim();
+	const path = env.JOB_BUNDLE_PATH?.trim() || discover(buildDir);
 	if (!path) {
-		warnOnce("sandbox path off: JOB_BUNDLE_PATH is not set");
+		warnOnce(
+			"sandbox path off: no job bundle (JOB_BUNDLE_PATH unset, none in the build dir)",
+		);
 		return null;
 	}
 	const name = basename(path);

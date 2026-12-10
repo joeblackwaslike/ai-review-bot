@@ -86,8 +86,23 @@ describe("jobBundle", () => {
 		expect(found?.entry).toBe("/root/bin/job-abc123abc123.mjs");
 	});
 
+	it("finds the single hashed bundle in the build dir when JOB_BUNDLE_PATH is unset", () => {
+		expect(jobBundle("/root", {}, dir)?.entry).toBe(
+			"/root/bin/job-abc123abc123.mjs",
+		);
+	});
+
+	it("stays off when the build dir holds two bundles", () => {
+		const two = mkdtempSync(join(tmpdir(), "bundle2-"));
+		writeFileSync(join(two, "job-aaaaaaaaaaaa.mjs"), "");
+		writeFileSync(join(two, "job-bbbbbbbbbbbb.mjs"), "");
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+		expect(jobBundle("/root", {}, two)).toBeNull();
+		warn.mockRestore();
+	});
+
 	it("refuses anything that is not a hashed job bundle", () => {
-		expect(jobBundle("/root", {})).toBeNull();
+		expect(jobBundle("/root", {}, "/nonexistent")).toBeNull();
 		expect(jobBundle("/root", { JOB_BUNDLE_PATH: "/x/evil.sh" })).toBeNull();
 	});
 });
