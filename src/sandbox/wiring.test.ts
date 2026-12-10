@@ -31,7 +31,10 @@ const config = {
 	reviewCommentPrefix: "ai-review",
 } as unknown as AppConfig;
 
-function wire(env: Record<string, string | undefined>) {
+function wire(
+	env: Record<string, string | undefined>,
+	extra: { buildDir?: string } = {},
+) {
 	const kv = createFakeKv();
 	const request = vi.fn(async () => ({ data: {} }));
 	const deps = buildSandboxReviewDeps({
@@ -43,6 +46,7 @@ function wire(env: Record<string, string | undefined>) {
 		config,
 		message,
 		kv,
+		...extra,
 		loadOverrides: async () => ({}),
 		diffOnly: async () => "reviewed" as const,
 		env,
@@ -128,7 +132,9 @@ describe("buildSandboxReviewDeps", () => {
 
 	it("returns null without a job bundle", () => {
 		REVIEWER_TUNING.toolLoop = true;
-		expect(wire({ RUNNER_IMAGE: "img" }).deps).toBeNull();
+		expect(
+			wire({ RUNNER_IMAGE: "img" }, { buildDir: "/nonexistent" }).deps,
+		).toBeNull();
 	});
 
 	it("takes the same per-commit claim as the diff-only path", async () => {
