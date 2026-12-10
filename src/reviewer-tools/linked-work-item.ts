@@ -13,6 +13,7 @@ const MAX_ITEMS = 3;
 const MAX_REFS = 5;
 const MAX_SPEC_PATHS = 5;
 const MAX_SCAN_BYTES = 16 * 1024;
+const MAX_TITLE_BYTES = 1024;
 const BODY_BYTES = 6 * 1024;
 const MAX_CRITERIA = 20;
 const CRITERION_CHARS = 300;
@@ -203,7 +204,9 @@ export async function runLinkedWorkItem(
 		else push(found);
 	}
 
-	const text = cutBytes(`${pr.title}\n${body}\n${pr.branch}`, MAX_SCAN_BYTES);
+	const title = cutBytes(pr.title, MAX_TITLE_BYTES);
+	if (title.length < pr.title.length) overflow = true;
+	const text = `${title}\n${body}\n${cutBytes(pr.branch, MAX_TITLE_BYTES)}`;
 	for (const id of unique(text.match(BEADS_ID) ?? [])) {
 		push({
 			kind: "beads",

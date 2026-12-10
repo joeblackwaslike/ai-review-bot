@@ -326,6 +326,22 @@ describe("runLinkedWorkItem", () => {
 		expect(out.truncated).toBe(true);
 	});
 
+	it("finds a beads id in the branch name even when the body fills the 16 KB scan window", async () => {
+		const out = await run(port(), {
+			body: "x".repeat(20_000),
+			branch: "feat/ai-review-bot-gm2e-sandbox",
+		});
+		expect(out.work_items[0]).toMatchObject({
+			kind: "beads",
+			ref: "ai-review-bot-gm2e",
+		});
+	});
+
+	it("sets truncated when the title was cut", async () => {
+		const out = await run(port(), { title: "t".repeat(20_000) });
+		expect(out.truncated).toBe(true);
+	});
+
 	it("does not find a reference past the first 16 KB of the body", async () => {
 		const asked: string[] = [];
 		const github = port({

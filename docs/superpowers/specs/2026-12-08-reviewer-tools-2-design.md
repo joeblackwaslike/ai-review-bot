@@ -77,7 +77,7 @@ Input: none (head commit) or `ref`. Calls `check-runs` for the commit and, for e
 
 ### `linked_work_item`
 
-Input: none. Sources in order: GraphQL `closingIssuesReferences`, `Fixes #n` style references in the body, beads ids found in the title, body or branch name, and spec or plan paths in the body (read through `BlobReader`, at base first and at head when the file is missing at base, because a PR often adds its own spec). Only the first 16 KB of the body is scanned, at most 5 `Fixes #n` references are looked up and at most 5 spec paths are read. Returns for each item its source kind, title, body (capped at 6 KB), labels, and acceptance criteria parsed from a task list when present. Spec paths that could not be read are listed in `skipped` with a reason, and `truncated` is set whenever a cap dropped something. Comments are left out of v1. At most 3 items.
+Input: none. Sources in order: GraphQL `closingIssuesReferences`, `Fixes #n` style references in the body, beads ids found in the title, body or branch name, and spec or plan paths in the body (read through `BlobReader`, at base first and at head when the file is missing at base, because a PR often adds its own spec). Only the first 16 KB of the body is scanned, at most 5 `Fixes #n` references are looked up and at most 5 spec paths are read. Returns for each item its source kind, title, body (capped at 6 KB), labels, and acceptance criteria parsed from a task list when present. Spec paths that could not be read are listed in `skipped` with a reason, `truncated` is set when a cap dropped something, and omitted closing issues and unreadable specs are reported separately. Comments are left out of v1. At most 3 items.
 
 ### `GithubPort`
 

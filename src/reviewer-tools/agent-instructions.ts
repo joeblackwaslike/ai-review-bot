@@ -101,7 +101,8 @@ function ancestors(path: string): string[] {
 const inDir = (dir: string, name: string): string =>
 	dir === "" ? name : `${dir}/${name}`;
 
-const DOC_EXTENSION = /\.(?:md|mdc|mdx|txt)$/i;
+const FILE_LIKE_EXTENSION =
+	/\.(?:md|mdc|mdx|txt|json|jsonc|yaml|yml|toml|ts|tsx|js|mjs|py|sh|rs|go)$/i;
 const FILE_EXTENSION = /\.[A-Za-z0-9]+$/;
 const EXPLICIT_PATH = /^(?:\.{1,2}\/|\/|~)/;
 
@@ -109,7 +110,7 @@ function looksLikeFile(target: string): boolean {
 	if (EXPLICIT_PATH.test(target)) return true;
 	const last = target.split("/").at(-1) ?? "";
 	if (!FILE_EXTENSION.test(last)) return false;
-	return target.includes("/") || DOC_EXTENSION.test(last);
+	return target.includes("/") || FILE_LIKE_EXTENSION.test(last);
 }
 
 function importTargets(text: string): string[] {

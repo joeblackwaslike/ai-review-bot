@@ -408,6 +408,23 @@ describe("runAgentInstructions import detection", () => {
 		expect(sources(out)).toEqual(["CLAUDE.md", target]);
 	});
 
+	it.each([
+		"package.json",
+		"tsconfig.jsonc",
+		"config.yaml",
+		"setup.sh",
+		"main.py",
+	])("follows a slash-less import of %s", async (target) => {
+		const out = await importing(`@${target}`, { [target]: "body" });
+		expect(sources(out)).toEqual(["CLAUDE.md", target]);
+	});
+
+	it("still ignores a slash-less handle with an unknown suffix", async () => {
+		const out = await importing("@alice.smith and @team.dev");
+		expect(sources(out)).toEqual(["CLAUDE.md"]);
+		expect(out.skipped).toEqual([]);
+	});
+
 	it("follows a ../ import from a nested file", async () => {
 		const out = await resolve(
 			{ "docs/CLAUDE.md": "see @../z.md", "z.md": "z" },
