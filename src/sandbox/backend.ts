@@ -70,7 +70,8 @@ const SHA256_LINE = /^([0-9a-f]{64})\s/;
  * `findings.json`, `pid`, old `launch-error` files) and never the `cancelled`
  * marker, then publishes the pid file by atomic rename before the cancel check,
  * so a canceller either sees the pid file or the wrapper sees the cancel
- * marker. Missing tools, or a pid file that cannot be written, leave
+ * marker. A `launched` marker written just before the job starts makes any later
+ * wrapper exit at once, because a job that already ran is never rerun. Missing tools, or a pid file that cannot be written, leave
  * `launch-error.<attempt>` and a non-zero exit instead of running the job
  * unrecorded. */
 export const LAUNCH_WRAPPER = [
@@ -80,9 +81,11 @@ export const LAUNCH_WRAPPER = [
 	'for tool in flock timeout node; do command -v "$tool" >/dev/null || { echo "$tool is missing" > "$ERRFILE"; exit 127; }; done',
 	'exec 9>"$JOBDIR/lock"',
 	"flock -n 9 || exit 0",
+	'[ -e "$JOBDIR/launched" ] && exit 0',
 	'rm -f "$JOBDIR/status.json" "$JOBDIR/findings.json" "$JOBDIR/pid" "$JOBDIR/pid.tmp" "$JOBDIR"/launch-error "$JOBDIR"/launch-error.*',
 	'echo "$$" > "$JOBDIR/pid.tmp" && mv -f "$JOBDIR/pid.tmp" "$JOBDIR/pid" || { echo "cannot write the pid file" > "$ERRFILE"; exit 126; }',
 	'[ -e "$JOBDIR/cancelled" ] && exit 0',
+	': > "$JOBDIR/launched" || { echo "cannot write the launched marker" > "$ERRFILE"; exit 126; }',
 	'exec 2>>"$JOBDIR/job.err"',
 	'exec timeout --kill-after=30s "$BUDGET"s node "$ENTRY" "$JOBDIR" "$ROOT"',
 ].join("\n");
