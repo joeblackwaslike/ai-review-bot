@@ -56,18 +56,18 @@ to 4 are cheapest to ship there first.
 | `commits` | none | The PR's commits with messages | Commit boundaries show whether mechanical edits were separated |
 | `blame` | `path`, `ref`, line range | For each line, the commit, author, date and message | GitHub exposes blame through GraphQL |
 | `file_history` | `path`, `limit` | Commits that touched the file, following renames where the API allows | |
-| `ci_results` | `ref` | Check runs with conclusion, summary and annotations | Lint, typecheck and test failures usually arrive as annotations with file and line; when a failing check has none, fall back to the check summary or a bounded `job_log` slice |
+| `ci_results` | none (head commit only, no base side) | Check runs with conclusion, summary and annotations, 30 annotations at most, failures first | Lint, typecheck and test failures usually arrive as annotations with file and line; when a failing check has none, fall back to the check summary or a bounded `job_log` slice |
 | `job_log` | `job_id`, `tail` or `grep` | A bounded slice of a job's log | Logs can be large; never return the whole log |
 | `ci_artifact` | `ref`, artifact `name`, optional file `path` inside it | The named workflow artifact (a coverage report, a SARIF file), bounded in size | GitHub Actions artifacts API; this is how `coverage_gaps` and the scanners read CI output without running code |
-| `linked_work_item` | none | The issue or ticket the PR implements: title, body, acceptance criteria, labels, comments | See below |
-| `agent_instructions` | `paths`, `ref` (default `base`) | For each path, the ordered instruction blocks that apply, with source and precedence | See below |
+| `linked_work_item` | none | The issue, bead or spec the PR implements: title, body, acceptance criteria, labels. Comments are not read in v1. At most 3 items | See below |
+| `agent_instructions` | `paths` (1 to 20), base only, no `ref` | For each path, the ordered instruction blocks that apply, with source and precedence | See below |
 
 ### Tier 2: Checkout
 
 | Tool | Inputs | Returns | Notes |
 | --- | --- | --- | --- |
 | `search_text` | `pattern`, optional `glob`, `ref` | Matches with file, line and a line of context | ripgrep. GitHub's code search can't replace it: it doesn't search the PR's head branch |
-| `moved_code` | none | Blocks moved between files, with source and destination ranges and whether they changed | `git diff --color-moved` plus a body comparison; feeds REL-01 and REL-10 |
+| `moved_code` | optional `path`, optional `origin` (`path`, `start`, `end`, at most 200 lines) | Renamed and copied files, the blocks moved with source and destination ranges, and with `origin` the commits the added lines came from | `git diff --color-moved` plus a body comparison; feeds REL-01 and REL-10 |
 | `renames` | optional similarity threshold | Renamed and copied files, below GitHub's threshold too | `git diff -M<t> -C<t> --find-copies-harder`, with `<t>` the threshold (default 30%) |
 | `function_history` | `path`, `symbol` | The commits that changed one function | `git log -L :symbol:path` |
 | `blame_moved` | `path`, line range | Blame that follows lines moved or copied from other files | `git blame -C`; shows that "new" lines are old |
@@ -163,10 +163,10 @@ Returns the issue or ticket the PR implements. Sources, in order:
    including cross-repo references
 2. tracker keys in the branch name, title or body: Jira (`ABC-123`), Linear (`ENG-123`),
    beads ids (`ai-review-bot-t0c.41`, which this repo's PR bodies carry)
-3. spec and plan files in the repo that the body links to, such as `docs/superpowers/specs/`
+3. spec and plan files in the repo that the body links to, such as `docs/superpowers/specs/`, read at base and then at head when the PR adds them
 
-It returns the title, body, acceptance criteria (parsed when the ticket has a list),
-labels and comments. It feeds the guide's
+It returns the title, body, acceptance criteria (parsed when the ticket has a list) and
+labels. Comments are not read in v1. It feeds the guide's
 [reviewing code against its spec](../Code-Review-Guide-and-Playbooks.md#reviewing-code-against-its-spec)
 playbook, and the stated-intent signal in [triage.md](triage.md). External trackers need
 credentials, so which ones are enabled is set in [customization.md](customization.md).

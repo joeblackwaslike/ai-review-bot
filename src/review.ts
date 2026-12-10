@@ -663,7 +663,12 @@ function sleep(ms: number): Promise<void> {
 	return new Promise((r) => setTimeout(r, ms));
 }
 
-const ALL_READY = { files: true, search_head: true, symbols_head: true };
+const ALL_READY = {
+	files: true,
+	search_head: true,
+	symbols_head: true,
+	git: true,
+};
 
 export interface RunAgentOptions {
 	auth?: ResolvedAuth;

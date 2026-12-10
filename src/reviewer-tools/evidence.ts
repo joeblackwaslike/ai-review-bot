@@ -34,6 +34,12 @@ const PRIMARY_ARG: Record<string, string> = {
 	find_symbol: "name",
 	find_references: "name",
 };
+const REFLESS_TOOLS: ReadonlySet<string> = new Set([
+	"moved_code",
+	"agent_instructions",
+	"ci_results",
+	"linked_work_item",
+]);
 const TOOL_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const POSITIVE_INT = /^[1-9][0-9]{0,8}$/;
 
@@ -113,9 +119,18 @@ export function parseEvidence(line: string): ParsedEvidence | undefined {
 	if (!TOOL_NAME.test(tool)) return undefined;
 	const close = scanGroup(text, open);
 	if (close < 0) return undefined;
-	const callArgs = splitTopLevel(text.slice(open + 1, close));
-	const ref = callArgs.pop()?.trim() ?? "";
-	if (!isRef(ref) || callArgs.length === 0) return undefined;
+	const refless = REFLESS_TOOLS.has(tool);
+	const inner = text.slice(open + 1, close);
+	const callArgs = inner.trim() === "" ? [] : splitTopLevel(inner);
+	const last = callArgs.at(-1)?.trim() ?? "";
+	let ref: Ref = "head";
+	if (isRef(last)) {
+		ref = last;
+		callArgs.pop();
+	} else if (!refless) {
+		return undefined;
+	}
+	if (!refless && callArgs.length === 0) return undefined;
 	const tail = text.slice(close + 1);
 	if (!tail.startsWith(":")) return undefined;
 	const cites: EvidenceCite[] = [];
@@ -200,11 +215,12 @@ export function checkEvidence(
 		typeof input === "object" && input !== null && "ref" in input
 			? (input as { ref: unknown }).ref
 			: undefined;
+	const refless = REFLESS_TOOLS.has(parsed.tool);
 	const ok =
 		entry !== undefined &&
 		entry.tool === parsed.tool &&
-		entryRef === parsed.ref &&
-		argsMatch(parsed.tool, parsed.args, input) &&
+		(refless || entryRef === parsed.ref) &&
+		(refless || argsMatch(parsed.tool, parsed.args, input)) &&
 		parsed.cites.every((cite) => covers(cite, entry.returned));
 	return ok
 		? { evidence: line, verified: true }

@@ -349,3 +349,105 @@ describe("checkEvidence multi-argument citations", () => {
 		).toBe(true);
 	});
 });
+
+describe("checkEvidence for moved_code", () => {
+	const ledger = () => {
+		const l = createCallLedger();
+		l.record(
+			"tc-1",
+			"moved_code",
+			{},
+			[2, 3, 4].map((line) => ({ path: "b.ts", line })),
+		);
+		return l;
+	};
+
+	it("verifies a citation of lines the call returned", () => {
+		expect(
+			checkEvidence("moved_code(b.ts, head): b.ts:2-4", "tc-1", ledger()),
+		).toEqual({ evidence: "moved_code(b.ts, head): b.ts:2-4", verified: true });
+	});
+
+	it("marks a citation of lines the call did not return as unverified", () => {
+		expect(
+			checkEvidence("moved_code(b.ts, head): b.ts:2-9", "tc-1", ledger()),
+		).toEqual({ evidence: UNVERIFIED, verified: false });
+	});
+
+	it("marks a citation of a call that was never made as unverified", () => {
+		expect(
+			checkEvidence("moved_code(b.ts, head): b.ts:2-4", "tc-9", ledger()),
+		).toEqual({ evidence: UNVERIFIED, verified: false });
+	});
+});
+
+describe("checkEvidence for agent_instructions", () => {
+	const ledger = () => {
+		const l = createCallLedger();
+		l.record(
+			"tc-1",
+			"agent_instructions",
+			{ paths: ["a.ts"] },
+			[1, 2, 3].map((line) => ({ path: "AGENTS.md", line })),
+		);
+		return l;
+	};
+
+	it("verifies a citation of instruction lines the call returned", () => {
+		const line = "agent_instructions(a.ts, base): AGENTS.md:2-3";
+		expect(checkEvidence(line, "tc-1", ledger())).toEqual({
+			evidence: line,
+			verified: true,
+		});
+	});
+
+	it("marks a citation past the returned lines as unverified", () => {
+		expect(
+			checkEvidence(
+				"agent_instructions(a.ts, base): AGENTS.md:2-9",
+				"tc-1",
+				ledger(),
+			),
+		).toEqual({ evidence: UNVERIFIED, verified: false });
+	});
+});
+
+describe("checkEvidence for zero-argument tools", () => {
+	const cases: [string, string][] = [
+		["moved_code", "a.ts"],
+		["agent_instructions", "AGENTS.md"],
+		["ci_results", "a.ts"],
+		["linked_work_item", "x.md"],
+	];
+
+	for (const [tool, path] of cases) {
+		for (const call of [`${tool}()`, `${tool}(head)`, `${tool}(base)`]) {
+			it(`verifies ${call} against the call's returned lines`, () => {
+				const l = createCallLedger();
+				l.record(
+					"tc-1",
+					tool,
+					{},
+					[1, 2, 3].map((line) => ({ path, line })),
+				);
+				const text = `${call}: ${path}:1-3`;
+				expect(checkEvidence(text, "tc-1", l)).toEqual({
+					evidence: text,
+					verified: true,
+				});
+			});
+		}
+
+		it(`marks ${tool}() cited for a call that never happened as unverified`, () => {
+			const text = `${tool}(head): ${path}:1`;
+			expect(checkEvidence(text, "tc-9", createCallLedger())).toEqual({
+				evidence: UNVERIFIED,
+				verified: false,
+			});
+		});
+	}
+
+	it("still requires a ref-bearing tool to name a ref", () => {
+		expect(parseEvidence("find_symbol(): a.ts:1")).toBeUndefined();
+	});
+});

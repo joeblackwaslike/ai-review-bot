@@ -3,6 +3,7 @@ import {
 	type ToolSession,
 	toolEnvForCheckout,
 } from "../reviewer-tools/checkout-env.js";
+import type { ToolEnv } from "../reviewer-tools/tool-set.js";
 import {
 	type CacheContext,
 	ensureCache,
@@ -44,6 +45,7 @@ export async function openToolsForPr(
 	pr: ToolPr,
 	files: PullFile[],
 	signal?: AbortSignal,
+	extras?: Pick<ToolEnv, "github" | "pr">,
 ): Promise<ToolSession | null> {
 	const abandoned = () => signal?.aborted === true;
 	if (!pr.trusted) return notOpened(pr, "author is not trusted");
@@ -79,16 +81,16 @@ export async function openToolsForPr(
 				`worktree checkout failed: ${updated.status}: ${updated.error.message}`,
 			);
 		}
-		session = toolEnvForCheckout(
-			{
-				path: wt.path,
-				baseSha: mergeBase,
-				headSha: pr.headSha,
-				scratchDir: ctx.layout.tmpDir,
-				gitEnv: { ...ctx.env, GIT_NO_REPLACE_OBJECTS: "1" },
-			},
-			files,
-		);
+		const checkout = {
+			path: wt.path,
+			baseSha: mergeBase,
+			headSha: pr.headSha,
+			scratchDir: ctx.layout.tmpDir,
+			gitEnv: { ...ctx.env, GIT_NO_REPLACE_OBJECTS: "1" },
+		};
+		session = extras
+			? toolEnvForCheckout(checkout, files, undefined, extras)
+			: toolEnvForCheckout(checkout, files);
 	} catch (err) {
 		await releaseQuietly(wt);
 		throw err;

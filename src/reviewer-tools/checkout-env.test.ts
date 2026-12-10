@@ -63,3 +63,25 @@ describe("toolEnvForCheckout", () => {
 		await rm(trace, { force: true });
 	});
 });
+
+describe("toolEnvForCheckout changed paths", () => {
+	it("includes the old path of a renamed file so it can be passed as a path filter", () => {
+		const { env } = toolEnvForCheckout(
+			{
+				path: "/tmp/x",
+				baseSha: "a".repeat(40),
+				headSha: "b".repeat(40),
+			} as never,
+			[
+				{ filename: "new.ts", status: "renamed", previous_filename: "old.ts" },
+				{ filename: "kept.ts", status: "modified" },
+			],
+			undefined,
+		);
+		expect([...(env.changedPaths ?? [])].sort()).toEqual([
+			"kept.ts",
+			"new.ts",
+			"old.ts",
+		]);
+	});
+});

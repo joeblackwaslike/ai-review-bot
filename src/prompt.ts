@@ -298,6 +298,14 @@ const TOOL_USE: Record<string, string> = {
 	symbols_overview: "- `symbols_overview`: list a file's declarations.",
 	find_symbol: "- `find_symbol`: find where a symbol is declared.",
 	find_references: "- `find_references`: find who uses a symbol.",
+	moved_code:
+		"- `moved_code`: list the files the PR renamed or copied and the blocks it moved. Cite it as `moved_code(head): b.ts:10-20`.",
+	agent_instructions:
+		"- `agent_instructions`: read the instruction files that apply to changed paths as they stand on the base branch. It has no `ref` argument. Cite it as `agent_instructions(head): AGENTS.md:4`.",
+	ci_results:
+		"- `ci_results`: read CI check runs and annotations for the PR head. It has no base side. Cite it as `ci_results(head): src/a.ts:12`.",
+	linked_work_item:
+		"- `linked_work_item`: read the issue, bead or spec the PR says it implements. It has no base side. Cite it as `linked_work_item(head): docs/spec.md:3`.",
 };
 
 const OUT_OF_BUDGET =
