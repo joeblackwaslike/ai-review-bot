@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import { type CiResultsResult, runCiResults } from "./ci-results.js";
 import type { Annotation, CheckRunSummary, GithubPort } from "./github-port.js";
 
+const none = { issues: [], truncated: false, omitted: 0 };
+
 const run = (over: Partial<CheckRunSummary> = {}): CheckRunSummary => ({
 	id: 1,
 	name: "build",
@@ -16,9 +18,9 @@ function port(
 	annotations: Record<number, Annotation[]> = {},
 ): GithubPort {
 	return {
-		checkRuns: async () => runs,
-		annotations: async (id) => annotations[id] ?? [],
-		closingIssues: async () => [],
+		checkRuns: async () => ({ runs, total: runs.length }),
+		annotations: async (id) => ({ items: annotations[id] ?? [], full: false }),
+		closingIssues: async () => none,
 		issue: async () => undefined,
 	};
 }
@@ -58,7 +60,12 @@ describe("runCiResults", () => {
 			]),
 			annotations: async (id) => {
 				asked.push(id);
-				return [{ path: "a.ts", startLine: 3, level: "failure", message: "m" }];
+				return {
+					items: [
+						{ path: "a.ts", startLine: 3, level: "failure", message: "m" },
+					],
+					full: false,
+				};
 			},
 		};
 		const out = ok(await runCiResults(github, {}, "abc"));
@@ -135,7 +142,7 @@ describe("runCiResults", () => {
 			...port([]),
 			checkRuns: async (ref) => {
 				seen.push(ref);
-				return [];
+				return { runs: [], total: 0 };
 			},
 		};
 		await runCiResults(github, {}, "headsha");
@@ -154,7 +161,7 @@ describe("runCiResults", () => {
 			...port([]),
 			checkRuns: async (ref) => {
 				seen.push(ref);
-				return [];
+				return { runs: [], total: 0 };
 			},
 		};
 		await runCiResults(github, { ref: "head" }, "headsha");
@@ -173,7 +180,7 @@ describe("runCiResults", () => {
 			...port(failingRuns(12)),
 			annotations: async (id) => {
 				asked.push(id);
-				return [];
+				return { items: [], full: false };
 			},
 		};
 		const out = ok(await runCiResults(github, {}, "abc"));
@@ -190,11 +197,11 @@ describe("runCiResults", () => {
 			annotations: async (id) => {
 				asked.push(id);
 				controller.abort();
-				return [];
+				return { items: [], full: false };
 			},
 		};
 		await runCiResults(github, {}, "abc", controller.signal);
-		expect(asked.length).toBeLessThanOrEqual(1);
+		expect(asked).toHaveLength(1);
 	});
 
 	it("reports a swallowed port failure with status and message only", async () => {

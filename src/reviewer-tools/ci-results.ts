@@ -39,6 +39,7 @@ export interface CiResultsResult {
 	runs: CiRun[];
 	truncated: boolean;
 	annotations_omitted?: number;
+	runs_omitted?: number;
 	items: { path: string; line: number }[];
 	unavailable?: true;
 	message?: string;
@@ -78,9 +79,12 @@ export async function runCiResults(
 	) {
 		return { error: "bad_args", message: "ref is not a valid git ref" };
 	}
-	let raw: Awaited<ReturnType<GithubPort["checkRuns"]>>;
+	let raw: Awaited<ReturnType<GithubPort["checkRuns"]>>["runs"];
+	let total = 0;
 	try {
-		raw = await github.checkRuns(ref);
+		const page = await github.checkRuns(ref);
+		raw = page.runs;
+		total = page.total;
 	} catch (err) {
 		report?.(describePortError(err));
 		return unavailable();
@@ -91,10 +95,16 @@ export async function runCiResults(
 		annotations: Annotation[];
 		failed: boolean;
 		omitted: boolean;
+		full: boolean;
 	}[] = [];
 	let asked = 0;
 	for (const run of sorted) {
-		const entry = { run, annotations: [] as Annotation[], failed: false };
+		const entry = {
+			run,
+			annotations: [] as Annotation[],
+			failed: false,
+			full: false,
+		};
 		if (!failing(run.conclusion)) {
 			fetched.push({ ...entry, omitted: false });
 		} else if (asked >= MAX_ANNOTATION_RUNS || signal?.aborted) {
@@ -102,9 +112,11 @@ export async function runCiResults(
 		} else {
 			asked += 1;
 			try {
+				const page = await github.annotations(run.id);
 				fetched.push({
 					...entry,
-					annotations: await github.annotations(run.id),
+					annotations: page.items,
+					full: page.full,
 					omitted: false,
 				});
 			} catch (err) {
@@ -134,9 +146,14 @@ export async function runCiResults(
 		...(f.omitted ? { annotations_not_fetched: true as const } : {}),
 	}));
 	const omitted = fetched.filter((f) => f.omitted).length;
+	const runsOmitted = Math.max(0, total - raw.length);
 	return {
 		runs,
-		truncated: ranked.length > MAX_ANNOTATIONS,
+		truncated:
+			ranked.length > MAX_ANNOTATIONS ||
+			runsOmitted > 0 ||
+			fetched.some((f) => f.full),
+		...(runsOmitted > 0 ? { runs_omitted: runsOmitted } : {}),
 		...(omitted > 0 ? { annotations_omitted: omitted } : {}),
 		items: runs.flatMap((r) =>
 			r.annotations.map((a) => ({ path: a.path, line: a.line })),

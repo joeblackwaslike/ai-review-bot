@@ -25,11 +25,27 @@ export interface IssueSummary {
 	labels: string[];
 }
 
+export interface CheckRunPage {
+	runs: CheckRunSummary[];
+	total: number;
+}
+
+export interface AnnotationPage {
+	items: Annotation[];
+	full: boolean;
+}
+
+export interface ClosingIssues {
+	issues: IssueSummary[];
+	truncated: boolean;
+	omitted: number;
+}
+
 /** The GitHub reads the API-backed reviewer tools need, for one pull request. */
 export interface GithubPort {
-	checkRuns(ref: string): Promise<CheckRunSummary[]>;
-	annotations(checkRunId: number): Promise<Annotation[]>;
-	closingIssues(): Promise<IssueSummary[]>;
+	checkRuns(ref: string): Promise<CheckRunPage>;
+	annotations(checkRunId: number): Promise<AnnotationPage>;
+	closingIssues(): Promise<ClosingIssues>;
 	issue(ref: string): Promise<IssueSummary | undefined>;
 }
 
@@ -55,6 +71,7 @@ export interface OctokitLike {
 				per_page: number;
 			}): Promise<{
 				data: {
+					total_count: number;
 					check_runs: Array<{
 						id: number;
 						name: string;
@@ -102,6 +119,7 @@ interface ClosingIssuesResponse {
 	repository: {
 		pullRequest: {
 			closingIssuesReferences: {
+				pageInfo?: { hasNextPage?: boolean };
 				nodes: Array<{
 					number: number;
 					title: string;
@@ -118,6 +136,7 @@ const CLOSING_ISSUES_QUERY = `query($owner: String!, $repo: String!, $number: In
   repository(owner: $owner, name: $repo) {
     pullRequest(number: $number) {
       closingIssuesReferences(first: 5) {
+        pageInfo { hasNextPage }
         nodes { number title body labels(first: 10) { nodes { name } } repository { nameWithOwner } }
       }
     }
@@ -161,13 +180,16 @@ export function octokitGithubPort(
 				ref,
 				per_page: PAGE_SIZE,
 			});
-			return data.check_runs.map((r) => ({
-				id: r.id,
-				name: r.name,
-				status: r.status,
-				conclusion: r.conclusion,
-				summary: r.output?.summary ?? "",
-			}));
+			return {
+				total: data.total_count,
+				runs: data.check_runs.map((r) => ({
+					id: r.id,
+					name: r.name,
+					status: r.status,
+					conclusion: r.conclusion,
+					summary: r.output?.summary ?? "",
+				})),
+			};
 		},
 		async annotations(checkRunId) {
 			const { data } = await octokit.rest.checks.listAnnotations({
@@ -176,28 +198,37 @@ export function octokitGithubPort(
 				check_run_id: checkRunId,
 				per_page: PAGE_SIZE,
 			});
-			return data.map((a) => ({
-				path: a.path,
-				startLine: a.start_line,
-				level: annotationLevel(a.annotation_level),
-				message: a.message ?? "",
-			}));
+			return {
+				full: data.length >= PAGE_SIZE,
+				items: data.map((a) => ({
+					path: a.path,
+					startLine: a.start_line,
+					level: annotationLevel(a.annotation_level),
+					message: a.message ?? "",
+				})),
+			};
 		},
 		async closingIssues() {
 			const data = await octokit.graphql<ClosingIssuesResponse>(
 				CLOSING_ISSUES_QUERY,
 				{ owner, repo, number: prNumber },
 			);
+			const refs = data.repository.pullRequest.closingIssuesReferences;
 			const here = `${owner}/${repo}`.toLowerCase();
-			return data.repository.pullRequest.closingIssuesReferences.nodes
-				.filter((n) => n.repository?.nameWithOwner?.toLowerCase() === here)
-				.map((n) => ({
+			const local = refs.nodes.filter(
+				(n) => n.repository?.nameWithOwner?.toLowerCase() === here,
+			);
+			return {
+				truncated: refs.pageInfo?.hasNextPage === true,
+				omitted: refs.nodes.length - local.length,
+				issues: local.map((n) => ({
 					kind: "closing_issue" as const,
 					ref: `#${n.number}`,
 					title: n.title,
 					body: n.body ?? "",
 					labels: labelNames(n.labels?.nodes),
-				}));
+				})),
+			};
 		},
 		async issue(ref) {
 			const match = ISSUE_REF.exec(ref);

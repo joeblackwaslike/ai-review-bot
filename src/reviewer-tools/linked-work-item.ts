@@ -11,6 +11,8 @@ import type { BlobReader } from "./types.js";
 
 const MAX_ITEMS = 3;
 const MAX_REFS = 5;
+const MAX_SPEC_PATHS = 5;
+const MAX_SCAN_BYTES = 16 * 1024;
 const BODY_BYTES = 6 * 1024;
 const MAX_CRITERIA = 20;
 const CRITERION_CHARS = 300;
@@ -35,11 +37,15 @@ export interface WorkItem {
 	labels: string[];
 	acceptance: AcceptanceCriterion[];
 	truncated?: true;
+	side?: "base" | "head";
 }
 
 export interface LinkedWorkItemResult {
 	work_items: WorkItem[];
 	truncated: boolean;
+	skipped: { path: string; reason: string }[];
+	notes: string[];
+	closing_issues_omitted?: number;
 	items: { path: string }[];
 	unavailable?: true;
 	message?: string;
@@ -75,33 +81,66 @@ function toWorkItem(issue: IssueSummary): WorkItem {
 
 const unique = <T>(values: Iterable<T>): T[] => [...new Set(values)];
 
+interface SpecSkip {
+	path: string;
+	reason: string;
+}
+
 async function specItem(
 	blobs: BlobReader,
 	path: string,
 	signal: AbortSignal | undefined,
-): Promise<WorkItem | undefined> {
+	report: ((detail: string) => void) | undefined,
+): Promise<WorkItem | SpecSkip> {
 	const normalized = normalizeRepoPath(path);
-	if (!("ok" in normalized)) return undefined;
-	const blob = await blobs.read("base", normalized.path, signal);
-	if (blob.kind !== "text") return undefined;
-	const heading = /^#[ \t]+(.+)$/m.exec(blob.text);
-	return toWorkItem({
-		kind: "spec",
-		ref: normalized.path,
-		title: heading?.[1]?.trim() ?? normalized.path,
-		body: blob.text,
-		labels: [],
-	});
+	if (!("ok" in normalized)) return { path, reason: "bad_path" };
+	try {
+		let side: "base" | "head" = "base";
+		let blob = await blobs.read("base", normalized.path, signal);
+		if (blob.kind === "missing") {
+			side = "head";
+			blob = await blobs.read("head", normalized.path, signal);
+		}
+		if (blob.kind === "missing") {
+			return { path: normalized.path, reason: "not_found" };
+		}
+		if (blob.kind !== "text") {
+			return { path: normalized.path, reason: blob.kind };
+		}
+		const heading = /^#[ \t]+(.+)$/m.exec(blob.text);
+		return {
+			...toWorkItem({
+				kind: "spec",
+				ref: normalized.path,
+				title: heading?.[1]?.trim() ?? normalized.path,
+				body: blob.text,
+				labels: [],
+			}),
+			side,
+		};
+	} catch (err) {
+		if (signal?.aborted) throw err;
+		report?.(describePortError(err));
+		return { path: normalized.path, reason: "unreadable" };
+	}
 }
 
-/** The issue, bead or spec the PR says it implements, at most three, in source order. Never throws: a failing GitHub read marks the result `unavailable` and keeps the local sources. */
+const isMissing = (err: unknown): boolean => {
+	const status = (err as { status?: unknown } | null)?.status;
+	return status === 404 || status === 410;
+};
+
+/** The issue, bead or spec the PR says it implements, at most three, in source order. A failing GitHub read marks the result `unavailable` and keeps the local sources; only an abort throws. */
 export async function runLinkedWorkItem(
 	deps: LinkedWorkItemDeps,
 ): Promise<LinkedWorkItemResult> {
 	const { github, pr, blobs, signal, report } = deps;
 	const items: WorkItem[] = [];
+	const skipped: SpecSkip[] = [];
+	const notes: string[] = [];
 	let githubFailed = false;
 	let overflow = false;
+	let closingOmitted = 0;
 	const seen = new Set<string>();
 	const push = (item: WorkItem | undefined): void => {
 		if (item === undefined || seen.has(item.ref)) return;
@@ -113,20 +152,28 @@ export async function runLinkedWorkItem(
 		items.push(item);
 	};
 
+	const body = cutBytes(pr.body, MAX_SCAN_BYTES);
+	if (body.length < pr.body.length) overflow = true;
+
 	try {
-		for (const issue of await github.closingIssues()) push(toWorkItem(issue));
+		const closing = await github.closingIssues();
+		for (const issue of closing.issues) push(toWorkItem(issue));
+		closingOmitted = closing.omitted;
+		if (closing.truncated) overflow = true;
 	} catch (err) {
 		githubFailed = true;
 		report?.(describePortError(err));
 	}
 
-	const refs = unique(
-		[...pr.body.matchAll(CLOSING_KEYWORD)].map((m) => `#${m[1]}`),
-	)
-		.filter((ref) => !seen.has(ref))
-		.slice(0, MAX_REFS);
-	for (const ref of refs) {
-		if (signal?.aborted) break;
+	const wanted = unique(
+		[...body.matchAll(CLOSING_KEYWORD)].map((m) => `#${m[1]}`),
+	).filter((ref) => !seen.has(ref));
+	if (wanted.length > MAX_REFS) overflow = true;
+	for (const ref of wanted.slice(0, MAX_REFS)) {
+		if (signal?.aborted) {
+			overflow = true;
+			break;
+		}
 		if (items.length >= MAX_ITEMS) {
 			overflow = true;
 			break;
@@ -135,16 +182,28 @@ export async function runLinkedWorkItem(
 			const issue = await github.issue(ref);
 			if (issue) push(toWorkItem(issue));
 		} catch (err) {
-			githubFailed = true;
-			report?.(describePortError(err));
+			if (isMissing(err)) {
+				if (!notes.includes("ref_not_found")) notes.push("ref_not_found");
+			} else {
+				githubFailed = true;
+				report?.(describePortError(err));
+			}
 		}
 	}
 
-	for (const path of unique(pr.body.match(SPEC_PATH) ?? []).slice(0, 5)) {
-		push(await specItem(blobs, path, signal).catch(() => undefined));
+	const paths = unique(body.match(SPEC_PATH) ?? []);
+	if (paths.length > MAX_SPEC_PATHS) overflow = true;
+	for (const path of paths.slice(0, MAX_SPEC_PATHS)) {
+		if (items.length >= MAX_ITEMS) {
+			overflow = true;
+			break;
+		}
+		const found = await specItem(blobs, path, signal, report);
+		if ("reason" in found) skipped.push(found);
+		else push(found);
 	}
 
-	const text = `${pr.title}\n${pr.body}\n${pr.branch}`;
+	const text = cutBytes(`${pr.title}\n${body}\n${pr.branch}`, MAX_SCAN_BYTES);
 	for (const id of unique(text.match(BEADS_ID) ?? [])) {
 		push({
 			kind: "beads",
@@ -159,7 +218,10 @@ export async function runLinkedWorkItem(
 	return {
 		work_items: items,
 		truncated: overflow,
+		skipped,
+		notes,
 		items: items.filter((i) => i.kind === "spec").map((i) => ({ path: i.ref })),
+		...(closingOmitted > 0 ? { closing_issues_omitted: closingOmitted } : {}),
 		...(githubFailed
 			? {
 					unavailable: true as const,

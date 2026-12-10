@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { runAgentInstructions } from "./agent-instructions.js";
+import { cutBytes, runAgentInstructions } from "./agent-instructions.js";
 import type { GitRunner } from "./tool-set.js";
 import type { BlobReader, BlobResult } from "./types.js";
 
@@ -366,5 +366,22 @@ describe("runAgentInstructions limits and safety", () => {
 			["AGENTS.md", true],
 			["CLAUDE.md", false],
 		]);
+	});
+});
+
+describe("cutBytes", () => {
+	it("never splits a multibyte character", () => {
+		const text = "aé€😀".repeat(10);
+		for (let limit = 0; limit <= 40; limit++) {
+			const cut = cutBytes(text, limit);
+			expect(cut).not.toContain("�");
+			expect(text.startsWith(cut)).toBe(true);
+			expect(Buffer.byteLength(cut)).toBeLessThanOrEqual(limit);
+		}
+	});
+
+	it("keeps the longest whole-character prefix that fits", () => {
+		expect(cutBytes("é€", 3)).toBe("é");
+		expect(cutBytes("abc", 3)).toBe("abc");
 	});
 });

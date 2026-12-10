@@ -1,9 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { type OctokitLike, octokitGithubPort } from "./github-port.js";
+import {
+	describePortError,
+	type OctokitLike,
+	octokitGithubPort,
+} from "./github-port.js";
 
 function fake(
 	over: Partial<{
 		runs: unknown[];
+		total: number;
 		annotations: unknown[];
 		issue: unknown;
 		graphql: unknown;
@@ -15,7 +20,12 @@ function fake(
 			checks: {
 				listForRef: async (args) => {
 					calls.push({ name: "listForRef", args });
-					return { data: { check_runs: (over.runs ?? []) as never } };
+					return {
+						data: {
+							total_count: over.total ?? (over.runs ?? []).length,
+							check_runs: (over.runs ?? []) as never,
+						},
+					};
 				},
 				listAnnotations: async (args) => {
 					calls.push({ name: "listAnnotations", args });
@@ -60,7 +70,8 @@ describe("octokitGithubPort", () => {
 			],
 		});
 		const runs = await octokitGithubPort(octokit, target).checkRuns("abc");
-		expect(runs).toEqual([
+		expect(runs.total).toBe(2);
+		expect(runs.runs).toEqual([
 			{
 				id: 9,
 				name: "ci",
@@ -87,9 +98,41 @@ describe("octokitGithubPort", () => {
 				},
 			],
 		});
-		expect(await octokitGithubPort(octokit, target).annotations(9)).toEqual([
-			{ path: "a.ts", startLine: 4, level: "warning", message: "m" },
-		]);
+		expect(await octokitGithubPort(octokit, target).annotations(9)).toEqual({
+			items: [{ path: "a.ts", startLine: 4, level: "warning", message: "m" }],
+			full: false,
+		});
+	});
+
+	it("reports an annotation page of 100 as full", async () => {
+		const row = {
+			path: "a.ts",
+			start_line: 1,
+			annotation_level: "notice",
+			message: "m",
+		};
+		const { octokit } = fake({
+			annotations: Array.from({ length: 100 }, () => row),
+		});
+		const out = await octokitGithubPort(octokit, target).annotations(9);
+		expect(out.full).toBe(true);
+	});
+
+	it("reports the total when GitHub has more check runs than one page", async () => {
+		const { octokit } = fake({ runs: [], total: 250 });
+		const out = await octokitGithubPort(octokit, target).checkRuns("abc");
+		expect(out.total).toBe(250);
+	});
+
+	it("caps a failure description at 200 characters and leaves out the request", () => {
+		const err = Object.assign(new Error("x".repeat(500)), {
+			status: 502,
+			request: { headers: { authorization: "token SECRET" } },
+		});
+		const text = describePortError(err);
+		expect(text).toHaveLength(200);
+		expect(text.startsWith("502 x")).toBe(true);
+		expect(text).not.toContain("SECRET");
 	});
 
 	it("reads closing issues for the pull request over GraphQL", async () => {
@@ -98,6 +141,7 @@ describe("octokitGithubPort", () => {
 				repository: {
 					pullRequest: {
 						closingIssuesReferences: {
+							pageInfo: { hasNextPage: true },
 							nodes: [
 								{
 									number: 3,
@@ -119,15 +163,19 @@ describe("octokitGithubPort", () => {
 				},
 			},
 		});
-		expect(await octokitGithubPort(octokit, target).closingIssues()).toEqual([
-			{
-				kind: "closing_issue",
-				ref: "#3",
-				title: "T",
-				body: "B",
-				labels: ["bug"],
-			},
-		]);
+		expect(await octokitGithubPort(octokit, target).closingIssues()).toEqual({
+			issues: [
+				{
+					kind: "closing_issue",
+					ref: "#3",
+					title: "T",
+					body: "B",
+					labels: ["bug"],
+				},
+			],
+			truncated: true,
+			omitted: 1,
+		});
 		expect(calls[0]?.args).toMatchObject({
 			vars: { owner: "o", repo: "r", number: 5 },
 		});
