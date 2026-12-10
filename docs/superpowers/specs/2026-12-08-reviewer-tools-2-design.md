@@ -50,8 +50,10 @@ Chosen: 2.
 Powered by the git commands in [context-building.md](../../review-ontology/context-building.md), run in the checkout against `base...head`. Input: none, or an optional `path` filter. Three commands, in order:
 
 1. **File renames and copies.** `git diff -M -C --find-copies-harder --name-status base...head` (`git-diff-M`). Yields `R092 old new` and `C..` lines: old path, new path, similarity.
-2. **Moved blocks.** `git diff --color=always --color-moved=zebra --color-moved-ws=allow-indentation-change base...head` (`color-moved`), with `color.diff.oldMoved`, `newMoved` and their `Alternative` variants set to distinct sentinel colors through `-c`. The output is ANSI text, so the tool parses lines by those sentinel codes and groups consecutive moved lines into blocks with file, side and line range from the hunk headers. It pairs a removed block with an added block when the zebra alternation and line counts agree, and reports the two ranges unpaired otherwise. Indentation-only changes still count as moved.
-3. **Origin of added code, on request.** With `path` and a line range, `git blame -w -M -C -C -C -L start,end head -- path` (`blame-C`), parsed from `--line-porcelain`. A line blamed to an older commit in another file is a move or copy. A line blamed to a commit inside the PR is new.
+2. **Moved blocks.** `git diff --color=always --color-moved=zebra --color-moved-ws=allow-indentation-change base...head` (`color-moved`), with all eight `color.diff.{old,new}Moved[Alternative][Dimmed]` keys set through `-c` to colors that differ from each other and from git's defaults for added, removed, context, fragment and meta lines. Checked on git 2.56: moved lines carry the configured code, and git's default added and removed lines are red and green, so red and green cannot serve as sentinels. The output is ANSI text, so the tool parses each line's SGR code, groups consecutive moved lines into blocks, and takes file, side and line range from the hunk headers (`core.quotePath=false` and `-z` on the name-status call keep paths literal). It pairs a removed block with an added block by hashing their whitespace-normalized lines, and reports the two ranges unpaired when no hash matches. Indentation-only changes still count as moved.
+3. **Origin of added code, on request.** With a changed `path` and a line range of at most 200 lines, `git blame -w -M -C -C -C -L start,end head -- path` (`blame-C`), parsed from `--line-porcelain`. A line blamed to an older commit in another file is a move or copy. A line blamed to a commit inside the PR is new.
+
+Safety: every git call is argv-only, runs with the isolated environment (no user or system config), and adds `--no-ext-diff --no-textconv` so a repository's attributes or config cannot launch a program. `path` must be one of the PR's changed files and the range two integers. Commit subjects and author names are never returned, only SHA and path, because they are untrusted text; all output still goes through `wrapUntrusted`. Each call has the tool timeout and a stdout byte cap, and hitting either returns a truncated result, not an error.
 
 Output: file operations (status, old, new, similarity), moved blocks (source and destination range, line count), and for the blame mode each distinct origin commit with its path. At most 20 entries per list, largest first, with a truncation flag and the omitted count.
 
@@ -106,6 +108,10 @@ interface GithubPort {
 - Evidence test: a finding citing each new tool verifies against the call ledger, and a citation of a call that did not happen is prefixed `unverified:`.
 - Seed check: `replay --seeds --strategy a` with the tools on for REL-01 and REL-10 shows `moved_code` called on the move seeds and its blocks matching each seed's truth list. Detection is reported, no pass threshold, and the live cost run needs Joe's cost approval as in 0vwz.
 
+## Cross-model review
+
+Skipped for this spec: Codex was at its usage limit (resets 4:48 PM 2026-12-10) and the Gemini CLI has no auth configured. The self-adversarial pass changed the sentinel-color rule, the block pairing, and the safety paragraph under `moved_code`. Run `codex exec` on this spec when the limit resets if a second opinion is wanted before merge.
+
 ## Left to the builder
 
-Glob matching library (reuse what `search` uses if it fits), the sentinel color values and ANSI parser for `color-moved`, exact GraphQL query text, and the file layout inside `src/reviewer-tools/`.
+Glob matching library (reuse what `search` uses if it fits), the exact sentinel color values and the ANSI parser for `color-moved`, exact GraphQL query text, and the file layout inside `src/reviewer-tools/`.
