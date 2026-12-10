@@ -332,6 +332,10 @@ describe("runMovedCode origins", () => {
 		expect(reports[0]?.length).toBeLessThanOrEqual(200);
 		const note = result.notes.at(-1) ?? "";
 		expect(note).toContain("git blame failed");
+		expect(note).toMatch(/has only \d+ lines/);
+		expect(note).not.toContain(git.headSha);
+		expect(note).not.toContain("Command failed");
+		expect(note).not.toContain("--line-porcelain");
 		expect(note.length).toBeLessThanOrEqual(400);
 	});
 

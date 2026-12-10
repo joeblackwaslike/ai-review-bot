@@ -76,6 +76,24 @@ export interface MovedCodeResult {
 
 const BLAME_REASON_CHARS = 120;
 
+function explainBlameFailure(err: unknown): string {
+	const stderr = (err as { stderr?: unknown } | null)?.stderr;
+	const message = err instanceof Error ? err.message : "";
+	const newline = message.indexOf("\n");
+	const raw =
+		typeof stderr === "string" && stderr.trim() !== ""
+			? stderr
+			: newline >= 0
+				? message.slice(newline + 1)
+				: "";
+	const line =
+		raw
+			.trim()
+			.split("\n")[0]
+			?.replace(/^fatal:\s*/, "") ?? "";
+	return line === "" ? "git blame failed" : line.slice(0, BLAME_REASON_CHARS);
+}
+
 const blameFailedNote = (reason: string): string =>
 	`git blame failed for the requested origin range (${reason}), so origins are unavailable; the rename and move data above is unaffected.`;
 
@@ -398,7 +416,7 @@ export async function runMovedCode(
 						if (signal?.aborted) throw err;
 						const detail = describePortError(err);
 						report?.(detail);
-						return { failed: detail.slice(0, BLAME_REASON_CHARS) };
+						return { failed: explainBlameFailure(err) };
 					})
 			: undefined,
 	]);

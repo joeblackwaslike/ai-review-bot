@@ -977,8 +977,8 @@ describe("agent_instructions registration", () => {
 	it("does not read a sensitive file through an @ import", async () => {
 		const set = await withRules(
 			{
-				"CLAUDE.md": "@.env\n",
-				".env": "SECRET_TOKEN=hunter2\n",
+				"CLAUDE.md": "@config/secrets.json\n",
+				"config/secrets.json": '{"token":"hunter2"}\n',
 				"a.ts": "x\n",
 			},
 			{},
@@ -990,6 +990,7 @@ describe("agent_instructions registration", () => {
 			"ai-3",
 		);
 		expect(wrapped).not.toContain("hunter2");
+		expect(wrapped).toContain("config/secrets.json");
 	});
 });
 
