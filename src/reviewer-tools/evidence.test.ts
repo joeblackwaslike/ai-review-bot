@@ -380,3 +380,34 @@ describe("checkEvidence for moved_code", () => {
 		).toEqual({ evidence: UNVERIFIED, verified: false });
 	});
 });
+
+describe("checkEvidence for agent_instructions", () => {
+	const ledger = () => {
+		const l = createCallLedger();
+		l.record(
+			"tc-1",
+			"agent_instructions",
+			{ paths: ["a.ts"] },
+			[1, 2, 3].map((line) => ({ path: "AGENTS.md", line })),
+		);
+		return l;
+	};
+
+	it("verifies a citation of instruction lines the call returned", () => {
+		const line = "agent_instructions(a.ts, base): AGENTS.md:2-3";
+		expect(checkEvidence(line, "tc-1", ledger())).toEqual({
+			evidence: line,
+			verified: true,
+		});
+	});
+
+	it("marks a citation past the returned lines as unverified", () => {
+		expect(
+			checkEvidence(
+				"agent_instructions(a.ts, base): AGENTS.md:2-9",
+				"tc-1",
+				ledger(),
+			),
+		).toEqual({ evidence: UNVERIFIED, verified: false });
+	});
+});

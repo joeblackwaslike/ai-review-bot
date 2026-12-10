@@ -34,7 +34,10 @@ const PRIMARY_ARG: Record<string, string> = {
 	find_symbol: "name",
 	find_references: "name",
 };
-const REFLESS_TOOLS: ReadonlySet<string> = new Set(["moved_code"]);
+const REFLESS_TOOLS: ReadonlySet<string> = new Set([
+	"moved_code",
+	"agent_instructions",
+]);
 const TOOL_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const POSITIVE_INT = /^[1-9][0-9]{0,8}$/;
 
