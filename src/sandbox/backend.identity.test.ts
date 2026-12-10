@@ -338,7 +338,7 @@ describe("descendants that cannot be found", () => {
 			return writes(...args);
 		};
 
-		await expect(backend.cancelJob(job)).rejects.toThrow();
+		await expect(backend.cancelJob(job)).rejects.toThrow("kv down");
 
 		expect(client.liveProcesses(NAME).some((p) => p.args.includes(DIR))).toBe(
 			false,
