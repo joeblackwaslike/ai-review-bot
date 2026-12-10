@@ -29,7 +29,7 @@ export interface InstructionRef {
 
 export interface AgentInstructionsResult {
 	results: { path: string; blocks: InstructionRef[] }[];
-	sources: { source: string; text: string }[];
+	sources: { source: string; text: string; truncated: boolean }[];
 	skipped: { source: string; reason: string }[];
 	truncated: boolean;
 	items: { path: string; line: number; end: number }[];
@@ -415,7 +415,8 @@ export async function runAgentInstructions(
 	}
 	const resolver = createResolver(blobs, git, signal);
 	const results: AgentInstructionsResult["results"] = [];
-	const sourceTexts = new Map<string, string>();
+	const sourceTexts = new Map<string, { text: string; truncated: boolean }>();
+	const dropped = new Set<string>();
 	let total = 0;
 	let truncated = false;
 	for (const raw of paths) {
@@ -431,18 +432,29 @@ export async function runAgentInstructions(
 				const room = MAX_TOTAL_BYTES - total;
 				if (room <= 0) {
 					truncated = true;
+					if (!dropped.has(block.source)) {
+						dropped.add(block.source);
+						resolver.skip(
+							block.source,
+							"omitted: instruction budget exhausted",
+						);
+					}
 					continue;
 				}
 				const text = cutBytes(block.text, Math.min(MAX_BLOCK_BYTES, room));
-				if (text.length < block.text.length) truncated = true;
+				const cut = text.length < block.text.length;
+				if (cut) truncated = true;
 				total += Buffer.byteLength(text, "utf8");
-				sourceTexts.set(block.source, text);
+				sourceTexts.set(block.source, { text, truncated: cut });
 			}
 			blocks.push({ source: block.source, rule: block.rule });
 		}
 		results.push({ path: normalized.path, blocks });
 	}
-	const sources = [...sourceTexts].map(([source, text]) => ({ source, text }));
+	const sources = [...sourceTexts].map(([source, entry]) => ({
+		source,
+		...entry,
+	}));
 	return {
 		results,
 		sources,

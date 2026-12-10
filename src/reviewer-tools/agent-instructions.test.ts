@@ -71,7 +71,9 @@ describe("runAgentInstructions AGENTS.md", () => {
 		expect(out.results[0]?.blocks).toEqual([
 			{ source: "AGENTS.md", rule: "root AGENTS.md" },
 		]);
-		expect(out.sources).toEqual([{ source: "AGENTS.md", text: "a" }]);
+		expect(out.sources).toEqual([
+			{ source: "AGENTS.md", text: "a", truncated: false },
+		]);
 		expect(out.items).toEqual([{ path: "AGENTS.md", line: 1, end: 1 }]);
 	});
 });
@@ -280,7 +282,7 @@ describe("runAgentInstructions limits and safety", () => {
 		};
 		const out = await runAgentInstructions(blobs, ["AGENTS.md"]);
 		expect(out).toMatchObject({
-			sources: [{ source: "AGENTS.md", text: "base rules" }],
+			sources: [{ source: "AGENTS.md", text: "base rules", truncated: false }],
 		});
 		expect(new Set(reads)).toEqual(new Set(["base"]));
 	});
@@ -338,5 +340,31 @@ describe("runAgentInstructions limits and safety", () => {
 			["ok.ts", 1],
 		]);
 		expect(out.skipped[0]?.source).toBe("../up.ts");
+	});
+
+	it("lists a source dropped for budget in skipped", async () => {
+		const tree: Tree = {};
+		for (const name of ["a", "b", "c", "d", "e"]) {
+			tree[`.cursor/rules/${name}.mdc`] =
+				`---\nalwaysApply: true\n---\n${"y".repeat(9000)}`;
+		}
+		const out = await resolve(tree, ["x.ts"]);
+		expect(out.skipped).toEqual([
+			{
+				source: ".cursor/rules/e.mdc",
+				reason: "omitted: instruction budget exhausted",
+			},
+		]);
+	});
+
+	it("marks only the cut sources as truncated", async () => {
+		const out = await resolve(
+			{ "AGENTS.md": "x".repeat(9000), "CLAUDE.md": "short" },
+			["x.ts"],
+		);
+		expect(out.sources.map((s) => [s.source, s.truncated])).toEqual([
+			["AGENTS.md", true],
+			["CLAUDE.md", false],
+		]);
 	});
 });
