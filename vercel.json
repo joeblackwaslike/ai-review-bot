@@ -1,5 +1,5 @@
 {
-	"buildCommand": "pnpm bundle:job",
+	"buildCommand": "pnpm bundle:job && mkdir -p public",
 	"functions": {
 		"api/github/**/*.ts": {
 			"maxDuration": 800,

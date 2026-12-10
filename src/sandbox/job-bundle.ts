@@ -14,9 +14,16 @@ function warnOnce(message: string) {
 }
 
 function discover(dir: string): string | undefined {
-	if (!statSync(dir, { throwIfNoEntry: false })?.isDirectory())
+	let names: string[];
+	try {
+		names = readdirSync(dir);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+			warnOnce(`sandbox path off: cannot read ${dir}: ${String(error)}`);
+		}
 		return undefined;
-	const found = readdirSync(dir).filter((n) => BUNDLE_NAME.test(n));
+	}
+	const found = names.filter((n) => BUNDLE_NAME.test(n));
 	if (found.length > 1) {
 		warnOnce(`sandbox path off: ${found.length} job bundles in ${dir}`);
 		return undefined;

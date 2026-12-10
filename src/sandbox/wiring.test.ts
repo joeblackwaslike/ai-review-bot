@@ -1,4 +1,4 @@
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -103,6 +103,19 @@ describe("jobBundle", () => {
 		const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
 		expect(jobBundle("/root", {}, two)).toBeNull();
 		warn.mockRestore();
+	});
+
+	it("stays off with a warning when the build dir cannot be read", () => {
+		const locked = mkdtempSync(join(tmpdir(), "bundle3-"));
+		chmodSync(locked, 0o000);
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+		try {
+			expect(jobBundle("/root", {}, locked)).toBeNull();
+			expect(String(warn.mock.calls[0]?.[0])).toContain("cannot read");
+		} finally {
+			chmodSync(locked, 0o700);
+			warn.mockRestore();
+		}
 	});
 
 	it("refuses anything that is not a hashed job bundle", () => {
