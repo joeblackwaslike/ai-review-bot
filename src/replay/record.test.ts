@@ -1,18 +1,11 @@
 import { describe, expect, it } from "vitest";
+import { at } from "../testing.js";
 import { type GhClient, GhHttpError } from "./gh.js";
 import { recordPr } from "./record.js";
 
 const BOT = "anthropicreviewbot";
 const AUTHOR = "joe";
 const NOW = () => new Date("2026-10-27T00:00:00Z");
-
-const at = <T>(items: T[], index: number): T => {
-	const item = items[index];
-	if (item === undefined) {
-		throw new Error(`no element at index ${index}`);
-	}
-	return item;
-};
 
 interface World {
 	reviews: object[];

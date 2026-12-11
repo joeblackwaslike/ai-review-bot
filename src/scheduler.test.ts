@@ -17,14 +17,7 @@ import {
 	scheduleReview,
 	verifyQStashSignature,
 } from "./scheduler.js";
-
-const at = <T>(items: T[], index: number): T => {
-	const item = items[index];
-	if (item === undefined) {
-		throw new Error(`no element at index ${index}`);
-	}
-	return item;
-};
+import { at } from "./testing.js";
 
 beforeEach(() => {
 	vi.clearAllMocks();

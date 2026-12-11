@@ -69,6 +69,7 @@ import {
 	reasoningProviderOptions,
 } from "./router.js";
 import {
+	at,
 	buildGenerateObjectResponse,
 	buildInlineComment,
 	buildModelReview,
@@ -80,14 +81,6 @@ import {
 	SIMPLE_PATCH,
 	TWO_HUNK_PATCH,
 } from "./testing.js";
-
-const at = <T>(items: T[], index: number): T => {
-	const item = items[index];
-	if (item === undefined) {
-		throw new Error(`no element at index ${index}`);
-	}
-	return item;
-};
 
 const mockGenerateObject = vi.hoisted(() => vi.fn());
 const mockBuildUserMessage = vi.hoisted(() => vi.fn().mockReturnValue("user"));
@@ -13575,8 +13568,10 @@ describe("per-repo overrides", () => {
 					.mock.calls.map((c) => `${c[0].model}/${c[0].effort}`),
 			);
 		const tierEntry = (tier: "normal" | "complex") => {
-			const t = getConfigTree().reviewers.claude?.tiers[tier];
-			return `${t?.model.split("/").pop()}/${t?.effort}`;
+			const claude = getConfigTree().reviewers.claude;
+			if (claude === undefined) throw new Error("no claude reviewer in config");
+			const t = claude.tiers[tier];
+			return `${t.model.split("/").pop()}/${t.effort}`;
 		};
 		const withPattern = {
 			...noOverrides,

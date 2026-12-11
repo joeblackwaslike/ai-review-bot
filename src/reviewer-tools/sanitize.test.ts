@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ModelInlineComment, PullFile } from "../review.js";
 import { buildReviewComments } from "../review.js";
+import { at } from "../testing.js";
 import { checkEvidence } from "./evidence.js";
 import { createCallLedger } from "./ledger.js";
 
@@ -21,14 +22,6 @@ const comment = (evidence: string): ModelInlineComment =>
 		causedBy: null,
 		evidenceChecked: true,
 	}) as unknown as ModelInlineComment;
-
-const at = <T>(items: T[], index: number): T => {
-	const item = items[index];
-	if (item === undefined) {
-		throw new Error(`no element at index ${index}`);
-	}
-	return item;
-};
 
 const render = (evidence: string) =>
 	at(buildReviewComments([file], [comment(evidence)]), 0).body;

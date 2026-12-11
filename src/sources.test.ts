@@ -14,14 +14,7 @@ import {
 	listRangeChanges,
 	resolveBase,
 } from "./sources.js";
-
-const at = <T>(items: T[], index: number): T => {
-	const item = items[index];
-	if (item === undefined) {
-		throw new Error(`no element at index ${index}`);
-	}
-	return item;
-};
+import { at } from "./testing.js";
 
 describe("hasCodeExtension", () => {
 	it("accepts code files and rejects others", () => {

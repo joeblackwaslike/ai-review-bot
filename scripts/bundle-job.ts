@@ -28,7 +28,10 @@ async function embeddedFiles(): Promise<Record<string, string>> {
 	];
 	const texts = await Promise.all(paths.map((p) => readFile(p, "utf8")));
 	return Object.fromEntries(
-		paths.map((p, i) => [relative(REPO, p).split("\\").join("/"), texts[i]]),
+		paths.map((p, i) => [
+			relative(REPO, p).split("\\").join("/"),
+			texts[i] ?? "",
+		]),
 	);
 }
 

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { at } from "../testing.js";
 import { fixtureId } from "./claims.js";
 import { labelFixture, mergeConfirmations } from "./label.js";
 import type {
@@ -83,14 +84,6 @@ function thread(
 		],
 	};
 }
-
-const at = <T>(items: T[], index: number): T => {
-	const item = items[index];
-	if (item === undefined) {
-		throw new Error(`no element at index ${index}`);
-	}
-	return item;
-};
 
 const first = (f: ReplayFixture) => at(labelFixture(f).labels, 0);
 

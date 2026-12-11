@@ -3010,7 +3010,9 @@ describe("discard recording wiring", () => {
 
 		const buildCall = mockBuildReview.mock.calls[0];
 		assert(buildCall);
-		expect(buildCall[0]?.recordDiscards).toBeUndefined();
+		const buildArgs = buildCall[0];
+		assert(buildArgs);
+		expect(buildArgs.recordDiscards).toBeUndefined();
 	});
 
 	it("records a settled-repeat discard in the corpus when it is on", async () => {

@@ -2,15 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import type { Config } from "./config/schema.js";
 import type { AppConfig } from "./config.js";
 import type { SubmitReviewOutcome } from "./github-app.js";
+import { at } from "./testing.js";
 import { reviewerAuthProvider, subscriptionAuthFor, watchPr } from "./watch.js";
-
-const at = <T>(items: T[], index: number): T => {
-	const item = items[index];
-	if (item === undefined) {
-		throw new Error(`no element at index ${index}`);
-	}
-	return item;
-};
 
 function buildTarget(reviewer: string) {
 	return {
