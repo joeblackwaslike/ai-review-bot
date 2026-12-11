@@ -1366,7 +1366,7 @@ export interface FormatReviewBodyOptions {
 	carryIds?: string[] | undefined;
 	scopeNote?: ScopeNote | undefined;
 	/** Plain sentence naming the adaptive limits that removed findings. */
-	limitNote?: string | null | undefined;
+	limitNote?: string | null;
 	/** One line about an ignored repo override file. */
 	repoNote?: string | undefined;
 	/** The repo-defined review command, shown in the hint line. */
