@@ -66,6 +66,16 @@ const polled = (
 	...overrides,
 });
 
+const privateBase = () => ({
+	sha: baseSha,
+	repo: {
+		id: 5,
+		default_branch: "main",
+		clone_url: origin.url,
+		private: true,
+	},
+});
+
 describe("watchToolOpener", () => {
 	it("opens tools for a trusted author on a public repo", async () => {
 		const session = await watchToolOpener(backend, 1)(polled(), []);
@@ -110,25 +120,13 @@ describe("watchToolOpener", () => {
 
 	it("opens nothing for a private repo", async () => {
 		const open = watchToolOpener(backend, 1);
-		const base = polled().base;
-		const privateRepo = polled({
-			base: base && {
-				...base,
-				repo: base.repo && { ...base.repo, private: true },
-			},
-		});
+		const privateRepo = polled({ base: privateBase() });
 		expect(await open(privateRepo, [])).toBeNull();
 	});
 
 	it("opens tools for a private repository when git credentials are available", async () => {
 		const open = watchToolOpener(backend, 1, { credentials: true });
-		const base = polled().base;
-		const privateRepo = polled({
-			base: base && {
-				...base,
-				repo: base.repo && { ...base.repo, private: true },
-			},
-		});
+		const privateRepo = polled({ base: privateBase() });
 		const session = await open(privateRepo, []);
 		expect(session).not.toBeNull();
 		await session?.dispose();
@@ -136,7 +134,8 @@ describe("watchToolOpener", () => {
 
 	it("opens nothing when the polled PR carries no base repo", async () => {
 		const open = watchToolOpener(backend, 1);
-		expect(await open(polled({ base: undefined }), [])).toBeNull();
+		const { base: _base, ...noBase } = polled();
+		expect(await open(noBase, [])).toBeNull();
 	});
 
 	it("disposes its own session and returns null when the caller stopped waiting", async () => {

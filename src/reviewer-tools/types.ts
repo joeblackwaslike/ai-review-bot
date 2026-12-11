@@ -71,6 +71,9 @@ export interface Site {
 export interface SymbolBackend {
 	available(): "ready" | "unavailable" | "starting";
 	symbols(path: string): Promise<Declaration[]>;
-	find(name: string, opts: { path?: string }): Promise<Declaration[]>;
+	find(
+		name: string,
+		opts: { path?: string | undefined },
+	): Promise<Declaration[]>;
 	references(decl: Declaration): Promise<Site[]>;
 }

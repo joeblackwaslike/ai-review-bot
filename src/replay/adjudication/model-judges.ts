@@ -2,7 +2,7 @@ import { generateObject } from "ai";
 import { z } from "zod";
 import type { ResolvedAuth } from "../../auth.js";
 import { createAIModel } from "../../models.js";
-import { outputBudget, reasoningProviderOptions } from "../../router.js";
+import { outputBudget, reasoningCallOptions } from "../../router.js";
 import {
 	AUDIT_PROMPT,
 	type AuditFinding,
@@ -45,7 +45,7 @@ export function modelAuditJudge(
 				schema: AuditSchema,
 				maxOutputTokens: outputBudget(spec, 2048),
 				maxRetries: 0,
-				providerOptions: reasoningProviderOptions(spec),
+				...reasoningCallOptions(spec),
 				prompt: `${AUDIT_PROMPT}\n\nClaims already raised:\n${claims || "(none)"}\n\nDiff:\n${input.diff}`,
 			});
 			return object.findings;

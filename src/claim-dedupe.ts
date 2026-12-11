@@ -142,21 +142,21 @@ export function jaccard(a: Set<string>, b: Set<string>): number {
 
 export interface ClaimLike {
 	/** Absent on a general finding, which has no anchor at all. */
-	path?: string | null;
-	line?: number | null;
+	path?: string | null | undefined;
+	line?: number | null | undefined;
 	title: string;
-	severity?: string | null;
-	body?: string | null;
+	severity?: string | null | undefined;
+	body?: string | null | undefined;
 	/** From an advisory agent; never replaces a non-advisory restatement. */
-	advisory?: boolean;
+	advisory?: boolean | undefined;
 	/** The prior entry the finder declared this finding repeats or follows from. */
 	relation?: { kind: string; entry_id: string } | null;
 	/** The link line a resolved `caused_by` relation posts with. */
-	causedBy?: string;
+	causedBy?: string | undefined;
 	/** Anchor-code fingerprint; see `ledger/fingerprint.ts`. */
-	fp?: string;
+	fp?: string | undefined;
 	/** Suggestion-code fingerprint. */
-	sfp?: string;
+	sfp?: string | undefined;
 }
 
 export interface ClaimMatchOptions {

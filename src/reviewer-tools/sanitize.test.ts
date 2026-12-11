@@ -80,10 +80,8 @@ describe("evidence line sanitizing", () => {
 	});
 
 	it("renders no evidence line for a finding whose evidence was not checked", () => {
-		const unchecked = {
-			...comment("unverified: @team"),
-			evidenceChecked: undefined,
-		};
+		const { evidenceChecked: _evidenceChecked, ...unchecked } =
+			comment("unverified: @team");
 		expect(at(buildReviewComments([file], [unchecked]), 0).body).not.toContain(
 			"unverified",
 		);

@@ -270,8 +270,8 @@ export async function runExperiment(
 export function realExperimentDeps(opts: {
 	fixturesDir: string;
 	out: (s: string) => void;
-	client?: GhClient;
-	adjudicationDir?: string;
+	client?: GhClient | undefined;
+	adjudicationDir?: string | undefined;
 }): ExperimentDeps {
 	registerBuiltinStrategies();
 	let client: GhClient | undefined = opts.client;

@@ -197,7 +197,9 @@ async function runScenario(
 	const canaryUrl = `${origin}/canary`;
 	packages = (
 		await buildHostileRepo(repo, canaryUrl, canaryDir, {
-			scopedDependency: opts.scopedDependency,
+			...(opts.scopedDependency === undefined
+				? {}
+				: { scopedDependency: opts.scopedDependency }),
 		})
 	).packages;
 	const plain = packages.find((p) => p.name === PLAIN_DEP_NAME);

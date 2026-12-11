@@ -45,35 +45,37 @@ export interface PromptContext {
 	/** When set, replaces the generic "Changed file diffs:" label with a
 	 * scope-aware header — used on INCREMENTAL passes to tell agents they are
 	 * seeing only a subset of the PR's files. */
-	diffScope?: string;
+	diffScope?: string | undefined;
 	files: Array<{
 		filename: string;
 		status: string;
-		patch?: string;
+		patch?: string | undefined;
 	}>;
 	/** PR-wide budget for the numbered diff text (`packDiff`); defaults to
 	 * `DEFAULT_DIFF_BUDGET_CHARS`. */
-	diffBudgetChars?: number;
+	diffBudgetChars?: number | undefined;
 	/** Computed notes: the summary goes before the diffs, each file's note
 	 * before that file's diff block. */
-	diffModel?: RenderedDiffModel;
-	priorBotReviews?: string[];
-	priorOwnReview?: string | null;
+	diffModel?: RenderedDiffModel | undefined;
+	priorBotReviews?: string[] | undefined;
+	priorOwnReview?: string | null | undefined;
 	/** Every finding this reviewer already filed on this PR, with its current
 	 * status. The prior review *body* alone is a synthesised summary and does not
 	 * list the inline comments, so agents could not see what they had already
 	 * said and refiled it round after round. */
-	priorOwnFindings?: Array<{
-		/** Stable short id the finder may cite in a `relation`. */
-		shortId?: string;
-		path: string | null;
-		line: number | null;
-		title: string;
-		severity: string;
-		status: string;
-		decidedBy?: string | null;
-		reason?: string | null;
-	}>;
+	priorOwnFindings?:
+		| Array<{
+				/** Stable short id the finder may cite in a `relation`. */
+				shortId?: string | undefined;
+				path: string | null;
+				line: number | null;
+				title: string;
+				severity: string;
+				status: string;
+				decidedBy?: string | null | undefined;
+				reason?: string | null | undefined;
+		  }>
+		| undefined;
 }
 
 type PriorOwnFinding = NonNullable<PromptContext["priorOwnFindings"]>[number];
@@ -200,9 +202,9 @@ export function wholePrInputComplete(
 	files: ReadonlyArray<{
 		filename: string;
 		status: string;
-		patch?: string;
-		additions?: number;
-		deletions?: number;
+		patch?: string | undefined;
+		additions?: number | undefined;
+		deletions?: number | undefined;
 	}>,
 	changedFiles: number,
 	budgetChars: number = DEFAULT_DIFF_BUDGET_CHARS,

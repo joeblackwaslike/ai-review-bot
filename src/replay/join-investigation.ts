@@ -5,7 +5,7 @@ import { createAIModel } from "../models.js";
 import {
 	type ModelSelection,
 	outputBudget,
-	reasoningProviderOptions,
+	reasoningCallOptions,
 } from "../router.js";
 import { joinsClaim, labelledClaims } from "./metrics.js";
 import type {
@@ -174,7 +174,7 @@ export function modelJudge(
 			schema: JudgementSchema,
 			maxOutputTokens: outputBudget(selection, 512),
 			maxRetries: 0,
-			providerOptions: reasoningProviderOptions(selection),
+			...reasoningCallOptions(selection),
 			system: SYSTEM,
 			prompt: [
 				`Candidate: ${candidate.title}`,

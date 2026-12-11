@@ -52,8 +52,8 @@ export type RoundUsage = Record<
 	{
 		promptTokens: number;
 		completionTokens: number;
-		cachedInputTokens?: number;
-		reasoningTokens?: number;
+		cachedInputTokens?: number | undefined;
+		reasoningTokens?: number | undefined;
 	}
 >;
 
@@ -76,7 +76,7 @@ export interface Round {
 	approximate: boolean;
 	commitsSince: CommitMeta[];
 	claims: PostedClaim[];
-	trace?: RoundTrace;
+	trace?: RoundTrace | undefined;
 }
 
 export interface Reply {

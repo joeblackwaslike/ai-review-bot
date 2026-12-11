@@ -29,7 +29,7 @@ const deps = (
 	root: harness.deps.root,
 	idleMs: 10 * MIN,
 	maxSessionAgeMs: 24 * 60 * MIN,
-	emit: harness.deps.emit,
+	...(harness.deps.emit === undefined ? {} : { emit: harness.deps.emit }),
 	...overrides,
 });
 
@@ -388,7 +388,7 @@ describe("every per-sandbox step is bounded", () => {
 		hangStep(harness);
 
 		const result = await runBounded(harness, {
-			emit: harness.deps.emit,
+			...(harness.deps.emit === undefined ? {} : { emit: harness.deps.emit }),
 		});
 
 		expect(result.failed.map((f) => f.sandbox)).toContain(first);

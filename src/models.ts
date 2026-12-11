@@ -10,9 +10,9 @@ import type { ModelSelection } from "./router.js";
 
 export interface TokenUsage {
 	promptTokens: number;
-	cachedPromptTokens?: number;
+	cachedPromptTokens?: number | undefined;
 	completionTokens: number;
-	cachedInputTokens?: number;
+	cachedInputTokens?: number | undefined;
 }
 
 function priceFor(model: string, tierPromptTokens: number) {
@@ -150,7 +150,7 @@ export function createAIModel(
 			if (auth.mode === "api-key") {
 				const provider = createAnthropic({
 					apiKey: auth.apiKey,
-					baseURL: auth.baseURL,
+					...(auth.baseURL === undefined ? {} : { baseURL: auth.baseURL }),
 				});
 				return provider(selection.model);
 			}
@@ -169,7 +169,7 @@ export function createAIModel(
 			if (auth.mode === "api-key") {
 				const provider = createOpenAI({
 					apiKey: auth.apiKey,
-					baseURL: auth.baseURL,
+					...(auth.baseURL === undefined ? {} : { baseURL: auth.baseURL }),
 				});
 				return provider(selection.model);
 			}

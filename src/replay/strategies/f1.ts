@@ -12,7 +12,7 @@ import type { ModelSelection } from "../../router.js";
 import {
 	legacyTierMap,
 	outputBudget,
-	reasoningProviderOptions,
+	reasoningCallOptions,
 } from "../../router.js";
 import { requireCost } from "../cost.js";
 import {
@@ -88,9 +88,9 @@ export async function triage(
 	const started = Date.now();
 	const selection = resolveJudgeRole(getConfigTree(), "classifier");
 	const priced = (u: {
-		inputTokens?: number;
-		outputTokens?: number;
-		inputTokenDetails?: { cacheReadTokens?: number };
+		inputTokens?: number | undefined;
+		outputTokens?: number | undefined;
+		inputTokenDetails?: { cacheReadTokens?: number | undefined } | undefined;
 	}) => {
 		const tokens = {
 			promptTokens: u.inputTokens ?? 0,
@@ -117,7 +117,7 @@ export async function triage(
 			schema: TriageSchema,
 			maxOutputTokens: outputBudget(selection, TRIAGE_OUTPUT_TOKENS),
 			maxRetries: TRIAGE_MAX_RETRIES,
-			providerOptions: reasoningProviderOptions(selection),
+			...reasoningCallOptions(selection),
 			abortSignal: input.signal,
 			prompt: `${skillText}\n${operations}\n\nDiff:\n${input.diff}`,
 		});

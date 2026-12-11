@@ -98,7 +98,7 @@ export async function diffReactions(
 	);
 	const events: FeedbackEvent[] = changes.map((c) => ({
 		commentId: record.commentId,
-		surface: record.surface,
+		...(record.surface === undefined ? {} : { surface: record.surface }),
 		provider: record.provider,
 		reviewer: record.reviewer,
 		owner: record.owner,

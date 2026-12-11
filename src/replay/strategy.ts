@@ -19,7 +19,7 @@ export interface FrozenHistory {
 export interface ToolCallRecord {
 	name: string;
 	/** Provider billed for this call when it differs from the cell's provider. */
-	provider?: Provider;
+	provider?: Provider | undefined;
 	wallMs: number;
 	costUsd: number;
 }
@@ -27,22 +27,22 @@ export interface ToolCallRecord {
 export interface StrategyInput {
 	fixture: FrozenFixture;
 	/** Route and price with this reviewer instead of the fixture's own (`replay --live --as`). */
-	asReviewer?: ReviewerId;
+	asReviewer?: ReviewerId | undefined;
 	round: Round;
 	diff: string;
 	files: PullFile[];
 	/** The PR title and description, when the input has them (seeds do). */
-	title?: string;
-	body?: string | null;
+	title?: string | undefined;
+	body?: string | null | undefined;
 	approximateDiff: boolean;
 	checkout: CheckoutHandle | null;
 	history: FrozenHistory;
 	/** A cap, never a target. A strategy's first call is always allowed; callers gate it with `estimateCost` before running. */
 	budget: { maxUsd: number; maxWallMs: number };
 	/** What spend-matched strategies aim for: A's cost for this round, set by the grid runner. */
-	spendTargetUsd?: number;
+	spendTargetUsd?: number | undefined;
 	/** Relative spend-match tolerance for a0; defaults to 0.10. */
-	tolerance?: number;
+	tolerance?: number | undefined;
 	signal: AbortSignal;
 }
 
@@ -56,18 +56,20 @@ export interface StrategyResult {
 	usage: RoundUsage;
 	toolCalls: ToolCallRecord[];
 	/** One event per agent that ran the tool loop; empty or absent for diff-only strategies. */
-	agentRuns?: AgentRunEvent[];
+	agentRuns?: AgentRunEvent[] | undefined;
 	/** True when the round's abort signal had fired by the end of the run, so tool calls may have been cut off. */
-	toolsAborted?: boolean;
+	toolsAborted?: boolean | undefined;
 	/** The model the round was routed to, so saved runs can be checked for a model mismatch between arms. */
-	model?: string;
+	model?: string | undefined;
 	/** Set by spend-matched strategies (a0): what they aimed for and hit. */
-	spend?: {
-		targetUsd: number | null;
-		achievedUsd: number;
-		withinTolerance: boolean;
-		failedAttempts: number;
-	};
+	spend?:
+		| {
+				targetUsd: number | null;
+				achievedUsd: number;
+				withinTolerance: boolean;
+				failedAttempts: number;
+		  }
+		| undefined;
 	wallMs: number;
 }
 
@@ -76,9 +78,9 @@ export interface ReviewStrategy {
 	version: string;
 	needsCheckout: boolean;
 	/** Wall limit for one round; the live tier's default applies when absent. */
-	maxWallMs?: number;
+	maxWallMs?: number | undefined;
 	/** Printed once at the start of a live run. */
-	notice?: string;
+	notice?: string | undefined;
 	/** Actual cost of a finished round from its usage; when present the live tier accumulates it instead of the estimate and stops once the cap is reached. */
 	actualCostUsd?(input: StrategyInput, usage: RoundUsage): number | undefined;
 	/** Undefined when the selected model has no known price. */

@@ -279,7 +279,7 @@ describe("scoreDetection", () => {
 		exact: true,
 		divergences: [],
 		reviewWeight: 0,
-		reason,
+		...(reason === undefined ? {} : { reason }),
 	});
 
 	const expectedMechanical = (

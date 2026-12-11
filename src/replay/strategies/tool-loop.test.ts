@@ -96,7 +96,7 @@ describe("strategyToolLoop", () => {
 			{ "src/a.ts": "base\n", "keep.ts": "keep\n" },
 			{ second: { "src/a.ts": "head\n" } },
 		);
-		let seen: { toolLoop: boolean; tools?: ToolEnv } | undefined;
+		let seen: { toolLoop: boolean; tools: ToolEnv | undefined } | undefined;
 		let headText: unknown;
 		let baseRoot: string | undefined;
 		let baseText: string | undefined;

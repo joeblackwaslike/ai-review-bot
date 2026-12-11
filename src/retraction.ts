@@ -4,8 +4,8 @@ export interface RetractionCandidate {
 }
 
 export interface DroppableFinding extends RetractionCandidate {
-	severity?: string;
-	suppressible?: boolean;
+	severity?: string | undefined;
+	suppressible?: boolean | undefined;
 }
 
 interface PhraseFamily {

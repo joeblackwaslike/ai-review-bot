@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { generateObject } from "ai";
 import { describe, expect, it } from "vitest";
 import { ModelReviewSchema } from "../review.js";
-import { reasoningProviderOptions } from "../router.js";
+import { reasoningCallOptions } from "../router.js";
 import { buildModelReview } from "../testing.js";
 import { createModelRegistry } from "./registry.js";
 
@@ -75,7 +75,7 @@ describe("Gemini structured output", () => {
 		const result = await generateObject({
 			model,
 			schema: ModelReviewSchema,
-			providerOptions: reasoningProviderOptions(selection),
+			...reasoningCallOptions(selection),
 			messages: [{ role: "user", content: "review" }],
 		});
 

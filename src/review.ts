@@ -135,7 +135,7 @@ import {
 	type ModelSelection,
 	outputBudget,
 	type ReviewTier,
-	reasoningProviderOptions,
+	reasoningCallOptions,
 	resolveSkillModel,
 	routeReviewerModel,
 	shouldRunOnTier,
@@ -166,11 +166,11 @@ type OctokitLike = {
 export interface PullFile {
 	filename: string;
 	status: string;
-	patch?: string;
-	additions?: number;
-	deletions?: number;
+	patch?: string | undefined;
+	additions?: number | undefined;
+	deletions?: number | undefined;
 	/** Set by GitHub on a renamed file. */
-	previous_filename?: string;
+	previous_filename?: string | undefined;
 }
 
 const DIFF_MODEL_TIME_CAP_MS = 2_000;
@@ -261,42 +261,41 @@ export interface ReviewContext {
 	labels: string[];
 	commentPrefix: string;
 	/** The reviewer's GitHub App slug; when set, only reviews its `[bot]` account posted count as ours. */
-	appSlug?: string;
+	appSlug?: string | undefined;
 	extraInstructions: string;
 	force: boolean;
 	reviewer: ReviewerId;
 	feedbackEnabled: boolean;
 	/** Lazy KV accessor; read only when adaptive limits need author reactions. */
-	getKv?: () => KvClient | null;
+	getKv?: (() => KvClient | null) | undefined;
 	agentConcurrency: number;
 	/** Wall-clock allowance for launching agents. Past it the remaining agents are
 	 * skipped and the review is submitted with what completed — the platform's own
 	 * timeout would otherwise kill the run with nothing posted at all. */
 	agentBudgetMs: number;
 	/** When set (hosted paths), the agent deadline is also capped at this start plus the function limit minus `FINISH_RESERVE_MS` (both in `src/review-deadline.ts`); local CLI callers leave it unset. */
-	requestStartedAtMs?: number;
+	requestStartedAtMs?: number | undefined;
 	/** PR-wide diff budget passed to `buildUserMessage`; absent means the default. */
-	diffBudgetChars?: number;
+	diffBudgetChars?: number | undefined;
 	tier2Enabled: boolean;
 	/** Local subscription/OAuth or explicit API-key auth for this review's model
 	 * calls. Omitted on the hosted webhook path (env-var API keys apply via
 	 * createAIModel's own fallback); supplied by `ai-review watch` for local,
 	 * subscription-authenticated review of an already-open PR. */
-	auth?: ResolvedAuth;
+	auth?: ResolvedAuth | undefined;
 	/** Opens reviewer tools over a checkout of the PR once the changed files are known; used only with `REVIEWER_TUNING.toolLoop`. Returning null, or rejecting, runs the review diff-only. The signal aborts when the review stops waiting; an opener that finishes after that should dispose what it built. The session is disposed when the review ends however it ends. */
-	openTools?: (
-		files: PullFile[],
-		signal?: AbortSignal,
-	) => Promise<ToolSession | null>;
+	openTools?:
+		| ((files: PullFile[], signal?: AbortSignal) => Promise<ToolSession | null>)
+		| undefined;
 	/** Receives every finding the run dropped or held back, once, after the run
 	 * ends however it ends. A rejection is logged and never changes the review.
 	 * Callers open the corpus inside it, so a connection failure rejects here
 	 * instead of failing the review before any agent runs. */
-	recordDiscards?: (discards: Discard[]) => Promise<void>;
+	recordDiscards?: ((discards: Discard[]) => Promise<void>) | undefined;
 	/** Restrictive overrides from the repository's `.ai-review.yaml`. */
-	repoOverrides?: RepoOverrides;
+	repoOverrides?: RepoOverrides | undefined;
 	/** One sanitized line about an ignored repo file, shown in the review body. */
-	repoNote?: string;
+	repoNote?: string | undefined;
 }
 
 export interface ReviewMetadata {
@@ -325,18 +324,17 @@ export interface ReviewDecision {
 	metadata: ReviewMetadata;
 	validLinesByPath: Map<string, Set<number>>;
 	/** Findings the round resolved; the thread resolver closes only matching threads. */
-	resolvedFindings?: ResolvedFindingRef[];
+	resolvedFindings?: ResolvedFindingRef[] | undefined;
 	/** path:line → skills that flagged it + the displayed title. Present only when feedbackEnabled. */
-	commentProvenance?: Map<
-		string,
-		{ skills: string[]; title: string; severity: string | null }
-	>;
-	rateLimitResetAt?: string;
-	rateLimitRetryAfterSeconds?: number;
+	commentProvenance?:
+		| Map<string, { skills: string[]; title: string; severity: string | null }>
+		| undefined;
+	rateLimitResetAt?: string | undefined;
+	rateLimitRetryAfterSeconds?: number | undefined;
 	/** Provider whose balance is spent, for the QUOTA_EXHAUSTED event. Narrowed
 	 * to the known providers so a caller cannot be handed a value the billing
 	 * lookup has no link for. */
-	quotaProvider?: ModelSelection["provider"];
+	quotaProvider?: ModelSelection["provider"] | undefined;
 }
 
 export interface ReviewComment {
@@ -365,16 +363,16 @@ const STANDING_REVIEW_STATES = new Set([
 /** Token counts for one model request. */
 export interface TokenUsage {
 	promptTokens: number;
-	cachedPromptTokens?: number;
+	cachedPromptTokens?: number | undefined;
 	completionTokens: number;
-	cachedInputTokens?: number;
-	reasoningTokens?: number;
+	cachedInputTokens?: number | undefined;
+	reasoningTokens?: number | undefined;
 }
 
 export interface RateLimitInfo {
-	inputTokensRemaining?: number;
-	inputTokensResetAt?: string;
-	retryAfterSeconds?: number;
+	inputTokensRemaining?: number | undefined;
+	inputTokensResetAt?: string | undefined;
+	retryAfterSeconds?: number | undefined;
 }
 
 export type AgentOutcome =
@@ -675,19 +673,19 @@ const ALL_READY = {
 };
 
 export interface RunAgentOptions {
-	auth?: ResolvedAuth;
-	prompt?: AgentPromptOptions;
+	auth?: ResolvedAuth | undefined;
+	prompt?: AgentPromptOptions | undefined;
 	/** Cuts the call off at the run's wall-clock deadline; an aborted agent is
 	 * reported as skipped, since the platform would otherwise kill the whole
 	 * function with nothing posted. */
-	abortSignal?: AbortSignal;
+	abortSignal?: AbortSignal | undefined;
 	/** Reviewer tools for the tool loop; used only with `REVIEWER_TUNING.toolLoop`. */
-	tools?: ToolEnv;
+	tools?: ToolEnv | undefined;
 	/** The review-wide agent deadline the tool loop budgets against. */
-	deadline?: { atMs: number };
+	deadline?: { atMs: number } | undefined;
 	/** The job's termination warning: abort this agent and report it skipped, so the
 	 * caller keeps the outcomes of agents that already finished. */
-	flush?: AbortSignal;
+	flush?: AbortSignal | undefined;
 }
 
 /** The `at` lines of an error's stack, at most 1500 characters. The header line
@@ -775,7 +773,7 @@ export async function runAgent(
 				schema: ModelReviewSchema,
 				signal: abortSignal,
 				maxOutputTokens: outputBudget(selection, 4096),
-				providerOptions: reasoningProviderOptions(selection),
+				...reasoningCallOptions(selection),
 			});
 			object = ran.review;
 			usage = ran.usage;
@@ -788,8 +786,8 @@ export async function runAgent(
 				schema: ModelReviewSchema,
 				maxOutputTokens: outputBudget(selection, 4096),
 				maxRetries: 4,
-				abortSignal,
-				providerOptions: reasoningProviderOptions(selection),
+				...(abortSignal === undefined ? {} : { abortSignal }),
+				...reasoningCallOptions(selection),
 				messages,
 			});
 			object = generated.object;
@@ -1178,10 +1176,10 @@ export async function generateSummary(
 		model: createAIModel(selection, auth),
 		schema: SummarySchema,
 		maxOutputTokens: outputBudget(selection, 256),
-		providerOptions: reasoningProviderOptions(selection),
+		...reasoningCallOptions(selection),
 		system,
 		messages: [{ role: "user", content: prompt }],
-		abortSignal,
+		...(abortSignal === undefined ? {} : { abortSignal }),
 	});
 
 	return {
@@ -1344,7 +1342,7 @@ export interface FormatReviewBodyOptions {
 	retrySkipped: string[];
 	/** Pending skills that ended this round without a failure but still owe a
 	 * whole-PR review (their input was incomplete, or they did not run). */
-	owedCoverage?: string[];
+	owedCoverage?: string[] | undefined;
 	allSkillsCount: number;
 	generalFindings: ModelFinding[];
 	reviewComments: ReviewComment[];
@@ -1354,7 +1352,7 @@ export interface FormatReviewBodyOptions {
 	feedbackEnabled: boolean;
 	survivingPrior: PersistedFinding[];
 	/** Carried findings whose file is no longer in the PR; listed, never blocking. */
-	retiredPrior?: PersistedFinding[];
+	retiredPrior?: PersistedFinding[] | undefined;
 	incrementalPass: boolean;
 	priorSha: string;
 	headSha: string;
@@ -1362,17 +1360,17 @@ export interface FormatReviewBodyOptions {
 	reviewer: ReviewerId;
 	model: string;
 	cost: number | undefined;
-	ledgerNote?: string;
+	ledgerNote?: string | undefined;
 	/** Open ledger entry ids behind the carried findings, written as the
 	 * `ai-review:carry` marker that `deriveBaseline` reads. */
-	carryIds?: string[];
-	scopeNote?: ScopeNote;
+	carryIds?: string[] | undefined;
+	scopeNote?: ScopeNote | undefined;
 	/** Plain sentence naming the adaptive limits that removed findings. */
 	limitNote?: string | null;
 	/** One line about an ignored repo override file. */
-	repoNote?: string;
+	repoNote?: string | undefined;
 	/** The repo-defined review command, shown in the hint line. */
-	command?: string;
+	command?: string | undefined;
 }
 
 type ScopeReason =
@@ -1400,7 +1398,7 @@ const skillLabel = (skill: string) => `\`${skill.replace(/\.md$/, "")}\``;
 function formatAgentNotices(opts: {
 	skipped: string[];
 	agentRecords: AgentRecord[];
-	owedCoverage?: string[];
+	owedCoverage?: string[] | undefined;
 	retrySkipped: string[];
 	allSkillsCount: number;
 }): string[] {
@@ -2082,7 +2080,10 @@ async function restampCheckRun(
  * stays advice. */
 function addRestated(
 	restated: Map<string, PersistedFinding>,
-	s: Suppressed<{ severity?: string | null; advisory?: boolean }>,
+	s: Suppressed<{
+		severity?: string | null | undefined;
+		advisory?: boolean | undefined;
+	}>,
 ): void {
 	if (s.entry.advisory && s.finding.advisory) return;
 	const f = ledgerEntryFinding(s.entry);
@@ -2189,9 +2190,9 @@ function carryEntryIds(
 
 interface DiscardedFinding {
 	title: string;
-	path?: string | null;
-	line?: number | null;
-	severity?: string | null;
+	path?: string | null | undefined;
+	line?: number | null | undefined;
+	severity?: string | null | undefined;
 }
 
 function discardFields(
@@ -4302,13 +4303,13 @@ const NO_OUTSTANDING_CHECKS: OutstandingChecksResult = {
 /** The stage result plus the inputs only the caller can vouch for. */
 export interface RenderInput {
 	stage: ReviewedStage;
-	ignoredFiles?: number;
+	ignoredFiles?: number | undefined;
 	commentPrefix: string;
 	headSha: string;
 	reviewer: ReviewerId;
 	feedbackEnabled: boolean;
-	repoNote?: string;
-	repoOverrides?: RepoOverrides;
+	repoNote?: string | undefined;
+	repoOverrides?: RepoOverrides | undefined;
 	outstandingChecks: OutstandingChecksResult;
 }
 

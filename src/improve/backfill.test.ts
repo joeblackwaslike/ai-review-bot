@@ -29,6 +29,13 @@ function comment(
 	};
 }
 
+function unrated(
+	over: Partial<ReviewCommentPayload> & { id: number },
+): ReviewCommentPayload {
+	const { reactions: _reactions, ...rest } = comment(over);
+	return rest;
+}
+
 describe("partitionComments", () => {
 	it("treats a top-level bot comment as a finding", () => {
 		const { findings, replies } = partitionComments([comment({ id: 1 })]);
@@ -638,7 +645,7 @@ describe("findUnratedFindings", () => {
 describe("findingsMissingReactions", () => {
 	it("reports our findings that came back without a reactions field", () => {
 		const missing = findingsMissingReactions([
-			comment({ id: 1, reactions: undefined }),
+			unrated({ id: 1 }),
 			comment({ id: 2, reactions: { total_count: 0 } }),
 		]);
 		expect(missing.map((c) => c.id)).toEqual([1]);
@@ -649,10 +656,9 @@ describe("findingsMissingReactions", () => {
 	it("ignores replies, which are not rated in the first place", () => {
 		const missing = findingsMissingReactions([
 			comment({ id: 1, reactions: { total_count: 0 } }),
-			comment({
+			unrated({
 				id: 2,
 				in_reply_to_id: 1,
-				reactions: undefined,
 				user: { login: "joeblackwaslike" },
 				body: "false positive",
 			}),

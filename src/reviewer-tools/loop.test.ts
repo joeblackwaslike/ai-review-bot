@@ -114,7 +114,7 @@ type Script = (index: number, signal: AbortSignal | undefined) => unknown;
 function scripted(script: Script) {
 	const calls: Array<{
 		toolNames: string[];
-		signal?: AbortSignal;
+		signal: AbortSignal | undefined;
 		prompt: string;
 	}> = [];
 	const model = new MockLanguageModelV3({

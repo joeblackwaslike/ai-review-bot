@@ -13,7 +13,7 @@ const ABSENT_PATH =
 
 interface GitDir {
 	path: string;
-	env?: NodeJS.ProcessEnv;
+	env?: NodeJS.ProcessEnv | undefined;
 }
 
 async function git(

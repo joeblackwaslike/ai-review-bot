@@ -227,10 +227,10 @@ export async function openProposalIssue(deps: {
 	owner: string;
 	repo: string;
 	plan: ProposalPlan;
-	dryRun?: boolean;
+	dryRun?: boolean | undefined;
 }): Promise<{
 	action: "created" | "commented" | "would_create" | "would_comment" | "failed";
-	url?: string;
+	url?: string | undefined;
 }> {
 	const marker = proposalMarker(deps.plan.signature);
 
@@ -253,12 +253,12 @@ async function openOrComment(
 		owner: string;
 		repo: string;
 		plan: ProposalPlan;
-		dryRun?: boolean;
+		dryRun?: boolean | undefined;
 	},
 	marker: string,
 ): Promise<{
 	action: "created" | "commented" | "would_create" | "would_comment";
-	url?: string;
+	url?: string | undefined;
 }> {
 	const { octokit, owner, repo, plan } = deps;
 	const existing = (await octokit.request("GET /search/issues", {

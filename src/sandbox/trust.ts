@@ -17,9 +17,9 @@ function isBot(actor: { login: string; type: string } | null | undefined) {
  * collaborator, and the head lives in the base repo (compared by id, so a
  * deleted fork, whose head repo id is null, is untrusted). Fails closed. */
 export function isTrustedForSandbox(input: {
-	sender?: ReviewRunMessage["sender"];
+	sender?: ReviewRunMessage["sender"] | undefined;
 	author: { login: string; type: string };
-	authorAssociation?: string;
+	authorAssociation?: string | undefined;
 	headRepoId: number | null;
 	baseRepoId: number;
 }): boolean {

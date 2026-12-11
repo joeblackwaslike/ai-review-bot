@@ -288,8 +288,8 @@ export function diffHash(
 export async function collectFilesFromRange(opts: {
 	cwd: string;
 	changes: RangeChange[];
-	only?: ReadonlySet<string>;
-	runGit?: GitRunner;
+	only?: ReadonlySet<string> | undefined;
+	runGit?: GitRunner | undefined;
 }): Promise<AuditFile[]> {
 	const runGit = opts.runGit ?? defaultGitRunner(opts.cwd);
 	const files: AuditFile[] = [];

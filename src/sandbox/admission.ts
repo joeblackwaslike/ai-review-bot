@@ -77,12 +77,12 @@ export interface PrepareOptions {
 		| "feedbackEnabled"
 	>;
 	loadOverrides(changedPaths?: readonly string[]): Promise<{
-		overrides?: RepoOverrides;
-		note?: string;
+		overrides?: RepoOverrides | undefined;
+		note?: string | undefined;
 	}>;
 	jobBudgetMs: number;
 	root: string;
-	requestStartedAtMs?: number;
+	requestStartedAtMs?: number | undefined;
 }
 
 /** The sender's permission could not be read for a reason worth a retry. It carries the fallback reason it ends in. */

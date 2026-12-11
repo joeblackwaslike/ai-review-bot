@@ -21,7 +21,7 @@ export interface CycleResult {
 	drained: { read: number; inserted: number; malformed: number } | null;
 	classified: number;
 	failedBatches: number;
-	proposals: { kind: string; action: string; url?: string }[];
+	proposals: { kind: string; action: string; url?: string | undefined }[];
 }
 
 /** One full improvement cycle: drain, classify, detect, propose.
@@ -38,7 +38,7 @@ export async function runImproveCycle(deps: {
 	repo: string;
 	selection: ModelSelection;
 	thresholds?: CycleThresholds;
-	dryRun?: boolean;
+	dryRun?: boolean | undefined;
 }): Promise<CycleResult> {
 	const t = deps.thresholds ?? DEFAULT_THRESHOLDS;
 	const result: CycleResult = {

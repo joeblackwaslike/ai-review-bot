@@ -76,7 +76,7 @@ function capture(
 		source: opts.source,
 		branch: opts.branch,
 		now: () => new Date(opts.at),
-		runId: opts.runId,
+		...(opts.runId === undefined ? {} : { runId: opts.runId }),
 	});
 	log.append({
 		type: "run",

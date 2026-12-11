@@ -14,11 +14,11 @@ export interface ReviewState {
 	event: "COMMENT" | "REQUEST_CHANGES" | "APPROVE";
 	findings: PersistedFinding[];
 	reviewedAt: string;
-	reviewCount?: number;
+	reviewCount?: number | undefined;
 	/** Skills that still owe this PR a whole-PR review (the agents marker's
 	 * `pending` list). Absent or empty when the source review has no such
 	 * marker: none pending. */
-	incompleteSkills?: string[];
+	incompleteSkills?: string[] | undefined;
 }
 
 /** A model title flattened to one plain line, so it cannot open a table row,

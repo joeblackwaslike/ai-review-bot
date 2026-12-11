@@ -5,7 +5,7 @@ import { createAIModel } from "../models.js";
 import {
 	type ModelSelection,
 	outputBudget,
-	reasoningProviderOptions,
+	reasoningCallOptions,
 } from "../router.js";
 
 export const FEEDBACK_INTENTS = [
@@ -202,7 +202,7 @@ export async function classifyBundles(
 				schema: ClassifySchema,
 				prompt: buildPrompt(batch),
 				maxOutputTokens: outputBudget(selection, 4000),
-				providerOptions: reasoningProviderOptions(selection),
+				...reasoningCallOptions(selection),
 			});
 			resolved.push(...mapClassifierOutput(batch, object, selection.model));
 		} catch (err) {

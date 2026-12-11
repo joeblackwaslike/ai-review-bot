@@ -867,7 +867,6 @@ describe("buildAgentSystemPrompt reviewer tools", () => {
 		).replace(/\n$/, "");
 		const prompt = buildAgentSystemPrompt("code-reviewer.md", "custom", {
 			strictEvidenceRules,
-			tools: undefined,
 		});
 		expect(prompt.slice(prompt.indexOf("## Custom Instructions"))).toBe(golden);
 	});

@@ -13,7 +13,7 @@ const response = {} as never;
 const noObject = (finishReason: string, text?: string) =>
 	new NoObjectGeneratedError({
 		message: "x",
-		text,
+		...(text === undefined ? {} : { text }),
 		response,
 		usage,
 		finishReason: finishReason as never,
@@ -24,8 +24,8 @@ const api = (statusCode?: number, cause?: unknown) =>
 		message: "x",
 		url: "https://example.test",
 		requestBodyValues: {},
-		statusCode,
-		cause,
+		...(statusCode === undefined ? {} : { statusCode }),
+		...(cause === undefined ? {} : { cause }),
 	});
 
 const retry = (lastError: unknown) =>

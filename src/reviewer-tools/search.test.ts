@@ -23,7 +23,9 @@ async function setup(
 	over: Partial<Workspace> = {},
 	second?: Record<string, string | null>,
 ) {
-	const repo = await makeFixtureRepo(files, { second });
+	const repo = await makeFixtureRepo(files, {
+		...(second === undefined ? {} : { second }),
+	});
 	dirs.push(repo.dir);
 	const ws: Workspace = {
 		headRoot: repo.dir,

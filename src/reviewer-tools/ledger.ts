@@ -1,6 +1,6 @@
 export interface LedgerLocation {
 	path: string;
-	line?: number;
+	line?: number | undefined;
 }
 
 export interface LedgerEntry {

@@ -124,7 +124,7 @@ export interface SandboxReviewDeps {
 	clock(): number;
 	sleep(ms: number): Promise<void>;
 	leaseOwner: string;
-	requestStartedAtMs?: number;
+	requestStartedAtMs?: number | undefined;
 	pollMs?: number;
 	jobBudgetMs: number;
 	headCheckEveryMs?: number;
@@ -148,8 +148,8 @@ class SandboxFailure extends Error {
 }
 
 interface Held {
-	slot?: SlotRecord;
-	job?: JobRecord;
+	slot?: SlotRecord | undefined;
+	job?: JobRecord | undefined;
 }
 
 interface Invocation {

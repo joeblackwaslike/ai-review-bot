@@ -271,7 +271,7 @@ export async function fetchLedgerEvidence(
 		pull: number;
 		commentPrefix: string;
 		reviewer: ReviewerId;
-		appSlug?: string;
+		appSlug?: string | undefined;
 	},
 ): Promise<LedgerEvidence> {
 	const route = { owner: o.owner, repo: o.repo, pull_number: o.pull };

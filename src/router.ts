@@ -30,7 +30,7 @@ export interface ModelSelection {
 	 *  - Anthropic → `effort` (low | medium | high | xhigh | max)
 	 *  Undefined means the provider default — which still thinks on every current
 	 *  Claude model, so the tier maps always set it explicitly. */
-	effort?: "none" | "low" | "medium" | "high" | "xhigh" | "max";
+	effort?: "none" | "low" | "medium" | "high" | "xhigh" | "max" | undefined;
 }
 
 function isSensitivePath(path: string, patterns: readonly string[]): boolean {
@@ -106,8 +106,8 @@ export function classifyTier(
 function splitChoice(
 	reviewerId: string,
 	where: string,
-	choice: { model: string; effort?: Effort },
-): { provider: ProviderName; model: string; effort?: Effort } {
+	choice: { model: string; effort?: Effort | undefined },
+): { provider: ProviderName; model: string; effort?: Effort | undefined } {
 	const slash = choice.model.indexOf("/");
 	const provider = choice.model.slice(0, slash);
 	if (slash <= 0 || !isProviderName(provider)) {
@@ -158,7 +158,7 @@ export function resolveSkillModel(
 	reviewerId: string,
 	skill: string,
 	tier: ReviewTier,
-): { provider: ProviderName; model: string; effort?: Effort } {
+): { provider: ProviderName; model: string; effort?: Effort | undefined } {
 	const reviewer = requireReviewer(config, reviewerId);
 	const override = reviewer.skills?.[skill];
 	const choice =
@@ -178,7 +178,7 @@ export function resolveFinderModel(
 	config: Config,
 	reviewerId: string,
 	tier: ReviewTier,
-): { provider: ProviderName; model: string; effort?: Effort } {
+): { provider: ProviderName; model: string; effort?: Effort | undefined } {
 	const reviewer = requireReviewer(config, reviewerId);
 	const choice = reviewer.tiers[tier];
 	if (!choice)
@@ -267,4 +267,11 @@ export function reasoningProviderOptions(
  * current Claude model. You pay for actual tokens, not the cap. */
 export function outputBudget(selection: ModelSelection, base: number): number {
 	return selection.effort === "none" ? base : Math.max(base * 8, 16000);
+}
+
+export function reasoningCallOptions(selection: ModelSelection): {
+	providerOptions?: ProviderOptions;
+} {
+	const providerOptions = reasoningProviderOptions(selection);
+	return providerOptions === undefined ? {} : { providerOptions };
 }

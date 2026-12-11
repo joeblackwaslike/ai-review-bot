@@ -2,9 +2,9 @@ import { findingId, type PersistedFinding } from "../review-state.js";
 
 export interface PathFile {
 	filename: string;
-	previous_filename?: string;
+	previous_filename?: string | undefined;
 	/** GitHub's file status; a deleted file is listed as "removed" under its old name. */
-	status?: string;
+	status?: string | undefined;
 }
 
 export interface RetargetResult {

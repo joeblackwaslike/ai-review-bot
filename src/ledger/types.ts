@@ -15,22 +15,22 @@ export interface LedgerEntry {
 	line: number | null;
 	severity: string;
 	title: string;
-	body?: string | null;
-	action?: string;
-	fp?: string;
-	sfp?: string;
+	body?: string | null | undefined;
+	action?: string | undefined;
+	fp?: string | undefined;
+	sfp?: string | undefined;
 	/** Posted by a quality or architecture agent; never blocks the verdict. */
-	advisory?: true;
+	advisory?: true | undefined;
 	/** Reaction verdicts on the posted comment, one per reactor. Set only for a comment carrying a single claim. */
-	reactions?: Verdict[];
+	reactions?: Verdict[] | undefined;
 	status: LedgerStatus;
 	decidedBy: "author" | "reviewer" | null;
 	reason: string | null;
 	evidence: string[];
 	/** Fixed only by a bare reply with no commit reference; a P0/P1 restatement still posts. */
-	bare?: boolean;
+	bare?: boolean | undefined;
 	/** The comment's thread is resolved on GitHub, by the bot or anyone else; an open entry in a resolved thread is not held. */
-	threadResolved?: true;
+	threadResolved?: true | undefined;
 }
 
 export type Ledger = LedgerEntry[];

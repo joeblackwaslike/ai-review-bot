@@ -32,11 +32,11 @@ import {
 
 export interface IngestOptions {
 	root: string;
-	repo?: string;
-	transcriptsDir?: string;
-	noMistakesDir?: string;
+	repo?: string | undefined;
+	transcriptsDir?: string | undefined;
+	noMistakesDir?: string | undefined;
 	now?: () => Date;
-	noMistakes?: NoMistakesSource;
+	noMistakes?: NoMistakesSource | undefined;
 }
 
 export interface IngestResult {

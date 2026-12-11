@@ -62,12 +62,9 @@ function open(
 	} = {},
 ): BlobReader {
 	const reader = createGitBlobReader({
+		...opts,
 		gitDir,
 		env: opts.env ?? ctx.env,
-		poolSize: opts.poolSize,
-		maxBytes: opts.maxBytes,
-		timeoutMs: opts.timeoutMs,
-		closeGraceMs: opts.closeGraceMs,
 	});
 	readers.push(reader);
 	return reader;

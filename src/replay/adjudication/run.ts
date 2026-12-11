@@ -54,7 +54,7 @@ export interface AdjudicationRun {
 	audit: boolean;
 	client: GhClient;
 	out: (s: string) => void;
-	cacheDir?: string;
+	cacheDir?: string | undefined;
 	judges: AdjudicationJudges | (() => Promise<AdjudicationJudges>);
 	candidates?: (
 		fixture: ReplayFixture,

@@ -12153,7 +12153,7 @@ describe("agent retry", () => {
 	const noObject = (finishReason: string, text?: string) =>
 		new NoObjectGeneratedError({
 			message: "no object",
-			text,
+			...(text === undefined ? {} : { text }),
 			response: {} as never,
 			usage: { inputTokens: 700, outputTokens: 30 } as never,
 			finishReason: finishReason as never,

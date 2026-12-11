@@ -129,7 +129,7 @@ export async function capturePostedReview(deps: {
 	provenance: Provenance;
 	summary: string;
 	commentPrefix: string;
-	appSlug?: string;
+	appSlug?: string | undefined;
 	postCarrier: boolean;
 }): Promise<{ findings: number; carrierCommentId: number | null }> {
 	const { db, octokit, owner, repo, pr } = deps;

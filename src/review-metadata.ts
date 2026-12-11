@@ -62,8 +62,8 @@ export function isOwnReview(
 	o: {
 		commentPrefix: string;
 		reviewer: string;
-		appSlug?: string;
-		login?: string | null;
+		appSlug?: string | undefined;
+		login?: string | null | undefined;
 	},
 ): boolean {
 	if (!body) return false;

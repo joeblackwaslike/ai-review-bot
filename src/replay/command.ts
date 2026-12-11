@@ -89,21 +89,23 @@ import {
 } from "./types.js";
 
 export interface ReplayDeps {
-	client?: GhClient;
-	fixturesDir?: string;
-	out?: (s: string) => void;
-	pipeline?: ReplayPipeline;
-	liveWiring?: typeof defaultLiveWiring;
+	client?: GhClient | undefined;
+	fixturesDir?: string | undefined;
+	out?: ((s: string) => void) | undefined;
+	pipeline?: ReplayPipeline | undefined;
+	liveWiring?: typeof defaultLiveWiring | undefined;
 	/** Builds the judge for a model family; the default resolves real credentials. */
-	joinJudge?: (family: LegacyProvider) => Promise<JoinJudge>;
+	joinJudge?: ((family: LegacyProvider) => Promise<JoinJudge>) | undefined;
 	/** Judges for `--adjudicate`; the default builds real models only after `--plan` is ruled out. */
-	adjudicationJudges?: AdjudicationJudges | (() => Promise<AdjudicationJudges>);
-	adjudicationDir?: string;
+	adjudicationJudges?:
+		| (AdjudicationJudges | (() => Promise<AdjudicationJudges>))
+		| undefined;
+	adjudicationDir?: string | undefined;
 	/** Seed root for `--seeds`; defaults to the committed seeds. */
-	seedsRoot?: string;
+	seedsRoot?: string | undefined;
 	/** Experiments root for `--gate-plan`; defaults to `defaultExperimentsDir()`. */
-	experimentsDir?: string;
-	experiment?: ExperimentDeps;
+	experimentsDir?: string | undefined;
+	experiment?: ExperimentDeps | undefined;
 	/** Lists the files of a head commit for `--gate`; defaults to `git ls-tree` in the cached clone. */
 	listHeadTree?: (
 		owner: string,
@@ -113,34 +115,34 @@ export interface ReplayDeps {
 }
 
 interface ParsedArgs {
-	record?: string;
-	reviewer?: ReviewerId;
-	as?: ReviewerId;
-	bot?: string;
-	fixtures?: string;
-	live?: boolean;
-	rounds?: number;
-	maxCost?: number;
-	saveTrace?: boolean;
-	heldOut?: boolean;
-	expectClean?: boolean;
-	strategy?: string;
-	gatePlan?: string;
-	investigateJoin?: string;
-	adjudicate?: string;
-	adjudicateResults?: boolean;
-	maxAnthropic?: number;
-	maxOpenai?: number;
-	plan?: boolean;
-	audit?: boolean;
-	seeds?: boolean;
-	check?: boolean;
-	experiment?: ExperimentMode;
-	planFile?: string;
-	final?: boolean;
-	allowCheckout?: boolean;
-	saveRun?: string;
-	gate?: string;
+	record?: string | undefined;
+	reviewer?: ReviewerId | undefined;
+	as?: ReviewerId | undefined;
+	bot?: string | undefined;
+	fixtures?: string | undefined;
+	live?: boolean | undefined;
+	rounds?: number | undefined;
+	maxCost?: number | undefined;
+	saveTrace?: boolean | undefined;
+	heldOut?: boolean | undefined;
+	expectClean?: boolean | undefined;
+	strategy?: string | undefined;
+	gatePlan?: string | undefined;
+	investigateJoin?: string | undefined;
+	adjudicate?: string | undefined;
+	adjudicateResults?: boolean | undefined;
+	maxAnthropic?: number | undefined;
+	maxOpenai?: number | undefined;
+	plan?: boolean | undefined;
+	audit?: boolean | undefined;
+	seeds?: boolean | undefined;
+	check?: boolean | undefined;
+	experiment?: ExperimentMode | undefined;
+	planFile?: string | undefined;
+	final?: boolean | undefined;
+	allowCheckout?: boolean | undefined;
+	saveRun?: string | undefined;
+	gate?: string | undefined;
 }
 
 const USAGE = [

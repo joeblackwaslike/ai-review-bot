@@ -62,7 +62,7 @@ export function causedByLine(
 
 interface Related {
 	relation?: { kind: string; entry_id: string } | null;
-	causedBy?: string;
+	causedBy?: string | undefined;
 }
 
 /** Validates each finding's declared relation against the shown ids and, for `caused_by`, attaches the link line. */

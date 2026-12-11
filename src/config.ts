@@ -5,7 +5,7 @@ import { buildAppConfig } from "./reviewers.js";
 
 export interface AppConfig {
 	reviewer: ReviewerId;
-	appSlug?: string;
+	appSlug?: string | undefined;
 	appId: string;
 	privateKey: string;
 	webhookSecret: string;
@@ -27,14 +27,14 @@ export interface AppConfig {
 	/** PR-wide character budget for the numbered diff shown to agents. */
 	diffBudgetChars: number;
 	tier2Enabled: boolean;
-	qstashToken?: string;
-	qstashCurrentSigningKey?: string;
-	qstashNextSigningKey?: string;
+	qstashToken?: string | undefined;
+	qstashCurrentSigningKey?: string | undefined;
+	qstashNextSigningKey?: string | undefined;
 	/** QStash region endpoint (e.g. https://qstash-us-east-1.upstash.io). QStash
 	 * is region-specific; the SDK default (qstash.upstash.io) routes to EU, so a
 	 * US-region account must set this or publishes fail with "user not found". */
-	qstashUrl?: string;
-	publicUrl?: string;
+	qstashUrl?: string | undefined;
+	publicUrl?: string | undefined;
 }
 
 function getRequiredEnv(name: string): string {

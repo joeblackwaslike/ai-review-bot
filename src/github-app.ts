@@ -530,10 +530,13 @@ async function loadRepoOverrides(args: {
 	owner: string;
 	repo: string;
 	reviewer: ReviewerId;
-	changedPaths?: readonly string[];
+	changedPaths?: readonly string[] | undefined;
 	extraRuleNotes?: readonly string[];
 	withRules?: boolean;
-}): Promise<{ overrides?: RepoOverrides; note?: string }> {
+}): Promise<{
+	overrides?: RepoOverrides | undefined;
+	note?: string | undefined;
+}> {
 	const {
 		octokit,
 		owner,
@@ -987,12 +990,12 @@ export async function maybeSubmitReview(args: {
 	extraInstructions: string;
 	force: boolean;
 	config: AppConfig;
-	auth?: ResolvedAuth;
-	requestStartedAtMs?: number;
+	auth?: ResolvedAuth | undefined;
+	requestStartedAtMs?: number | undefined;
 	/** Owner of the per-commit claim; generated when the caller has no run. */
-	runId?: string;
+	runId?: string | undefined;
 	/** Opens reviewer tools over a checkout of the PR; see `ReviewContext.openTools`. Only the local watch path supplies it. */
-	openTools?: ReviewContext["openTools"];
+	openTools?: ReviewContext["openTools"] | undefined;
 }): Promise<SubmitReviewOutcome> {
 	const {
 		app,

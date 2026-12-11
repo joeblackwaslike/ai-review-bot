@@ -144,7 +144,7 @@ export function parseEvidence(line: string): ParsedEvidence | undefined {
 
 function covers(
 	cite: EvidenceCite,
-	returned: Array<{ path: string; line?: number }>,
+	returned: Array<{ path: string; line?: number | undefined }>,
 ): boolean {
 	const end = cite.endLine ?? cite.line;
 	const normalized = normalizeRepoPath(cite.path);

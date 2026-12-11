@@ -10,9 +10,9 @@ export function createModelRegistry(
 	opts: { fetch?: typeof fetch } = {},
 ) {
 	const shared = (c: ProviderCredentials | undefined) => ({
-		apiKey: c?.apiKey,
-		baseURL: c?.baseURL,
-		fetch: opts.fetch,
+		...(c?.apiKey === undefined ? {} : { apiKey: c.apiKey }),
+		...(c?.baseURL === undefined ? {} : { baseURL: c.baseURL }),
+		...(opts.fetch === undefined ? {} : { fetch: opts.fetch }),
 	});
 	return createProviderRegistry(
 		{

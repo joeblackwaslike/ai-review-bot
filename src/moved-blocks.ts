@@ -2,8 +2,8 @@
 export interface PushFile {
 	filename: string;
 	status: string;
-	previous_filename?: string;
-	patch?: string;
+	previous_filename?: string | undefined;
+	patch?: string | undefined;
 	additions: number;
 	deletions: number;
 }

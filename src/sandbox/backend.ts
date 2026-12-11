@@ -217,21 +217,21 @@ export interface BackendDeps {
 	client: SandboxClient;
 	clock(): number;
 	sleep(ms: number): Promise<void>;
-	emit?(event: SandboxEvent): void | Promise<void>;
+	emit?: ((event: SandboxEvent) => void | Promise<void>) | undefined;
 	root: string;
-	image?: string;
+	image?: string | undefined;
 	sessionTimeoutMs: number;
 	jobBudgetSeconds: number;
 	jobEntry: string;
 	policy: PolicyDeps;
-	bundle?: { content(): Promise<Uint8Array> };
-	waitMs?: number;
-	maxAttempts?: number;
-	killGraceMs?: number;
-	launchWaitMs?: number;
-	pidWaitMs?: number;
+	bundle?: { content(): Promise<Uint8Array> } | undefined;
+	waitMs?: number | undefined;
+	maxAttempts?: number | undefined;
+	killGraceMs?: number | undefined;
+	launchWaitMs?: number | undefined;
+	pidWaitMs?: number | undefined;
 	/** Present only where untrusted-author runs may use a throwaway sandbox. `limit` caps how many run at once. Production wiring leaves it unset. */
-	untrusted?: { limit?: number };
+	untrusted?: { limit?: number | undefined } | undefined;
 }
 
 export class SandboxBusyError extends Error {

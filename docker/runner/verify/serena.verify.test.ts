@@ -398,7 +398,7 @@ describe("serena project.yml keys", () => {
 				? { name_path_pattern: "greet", substring_matching: true }
 				: findMarkers,
 			setup,
-			context,
+			...(context === undefined ? {} : { context }),
 			expectToolError: true,
 		});
 	const callTool = (

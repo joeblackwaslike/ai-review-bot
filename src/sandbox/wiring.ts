@@ -67,11 +67,11 @@ export interface SandboxWiring {
 	message: ReviewRunMessage;
 	kv: KvClient;
 	loadOverrides(changedPaths?: readonly string[]): Promise<{
-		overrides?: RepoOverrides;
-		note?: string;
+		overrides?: RepoOverrides | undefined;
+		note?: string | undefined;
 	}>;
 	diffOnly(): Promise<"reviewed" | "superseded">;
-	requestStartedAtMs?: number;
+	requestStartedAtMs?: number | undefined;
 	env?: Env;
 	/** Where to look for a built job bundle when `JOB_BUNDLE_PATH` is unset. */
 	buildDir?: string;

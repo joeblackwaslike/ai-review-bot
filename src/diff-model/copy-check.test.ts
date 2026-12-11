@@ -131,7 +131,8 @@ describe("verifyCopy", () => {
 	it("drops a duplicate of added lines that says sourceNew false", () => {
 		const files = addedSource();
 		const { op, others } = onlyCopy(files);
-		const lie = { ...op, reviewWeight: 0, shape: undefined };
+		const { shape: _shape, ...bare } = op;
+		const lie = { ...bare, reviewWeight: 0 };
 		expect(verifyCopy(lie, files, others)).toBe(false);
 	});
 
@@ -144,7 +145,8 @@ describe("verifyCopy", () => {
 		const { op, others } = onlyCopy(files);
 		expect(op.reviewWeight).toBe(1);
 		expect(verifyCopy(op, files, others)).toBe(true);
-		expect(verifyCopy({ ...op, shape: undefined }, files, others)).toBe(false);
+		const { shape: _shape, ...bare } = op;
+		expect(verifyCopy(bare, files, others)).toBe(false);
 	});
 
 	it("drops an edited copy of context lines that says sourceNew true", () => {
@@ -188,11 +190,8 @@ describe("verifyCopy", () => {
 		expect(verifyCopy(op, files, others)).toBe(true);
 		expect(op.shape?.sourceNew).toBe(true);
 		expect(op.reviewWeight).toBeGreaterThanOrEqual(1);
-		const lie = {
-			...op,
-			reviewWeight: op.divergences.length,
-			shape: undefined,
-		};
+		const { shape: _shape, ...bare } = op;
+		const lie = { ...bare, reviewWeight: op.divergences.length };
 		expect(verifyCopy(lie, files, others)).toBe(false);
 	});
 

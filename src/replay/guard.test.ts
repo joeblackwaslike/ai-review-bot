@@ -120,7 +120,11 @@ describe("checkRecall", () => {
 				labels,
 				makeResult([
 					{ posted: ["a", "b"] },
-					{ posted: [], suppressed: ["c"], matchedTo },
+					{
+						posted: [],
+						suppressed: ["c"],
+						...(matchedTo === undefined ? {} : { matchedTo }),
+					},
 				]),
 			).failures;
 		expect(run({ c: "a" })).toEqual([]);

@@ -71,8 +71,8 @@ export function pnpmInstallArgs(a: {
 	root: string;
 	storeDir: string;
 	cacheDir: string;
-	import?: boolean;
-	registry?: string;
+	import?: boolean | undefined;
+	registry?: string | undefined;
 }): string[] {
 	return [
 		"install",
@@ -109,7 +109,7 @@ export function pnpmImportArgs(a: {
 	root: string;
 	storeDir: string;
 	cacheDir: string;
-	registry?: string;
+	registry?: string | undefined;
 }): string[] {
 	return [
 		"import",
@@ -223,9 +223,9 @@ export async function installNodeRoot(
 		layout: Layout;
 		env: Record<string, string>;
 		pnpmBin: string;
-		registry?: string;
-		timeoutMs?: number;
-		maxBuffer?: number;
+		registry?: string | undefined;
+		timeoutMs?: number | undefined;
+		maxBuffer?: number | undefined;
 	},
 ): Promise<NodeInstallResult> {
 	if (!isAbsolute(a.worktree)) {

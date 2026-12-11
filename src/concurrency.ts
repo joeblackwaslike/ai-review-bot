@@ -1,6 +1,6 @@
 export interface MapOptions {
 	/** Called with the item index just before its worker starts — use for pacing/sleep. */
-	onBeforeEach?: (index: number) => Promise<void> | void;
+	onBeforeEach?: ((index: number) => Promise<void> | void) | undefined;
 	/** Finish item 0 alone before the pool starts, so a prompt-cache write it
 	 * makes is readable by the items that share its prefix. */
 	serialFirst?: boolean;

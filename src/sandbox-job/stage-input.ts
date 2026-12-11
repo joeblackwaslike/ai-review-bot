@@ -36,7 +36,7 @@ export type AgentStageInput = Omit<
 > & {
 	resolvedKeys: string[];
 	resolvedNowIds: string[];
-	repoOverrides?: WireRepoOverrides;
+	repoOverrides?: WireRepoOverrides | undefined;
 	pricing: PriceTable;
 };
 

@@ -36,7 +36,7 @@ const MAX_OMITTED_NAMES = 100;
 export interface PackInputFile {
 	filename: string;
 	status: string;
-	patch?: string;
+	patch?: string | undefined;
 }
 
 /** A file as the model sees it after packing. `patch` holds whole hunks of the
@@ -47,7 +47,7 @@ export interface PackInputFile {
 export interface PackedFile {
 	filename: string;
 	status: string;
-	patch?: string;
+	patch?: string | undefined;
 	truncated: boolean;
 	deletionsOnly: boolean;
 	droppedDeletionHunks: number;

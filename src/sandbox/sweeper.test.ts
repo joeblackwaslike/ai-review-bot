@@ -16,7 +16,7 @@ const sweepDeps = (harness: Harness) => ({
 	root: harness.deps.root,
 	idleMs: IDLE_MS,
 	maxSessionAgeMs: 24 * 60 * MIN,
-	emit: harness.deps.emit,
+	...(harness.deps.emit === undefined ? {} : { emit: harness.deps.emit }),
 });
 
 async function finishedRun(harness: Harness, runId: string, repoId: number) {

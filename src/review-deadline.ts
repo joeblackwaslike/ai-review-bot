@@ -4,7 +4,7 @@ export const FINISH_RESERVE_MS = 60_000;
 export function agentDeadline(input: {
 	agentStartMs: number;
 	agentBudgetMs: number;
-	requestStartedAtMs?: number;
+	requestStartedAtMs?: number | undefined;
 }): number {
 	const budgeted = input.agentStartMs + input.agentBudgetMs;
 	if (input.requestStartedAtMs === undefined) return budgeted;

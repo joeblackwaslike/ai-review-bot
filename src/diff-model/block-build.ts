@@ -49,8 +49,8 @@ const RESERVED = new Set(
 
 interface RawDivergence {
 	kind: Divergence["kind"];
-	baseIndex?: number;
-	headIndex?: number;
+	baseIndex?: number | undefined;
+	headIndex?: number | undefined;
 }
 
 export interface Built {

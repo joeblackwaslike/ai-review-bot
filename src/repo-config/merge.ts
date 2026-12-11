@@ -10,18 +10,18 @@ type MinSeverity = Config["review"]["minSeverity"];
 
 export interface RepoOverrides {
 	reviewerDisabled: boolean;
-	runOn?: Tier[];
+	runOn?: Tier[] | undefined;
 	disabledSkills: ReadonlySet<string>;
 	repoDisabledSkills: ReadonlySet<string>;
 	extraSensitivePatterns: string[];
 	minSeverity: MinSeverity;
-	repoMinSeverity?: MinSeverity;
+	repoMinSeverity?: MinSeverity | undefined;
 	ignoredKeys: string[];
 	ignorePaths: string[];
-	ignorePathsRejected?: number;
-	customPrompt?: string;
-	command?: string;
-	reviewRules?: ReviewRules;
+	ignorePathsRejected?: number | undefined;
+	customPrompt?: string | undefined;
+	command?: string | undefined;
+	reviewRules?: ReviewRules | undefined;
 }
 
 const SEVERITY_ORDER: readonly MinSeverity[] = ["P3", "P2", "P1"];
