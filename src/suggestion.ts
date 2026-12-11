@@ -56,10 +56,11 @@ function stripNumberPrefixes(
 		const numbers = lines.map((l) => Number(prefix.exec(l)?.[1] ?? NaN));
 		if (numbers.some(Number.isNaN)) continue;
 		const consecutive = numbers.every(
-			(n, i) => i === 0 || n === numbers[i - 1] + 1,
+			(n, i) => i === 0 || n === (numbers[i - 1] ?? Number.NaN) + 1,
 		);
 		const first = numbers[0];
-		const last = numbers[numbers.length - 1];
+		const last = numbers.at(-1);
+		if (first === undefined || last === undefined) continue;
 		if (
 			consecutive &&
 			Math.abs(first - start) <= tolerance &&
@@ -102,7 +103,8 @@ function findMatch(
 		const hits = [current - d, current + d].filter((n) =>
 			sameLine(fileLines.get(n), text),
 		);
-		if (hits.length === 1) return hits[0];
+		const [hit] = hits;
+		if (hits.length === 1 && hit !== undefined) return hit;
 		if (hits.length > 1) return null;
 	}
 	return null;
@@ -132,9 +134,11 @@ function opensMultilineLiteral(lines: string[]): boolean {
 function copiesRangeLineVerbatim(line: string, range: string[]): boolean {
 	if (nonWhitespaceChars(line) < MIN_ANCHOR_CHARS) return false;
 	const twins = range.filter((r) => r.trim() === line.trim());
+	const [twin] = twins;
 	return (
 		twins.length === 1 &&
-		leadingWhitespace(twins[0]) === leadingWhitespace(line)
+		twin !== undefined &&
+		leadingWhitespace(twin) === leadingWhitespace(line)
 	);
 }
 
@@ -189,8 +193,11 @@ export function repairSuggestion(
 	);
 	if (lines.every((l) => l.trim() === "")) return null;
 
-	const s = findMatch(lines[0], start, fileLines);
-	const e = findMatch(lines[lines.length - 1], end, fileLines);
+	const firstLine = lines[0];
+	const lastLine = lines.at(-1);
+	if (firstLine === undefined || lastLine === undefined) return null;
+	const s = findMatch(firstLine, start, fileLines);
+	const e = findMatch(lastLine, end, fileLines);
 	let newStart = start;
 	let newEnd = end;
 

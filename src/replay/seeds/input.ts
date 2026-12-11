@@ -51,6 +51,9 @@ async function diffFiles(m: MaterializedSeed): Promise<PullFile[]> {
 	const files: PullFile[] = [];
 	for (const line of names.split("\n").filter(Boolean)) {
 		const [code, first, second] = line.split("\t");
+		if (code === undefined || first === undefined) {
+			throw new Error(`unparseable name-status line: ${line}`);
+		}
 		const previous = second === undefined ? undefined : first;
 		const filename = second ?? first;
 		const paths = previous ? [previous, filename] : [filename];
@@ -67,7 +70,7 @@ async function diffFiles(m: MaterializedSeed): Promise<PullFile[]> {
 		const body = patch?.split("\n") ?? [];
 		files.push({
 			filename,
-			status: STATUS[code[0]] ?? "modified",
+			status: STATUS[code.charAt(0)] ?? "modified",
 			...(patch === undefined ? {} : { patch }),
 			additions: body.filter((l) => l.startsWith("+")).length,
 			deletions: body.filter((l) => l.startsWith("-")).length,
@@ -147,7 +150,9 @@ export async function seedReviewInput(seed: Seed): Promise<SeedReviewInput> {
 /** True when the seed's defect range lies entirely on right-side lines the diff shows. */
 export function truthInDiff(seed: Seed, files: PullFile[]): boolean {
 	if (seed.truth.clean) return true;
-	const { path, startLine, endLine } = seed.truth.defects[0];
+	const [defect] = seed.truth.defects;
+	if (defect === undefined) throw new Error("non-clean seed has no defects");
+	const { path, startLine, endLine } = defect;
 	const patch = files.find((f) => f.filename === path)?.patch;
 	if (!patch) return false;
 	const shown = collectRightSideLines(patch);

@@ -21,15 +21,16 @@ export function parseFindingComment(body: string): ParsedFinding | null {
 	let rest = body.trimStart();
 
 	const badge = BADGE_PATTERN.exec(rest);
-	const severity = badge ? badge[1] : null;
+	const severity = badge?.[1] ?? null;
 	if (badge) rest = rest.slice(badge[0].length);
 
 	const title = TITLE_PATTERN.exec(rest);
-	if (!title) return null;
+	const titleText = title?.[1];
+	if (!title || titleText === undefined) return null;
 
 	return {
 		severity,
-		title: title[1].trim(),
+		title: titleText.trim(),
 		body: rest.slice(title[0].length).trim(),
 	};
 }

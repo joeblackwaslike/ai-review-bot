@@ -114,7 +114,11 @@ function mintIds(
 		taken.add(id);
 		ids[i] = id;
 	}
-	return drafts.map((e, i) => ({ ...e, id: ids[i] }));
+	return drafts.map((e, i) => {
+		const id = ids[i];
+		if (id === undefined) throw new Error(`no id minted for draft ${i}`);
+		return { ...e, id };
+	});
 }
 
 const unionProviders = (
@@ -272,7 +276,10 @@ export function applyRound(input: RoundInput): RoundResult {
 
 	const emitted = [
 		...matched,
-		...minted.map((entry, i) => ({ entry, suggestion: fresh[i].suggestion })),
+		...minted.map((entry, i) => ({
+			entry,
+			suggestion: fresh[i]?.suggestion ?? null,
+		})),
 	];
 
 	return {

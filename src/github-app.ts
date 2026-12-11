@@ -224,7 +224,7 @@ async function postReviewWithRetry(
 			}
 
 			if (attempt < maxAttempts - 1) {
-				await sleep(delays[attempt]);
+				await sleep(delays[attempt] ?? 0);
 			}
 		}
 	}
@@ -544,11 +544,10 @@ async function loadRepoOverrides(args: {
 		withRules = true,
 	} = args;
 	const deployment = getConfigTree();
-	if (
-		!Object.hasOwn(deployment.reviewers, reviewer) ||
-		!deployment.reviewers[reviewer].enabled
-	)
-		return {};
+	const reviewerConfig = Object.hasOwn(deployment.reviewers, reviewer)
+		? deployment.reviewers[reviewer]
+		: undefined;
+	if (!reviewerConfig?.enabled) return {};
 	let head: DefaultBranchHead | undefined;
 	try {
 		head = await resolveDefaultBranchHead(octokit, owner, repo);

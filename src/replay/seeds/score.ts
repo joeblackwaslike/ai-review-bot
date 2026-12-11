@@ -28,7 +28,9 @@ export function scoreSeed(seed: Seed, findings: SeedFinding[]): SeedOutcome {
 			extraFindings: findings.length,
 		};
 	}
-	const { path, startLine, endLine } = seed.truth.defects[0];
+	const [defect] = seed.truth.defects;
+	if (defect === undefined) throw new Error("non-clean seed has no defects");
+	const { path, startLine, endLine } = defect;
 	const hits = findings.filter(
 		(f) =>
 			f.path === path &&

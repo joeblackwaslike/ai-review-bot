@@ -266,6 +266,9 @@ function publish(
 export async function ingest(opts: IngestOptions): Promise<IngestResult> {
 	const repo = opts.repo ?? currentRepoSlug();
 	const [owner, name] = repo.split("/");
+	if (owner === undefined || name === undefined) {
+		throw new Error(`repo must be <owner>/<name>, got "${repo}"`);
+	}
 	const dir = join(opts.root, `${safeSegment(owner)}__${safeSegment(name)}`);
 	mkdirSync(dir, { recursive: true, mode: 0o700 });
 	return await ingestInto(opts, repo, name, dir);

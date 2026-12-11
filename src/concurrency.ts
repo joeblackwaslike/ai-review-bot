@@ -17,25 +17,21 @@ export async function mapWithConcurrency<T, R>(
 	opts: MapOptions = {},
 ): Promise<R[]> {
 	const results = new Array<R>(items.length);
-	let next = 0;
+	const entries = items.entries();
 	const width = Math.max(1, Math.min(limit, items.length || 1));
 
-	async function runItem(i: number): Promise<void> {
+	async function runItem(i: number, item: T): Promise<void> {
 		if (opts.onBeforeEach) await opts.onBeforeEach(i);
-		results[i] = await fn(items[i], i);
+		results[i] = await fn(item, i);
 	}
 
 	async function worker(): Promise<void> {
-		while (true) {
-			const i = next++;
-			if (i >= items.length) return;
-			await runItem(i);
-		}
+		for (const [i, item] of entries) await runItem(i, item);
 	}
 
-	if (opts.serialFirst && items.length > 0) {
-		next = 1;
-		await runItem(0);
+	if (opts.serialFirst) {
+		const first = entries.next();
+		if (!first.done) await runItem(first.value[0], first.value[1]);
 	}
 	await Promise.all(Array.from({ length: width }, () => worker()));
 	return results;

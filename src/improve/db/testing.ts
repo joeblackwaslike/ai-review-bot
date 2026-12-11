@@ -95,5 +95,7 @@ function patchPool(pool: {
 function parseReturningCols(sql: string): string[] | null {
 	const m = sql.match(/returning\s+(.+)$/i);
 	if (!m) return null;
-	return [...m[1].matchAll(/"([^"]+)"/g)].map((x) => x[1]);
+	const [, columnList] = m;
+	if (columnList === undefined) return null;
+	return [...columnList.matchAll(/"([^"]+)"/g)].flatMap((x) => x[1] ?? []);
 }

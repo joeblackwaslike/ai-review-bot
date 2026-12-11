@@ -45,8 +45,9 @@ export function matchToFinding(
 		);
 		// Exactly one finding at this location, or the location is shared and we
 		// cannot tell which was meant — an ambiguous location is not a match.
-		if (atLocation.length === 1) {
-			return { findingId: atLocation[0].id, method: "location" };
+		const [only] = atLocation;
+		if (atLocation.length === 1 && only !== undefined) {
+			return { findingId: only.id, method: "location" };
 		}
 	}
 

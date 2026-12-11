@@ -48,8 +48,8 @@ function indexPatch(patch: string): PatchIndex {
 			out.length < WINDOW_CHARS;
 			i++
 		) {
-			if (i > index && lines[i] !== lines[i - 1] + 1) break;
-			out += stripped[i];
+			if (i > index && lines[i] !== (lines[i - 1] ?? Number.NaN) + 1) break;
+			out += stripped[i] ?? "";
 		}
 		windows.push(out);
 		if (out.length >= MIN_ANCHOR_CHARS) {
@@ -80,7 +80,7 @@ export function anchorFingerprint(input: {
 	const position = positionOf.get(input.line);
 	if (position === undefined) return null;
 	const window = windows[position];
-	if (window.length < MIN_ANCHOR_CHARS) return null;
+	if (window === undefined || window.length < MIN_ANCHOR_CHARS) return null;
 	return `${input.category}|${input.path}|${hash(window)}.${occurrence[position]}`;
 }
 
@@ -111,7 +111,7 @@ function splitTrailingMarkers(text: string): { body: string; block: string[] } {
 	const lines = text.split("\n");
 	const block: string[] = [];
 	while (lines.length > 0) {
-		const line = lines[lines.length - 1].trim();
+		const line = lines.at(-1)?.trim() ?? "";
 		if (line === "") {
 			lines.pop();
 		} else if (

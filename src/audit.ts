@@ -90,6 +90,14 @@ export interface PassUsage {
 	reasoningTokens?: number;
 }
 
+function tier1SkillAt(index: number): string {
+	const skill = TIER1_SKILLS[index];
+	if (skill === undefined) {
+		throw new Error(`no tier-1 skill at index ${index}`);
+	}
+	return skill;
+}
+
 function sumUsage(into: PassUsage, u: PassUsage): void {
 	into.promptTokens += u.promptTokens;
 	into.completionTokens += u.completionTokens;
@@ -164,8 +172,7 @@ export async function runAuditPass(opts: {
 	const batches = batchFiles(files);
 	const deadline = tools ? { atMs: Date.now() + AGENT_DEADLINE_MS } : undefined;
 
-	for (let batchIdx = 0; batchIdx < batches.length; batchIdx++) {
-		const batch = batches[batchIdx];
+	for (const [batchIdx, batch] of batches.entries()) {
 		// stderr so machine-readable --json stdout stays clean.
 		console.error(
 			`  Batch ${batchIdx + 1}/${batches.length}: ${batch.length} files`,
@@ -197,7 +204,8 @@ export async function runAuditPass(opts: {
 		const stacks: Record<string, string> = {};
 		// mapWithConcurrency returns outcomes in input order, so index i is TIER1_SKILLS[i].
 		const records = outcomes.map((o, i) => {
-			const name = TIER1_SKILLS[i].split("/").pop() ?? TIER1_SKILLS[i];
+			const skillPath = tier1SkillAt(i);
+			const name = skillPath.split("/").pop() ?? skillPath;
 			if (o.status === "error" && o.message !== undefined) {
 				messages[name] = o.message;
 			}
@@ -217,9 +225,11 @@ export async function runAuditPass(opts: {
 		});
 		let batchSucceeded = 0;
 		for (const [i, o] of outcomes.entries()) {
-			const skillName = (
-				TIER1_SKILLS[i].split("/").pop() ?? TIER1_SKILLS[i]
-			).replace(/\.md$/, "");
+			const skillPath = tier1SkillAt(i);
+			const skillName = (skillPath.split("/").pop() ?? skillPath).replace(
+				/\.md$/,
+				"",
+			);
 			if (
 				(o.status === "error" ||
 					o.status === "skipped" ||
@@ -231,7 +241,7 @@ export async function runAuditPass(opts: {
 			}
 			if (o.status === "ok") {
 				reviews.push(o.review);
-				const file = TIER1_SKILLS[i].split("/").pop() ?? TIER1_SKILLS[i];
+				const file = skillPath.split("/").pop() ?? skillPath;
 				agentReviews.push({
 					skill: file.replace(/\.md$/, ""),
 					review: o.review,
@@ -357,12 +367,14 @@ export async function auditRepo({
 			}),
 		);
 		for (const [j, r] of results.entries()) {
+			const path = slice[j];
+			if (path === undefined) continue;
 			if (r.status === "rejected") {
-				unfetched.push(slice[j]);
+				unfetched.push(path);
 				firstFetchError ??=
 					r.reason instanceof Error ? r.reason.message : String(r.reason);
 			} else if (r.value) files.push(r.value);
-			else skipped.push(slice[j]);
+			else skipped.push(path);
 		}
 	}
 

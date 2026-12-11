@@ -189,8 +189,11 @@ function prepare(input: PackInputFile, keepDeletions: boolean): Prepared {
 	const numbered =
 		lines.length > 0 ? numberPatchLines(lines.join("\n")).split("\n") : [];
 	const cost = [0];
-	for (const [i, line] of numbered.entries())
-		cost.push(cost[i] + line.length + (i > 0 ? 1 : 0));
+	let total = 0;
+	for (const [i, line] of numbered.entries()) {
+		total += line.length + (i > 0 ? 1 : 0);
+		cost.push(total);
+	}
 	const firstRight = lines.findIndex(
 		(l) => l.startsWith("+") || l.startsWith(" "),
 	);
@@ -205,13 +208,23 @@ function prepare(input: PackInputFile, keepDeletions: boolean): Prepared {
 	};
 }
 
+function costAt(p: Prepared, index: number): number {
+	const value = p.cost[index];
+	if (value === undefined) {
+		throw new Error(
+			`no cumulative cost at line ${index} of ${p.input.filename}`,
+		);
+	}
+	return value;
+}
+
 function cutPoint(p: Prepared, avail: number): number {
 	const atBoundary = p.boundaries
-		.filter((b) => b >= p.minCut && p.cost[b] <= avail)
+		.filter((b) => b >= p.minCut && costAt(p, b) <= avail)
 		.at(-1);
 	if (atBoundary !== undefined) return atBoundary;
 	let count = 0;
-	while (count < p.lines.length && p.cost[count + 1] <= avail) count++;
+	while (count < p.lines.length && costAt(p, count + 1) <= avail) count++;
 	return count >= p.minCut ? count : 0;
 }
 
@@ -234,7 +247,7 @@ function packWithin(items: readonly Prepared[], budget: number): PackedDiff {
 			deletionsOnly: p.deletionsOnly,
 			droppedDeletionHunks: p.dropped,
 		};
-		const cost = sep + fileFrame(whole).length + p.cost[p.lines.length];
+		const cost = sep + fileFrame(whole).length + costAt(p, p.lines.length);
 		if (cost <= remaining) {
 			files.push(whole);
 			remaining -= cost;

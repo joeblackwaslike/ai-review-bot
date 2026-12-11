@@ -22,7 +22,7 @@ function firstSentence(line: string): string {
  * posted-comment key, not only by replay. */
 export function claimTitle(part: string): string {
 	for (const m of part.matchAll(/\*\*(.+?)\*\*/g)) {
-		const span = m[1].trim();
+		const span = m[1]?.trim();
 		if (span && !SEVERITY_BADGE_TEXT.test(span)) return span;
 	}
 	const lines = part

@@ -256,7 +256,19 @@ function originSlug(): { owner: string; repo: string } {
 	}
 	const m = /github\.com[:/]([^/]+)\/(.+?)(?:\.git)?$/.exec(url);
 	if (!m) fatal(`Cannot parse owner/repo from origin: ${url}`);
-	return { owner: m[1], repo: m[2] };
+	const [, owner, repo] = m;
+	if (owner === undefined || repo === undefined) {
+		fatal(`Cannot parse owner/repo from origin: ${url}`);
+	}
+	return { owner, repo };
+}
+
+function splitSlug(slug: string): { owner: string; repo: string } {
+	const [owner, repo] = slug.split("/");
+	if (owner === undefined || repo === undefined) {
+		fatal(`Expected <owner>/<name>, got: ${slug}`);
+	}
+	return { owner, repo };
 }
 
 async function buildResolvePr() {
@@ -350,7 +362,7 @@ async function cmdReview(args: string[]): Promise<void> {
 		else if (a === "--extra") extra = requireValue(args, i++, a);
 		else if (a === "--out") outDir = requireValue(args, i++, a);
 		else if (a === "--json") json = true;
-		else if (a.startsWith("--")) fatal(`Unknown flag: ${a}`);
+		else if (a?.startsWith("--")) fatal(`Unknown flag: ${a}`);
 	}
 
 	const { owner, repo } = originSlug();
@@ -405,7 +417,7 @@ export async function cmdAudit(args: string[]): Promise<void> {
 		else if (a === "--out") outDir = requireValue(args, i++, a);
 		else if (a === "--extra") extra = requireValue(args, i++, a);
 		else if (a === "--json") json = true;
-		else if (a.startsWith("--")) fatal(`Unknown flag: ${a}`);
+		else if (a?.startsWith("--")) fatal(`Unknown flag: ${a}`);
 	}
 
 	// Validate both apps' creds upfront so a non-dry-run doesn't burn two
@@ -595,16 +607,14 @@ export async function cmdWatch(args: string[]): Promise<void> {
 				fatal(`--interval must be a positive integer, got: ${raw}`);
 			}
 		} else if (a === "--no-circuit-breaker") noCircuitBreaker = true;
-		else if (a.startsWith("--")) fatal(`Unknown flag: ${a}`);
+		else if (a?.startsWith("--")) fatal(`Unknown flag: ${a}`);
 	}
 	if (pr === undefined) fatal("--pr <n> is required");
 
 	if (repoArg && !/^[^/\s]+\/[^/\s]+$/.test(repoArg)) {
 		fatal(`--repo must be <owner>/<name>, got: ${repoArg}`);
 	}
-	const { owner, repo } = repoArg
-		? { owner: repoArg.split("/")[0], repo: repoArg.split("/")[1] }
-		: originSlug();
+	const { owner, repo } = repoArg ? splitSlug(repoArg) : originSlug();
 
 	const tree = getConfigTree();
 	const known = listReviewerIds();
@@ -638,8 +648,12 @@ export async function cmdWatch(args: string[]): Promise<void> {
 		targets.push({ reviewer, app, installationId, config });
 	}
 
-	const pollOctokit = await targets[0].app.getInstallationOctokit(
-		targets[0].installationId,
+	const [primary] = targets;
+	if (primary === undefined) {
+		throw new Error("watch needs at least one reviewer target");
+	}
+	const pollOctokit = await primary.app.getInstallationOctokit(
+		primary.installationId,
 	);
 
 	console.log(
@@ -663,7 +677,7 @@ export async function cmdWatch(args: string[]): Promise<void> {
 		process.once("SIGINT", stopOnSignal);
 		process.once("SIGTERM", stopOnSignal);
 	}
-	credentials = await startWatchCredentials(backend, targets[0], owner, repo);
+	credentials = await startWatchCredentials(backend, primary, owner, repo);
 	const opener = backend
 		? watchToolOpener(backend, pr, {
 				credentials: credentials !== null,
@@ -706,7 +720,7 @@ export async function cmdWatch(args: string[]): Promise<void> {
 
 async function cmdLegacyRemote(args: string[]): Promise<void> {
 	const repoArg = args[0];
-	if (!repoArg.includes("/")) usage();
+	if (repoArg === undefined || !repoArg.includes("/")) usage();
 	const slashIdx = repoArg.indexOf("/");
 	const owner = repoArg.slice(0, slashIdx);
 	const repo = repoArg.slice(slashIdx + 1);
@@ -729,7 +743,7 @@ async function cmdLegacyRemote(args: string[]): Promise<void> {
 			if (val !== "anthropic" && val !== "openai")
 				fatal(`Invalid provider: ${val} (must be "anthropic" or "openai")`);
 			provider = val;
-		} else if (a.startsWith("--")) {
+		} else if (a?.startsWith("--")) {
 			fatal(`Unknown flag: ${a}`);
 		}
 	}
@@ -769,7 +783,7 @@ async function cmdUnrated(args: string[]): Promise<void> {
 				fatal(`--pr must be a positive integer, got: ${raw}`);
 			}
 		} else if (a === "--json") json = true;
-		else if (a.startsWith("--")) fatal(`Unknown flag: ${a}`);
+		else if (a?.startsWith("--")) fatal(`Unknown flag: ${a}`);
 	}
 
 	const [owner, repo] = (slug ?? "").split("/");
@@ -852,7 +866,7 @@ async function cmdBackfill(args: string[]): Promise<void> {
 				fatal(`--pr must be a positive integer, got: ${raw}`);
 			}
 		} else if (a === "--json") json = true;
-		else if (a.startsWith("--")) fatal(`Unknown flag: ${a}`);
+		else if (a?.startsWith("--")) fatal(`Unknown flag: ${a}`);
 	}
 
 	const [owner, repo] = (slug ?? "").split("/");
@@ -924,7 +938,7 @@ async function cmdClassify(args: string[]): Promise<void> {
 			}
 		} else if (a === "--dry-run") dryRun = true;
 		else if (a === "--json") json = true;
-		else if (a.startsWith("--")) fatal(`Unknown flag: ${a}`);
+		else if (a?.startsWith("--")) fatal(`Unknown flag: ${a}`);
 	}
 
 	const db = getDb();

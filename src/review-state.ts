@@ -80,8 +80,10 @@ export function parseBodyFindings(body: string): PersistedFinding[] {
 		const row2 = line.match(/^\|\s*(🔴|🟠|🟡|🟢)\s*\|\s*(.+?)\s*\|$/);
 		const row = row3 ?? row2;
 		if (!row) continue;
-		const severity = BADGE_TO_SEVERITY[row[1]] ?? "P3";
-		const title = row[2].replace(/\*\*/g, "").trim();
+		const [, badge, rowTitle] = row;
+		if (badge === undefined || rowTitle === undefined) continue;
+		const severity = BADGE_TO_SEVERITY[badge] ?? "P3";
+		const title = rowTitle.replace(/\*\*/g, "").trim();
 		if (!title || title.toLowerCase() === "finding") continue;
 		findings.push({
 			id: findingId(null, null, title),
