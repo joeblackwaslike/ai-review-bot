@@ -114,7 +114,9 @@ export function claimIdentifiers(title: string): Set<string> {
 		}
 	};
 
-	for (const match of title.matchAll(/`([^`]+)`/g)) add(match[1]);
+	for (const [, span] of title.matchAll(/`([^`]+)`/g)) {
+		if (span !== undefined) add(span);
+	}
 	// Reviewers backtick inconsistently — the same claim arrives as `f.title`
 	// once and as bare f.title the next time. Dotted paths and camelCase read as
 	// code either way, and missing them was enough to split one claim in two.
@@ -297,15 +299,20 @@ export function dedupeClaims<T extends ClaimLike & { body?: string }>(
 			members.push([finding]);
 			continue;
 		}
-		members[index].push(finding);
+		const group = members[index];
+		const current = kept[index];
+		if (group === undefined || current === undefined) {
+			throw new Error(`claim cluster ${index} is missing its members`);
+		}
+		group.push(finding);
 		// The representative can change as a cluster grows, so which member was
 		// absorbed is only knowable once every finding has been placed.
-		kept[index] = preferred(kept[index], finding);
+		kept[index] = preferred(current, finding);
 	}
 
 	const merges: Array<{ from: T; into: T }> = [];
 	const survivors = kept.map((rep, index) => {
-		const absorbed = members[index].filter((m) => m !== rep);
+		const absorbed = (members[index] ?? []).filter((m) => m !== rep);
 		const into = withAbsorbedLink(rep, absorbed);
 		for (const from of absorbed) merges.push({ from, into });
 		return into;

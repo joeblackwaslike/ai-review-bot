@@ -192,7 +192,7 @@ function findMatch(
 					b.entry.round - a.entry.round ||
 					(a.entry.id < b.entry.id ? -1 : a.entry.id > b.entry.id ? 1 : 0),
 			);
-		return ranked[0].entry;
+		return ranked[0]?.entry ?? null;
 	}
 	return null;
 }

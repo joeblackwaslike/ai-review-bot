@@ -75,7 +75,11 @@ export async function upsertFinding(
 			},
 		})
 		.returning({ id: findingCatalog.id });
-	return result[0].id;
+	const [inserted] = result;
+	if (inserted === undefined) {
+		throw new Error("finding catalog upsert returned no row");
+	}
+	return inserted.id;
 }
 
 export type ClassifiedInsert = typeof classifiedFeedback.$inferInsert;

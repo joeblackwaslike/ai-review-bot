@@ -204,7 +204,7 @@ export function attributeProviderForComment(
 ): ReviewerId | null {
 	if (activeReviewers.size === 1) {
 		const [only] = activeReviewers;
-		return only;
+		return only ?? null;
 	}
 
 	const mentioned = new Set<ReviewerId>();
@@ -219,7 +219,7 @@ export function attributeProviderForComment(
 	}
 	if (mentioned.size !== 1) return null;
 	const [reviewer] = mentioned;
-	return reviewer;
+	return reviewer ?? null;
 }
 
 function parseTimestamp(iso: string): Date {
@@ -259,7 +259,12 @@ export async function backfillPr(
 	};
 
 	for (const comment of findings) {
-		const identity = identityColumns(botLogins[comment.user?.login ?? ""]);
+		const login = comment.user?.login ?? "";
+		const reviewer = botLogins[login];
+		if (reviewer === undefined) {
+			throw new Error(`finding author "${login}" is not a known reviewer bot`);
+		}
+		const identity = identityColumns(reviewer);
 		const parsed = parseFindingComment(comment.body);
 		if (!parsed) {
 			result.unparseable++;

@@ -220,10 +220,11 @@ async function defaultWithLock<T>(
 /** Parse the `exp` claim (seconds) from a JWT and return it in ms, or null. */
 export function jwtExpMs(jwt: string): number | null {
 	const parts = jwt.split(".");
-	if (parts.length < 2) return null;
+	const segment = parts[1];
+	if (segment === undefined) return null;
 	try {
 		const payload = JSON.parse(
-			Buffer.from(parts[1], "base64url").toString("utf-8"),
+			Buffer.from(segment, "base64url").toString("utf-8"),
 		);
 		return typeof payload.exp === "number" ? payload.exp * 1000 : null;
 	} catch {

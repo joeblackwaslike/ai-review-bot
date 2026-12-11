@@ -118,6 +118,10 @@ export function scoreDetection(
 			continue;
 		}
 		const [found] = unclaimed.splice(at, 1);
+		if (found === undefined) {
+			missing.push(expected);
+			continue;
+		}
 		matched++;
 		const counts = divergenceCounts(expected.divergences, found.divergences);
 		divergencesMissed += counts.missed;

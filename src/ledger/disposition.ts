@@ -78,10 +78,11 @@ export function classifyReplies(
 			if (bare) return bare;
 		}
 		const hits = deciders.filter((r) => re.test(straightQuotes(r.body)));
-		if (hits.length) {
+		const [first] = hits;
+		if (first !== undefined) {
 			return {
 				status,
-				reason: hits[0].body,
+				reason: first.body,
 				evidence: hits.map((r) => `${r.createdAt || "unknown"}|${r.body}`),
 			};
 		}

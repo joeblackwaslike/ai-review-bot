@@ -58,10 +58,11 @@ export function checkRecall(
 
 	const lost = (id: string) => suppressed.has(id) || held.has(id);
 	for (const pair of labels.negativePairs) {
-		for (const [id, other] of [
+		const directions: [string, string][] = [
 			[pair.a, pair.b],
 			[pair.b, pair.a],
-		]) {
+		];
+		for (const [id, other] of directions) {
 			const by = matchedTo.get(id);
 			if (lost(id) && (by === undefined || by === other)) {
 				report.failures.push(

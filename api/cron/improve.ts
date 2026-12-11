@@ -31,6 +31,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 			const slug =
 				process.env.IMPROVE_TARGET_REPO ?? "joeblackwaslike/ai-review-bot";
 			const [owner, repo] = slug.split("/");
+			if (owner === undefined || repo === undefined) {
+				throw new Error(
+					`IMPROVE_TARGET_REPO must be "owner/repo", got "${slug}"`,
+				);
+			}
 			const config = getConfig();
 			const octokit = (await installationOctokit(
 				config.appId,

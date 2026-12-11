@@ -988,6 +988,9 @@ export function mergeReviewsDetailed(
 				continue;
 			}
 			const existing = group[index];
+			if (existing === undefined) {
+				throw new Error(`comment group is missing index ${index}`);
+			}
 			const incomingWins = outranks(comment, existing);
 			const loser = incomingWins ? existing : comment;
 			const survivor = withAbsorbedLink(incomingWins ? comment : existing, [
@@ -1728,7 +1731,9 @@ export function parseRawDiff(rawDiff: string): Map<string, string> {
 	for (const block of blocks) {
 		const bSide = block.match(/^\+\+\+ b\/(.+)$/m);
 		if (!bSide) continue;
-		const filename = bSide[1].trimEnd();
+		const [, bPath] = bSide;
+		if (bPath === undefined) continue;
+		const filename = bPath.trimEnd();
 		const patchStart = block.indexOf("\n@@");
 		if (patchStart === -1) continue;
 		result.set(filename, block.slice(patchStart + 1));
@@ -2112,9 +2117,11 @@ export function holdableLedger(
 	const anchorUnchanged = (e: LedgerEntry): boolean => {
 		const patch = e.path === null ? undefined : patches.get(e.path);
 		if (!e.fp || !patch || e.path === null || e.line === null) return false;
+		const [category] = e.fp.split("|");
+		if (category === undefined) return false;
 		return (
 			anchorFingerprint({
-				category: e.fp.split("|")[0],
+				category,
 				path: e.path,
 				line: e.line,
 				patch,
@@ -3463,10 +3470,12 @@ async function runStage(
 			leftMs: deadline - Date.now(),
 		});
 	};
+	const attemptSkill = (i: number | undefined) =>
+		i === undefined ? "unknown" : (attempts[i]?.skill ?? "unknown");
 	const toRetry = firstOutcomes.flatMap((o, i) => {
 		if (o.status !== "error" || !o.failure.retryable) return [];
 		if (hasRetryTime(o)) return [i];
-		skipRetry(attempts[i].skill);
+		skipRetry(attemptSkill(i));
 		return [];
 	});
 	// Paced from its first agent on, since the first pass already learned the
@@ -3476,13 +3485,16 @@ async function runStage(
 		toRetry,
 		Math.min(context.agentConcurrency, toRetry.length),
 		async (i): Promise<AgentAttempt | undefined> => {
-			const { skill } = attempts[i];
-			if (!hasRetryTime(firstOutcomes[i])) {
+			const skill = attemptSkill(i);
+			const first = firstOutcomes[i];
+			if (first === undefined || !hasRetryTime(first)) {
 				skipRetry(skill);
 				return undefined;
 			}
 			const t0 = Date.now();
-			const outcome = await dispatch(allSkills[i].skillPath);
+			const target = allSkills[i];
+			if (target === undefined) throw new Error(`no skill at index ${i}`);
+			const outcome = await dispatch(target.skillPath);
 			console.log("agent retry done", {
 				skill,
 				status: outcome.status,
@@ -3493,7 +3505,7 @@ async function runStage(
 			if (outcome.status === "skipped") skipRetry(skill);
 			return { skill, attempt: 2, outcome };
 		},
-		{ onBeforeEach: (n) => paceNext({ skill: attempts[toRetry[n]].skill }) },
+		{ onBeforeEach: (n) => paceNext({ skill: attemptSkill(toRetry[n]) }) },
 	);
 	const retryAttempts = retried.filter(
 		(a): a is AgentAttempt => a !== undefined,
@@ -3733,7 +3745,12 @@ async function runStage(
 			reason: Exclude<DiscardReason, "OFF_DIFF">,
 		) =>
 			discards.push(
-				toDiscard(finding, reason, agentSkills[index], context.reviewer),
+				toDiscard(
+					finding,
+					reason,
+					agentSkills[index] ?? null,
+					context.reviewer,
+				),
 			);
 		const pr = {
 			owner: context.owner,
@@ -3832,7 +3849,7 @@ async function runStage(
 	const skillOf = new Map<object, string | null>();
 	unsettledResults.forEach((r, i) => {
 		for (const f of [...r.general_findings, ...r.inline_comments])
-			skillOf.set(f, agentSkills[i]);
+			skillOf.set(f, agentSkills[i] ?? null);
 	});
 	for (const f of mergeOutcome.resolvedSkipped) {
 		discards.push(
@@ -3910,7 +3927,7 @@ async function runStage(
 			const own = commentKey(c);
 			const key = mergeOutcome.inlineAliases.get(own) ?? own;
 			const set = discardSkillsByKey.get(key) ?? new Set<string | null>();
-			set.add(agentSkills[i]);
+			set.add(agentSkills[i] ?? null);
 			discardSkillsByKey.set(key, set);
 		}
 	});
@@ -3967,7 +3984,7 @@ async function runStage(
 		const removedInlineKeys = new Set<string>();
 		for (const f of limited.removed) {
 			const skills = generalSet.has(f)
-				? agentsWithTitle(f.title).map((i) => agentSkills[i])
+				? agentsWithTitle(f.title).map((i) => agentSkills[i] ?? null)
 				: [
 						...(discardSkillsByKey.get(
 							mergeOutcome.inlineAliases.get(
