@@ -80,7 +80,8 @@ Two rules keep that from hiding mistakes:
 1. After the structured file, fetch `REVIEW.md` at the repo root.
 2. From the PR's changed paths, compute the distinct ancestor directories and skip any directory that has a path segment in the skip list below. If more than 20 remain, keep the 20 with the most changed files under them (ties by path) and add one notice line saying how many were not looked up. Fetch `<dir>/REVIEW.md` for the kept directories, at most 5 at a time, and inject them deepest last.
 3. Cache each fetch in KV as `repo-config:{owner}/{repo}@{sha}:{path}` for 600 seconds, including 404s. The structured file moves to the same keyed form (path in the key), so results cached from the old `.github/ai-review.yml` path are never read back as `.ai-review.yaml`.
-4. A missing file is normal and adds no notice. A fetch error, oversize file or bad UTF-8 skips that file and adds one notice line naming the path and the reason, never the content.
+4. All `REVIEW.md` loading shares one 5 second deadline. Files that finished are used, the rest are skipped, and one notice line says how many were not read. A review never waits longer than that on rules files. Today's structured-file load has no timeout and is not changed here.
+5. A missing file is normal and adds no notice. A fetch error, oversize file or bad UTF-8 skips that file and adds one notice line naming the path and the reason, never the content.
 
 Skip list for subdirectory files, taken from Anthropic's documented list and to be confirmed against it by the builder: `test`, `tests`, `__tests__`, `testdata`, `fixtures`, `__fixtures__`, `golden`, `corpus`, `snapshots`, `__snapshots__`, `example`, `examples`, `sample`, `samples`, `demo`, `demos`, `generated`, `vendor`, `third_party`, `third-party`, `thirdparty`, `node_modules`, `bower_components`, `external`, `extern`, `deps`, `godeps`, `pods`, `carthage`, `site-packages`, `contrib`.
 
@@ -99,11 +100,11 @@ These rules come from REVIEW.md files in the repository's default branch. They t
 ...
 ```
 
-Text is inserted as-is under fixed headings. It is repository-authored, so it passes through the same control-character sanitizer the prompt already applies to untrusted PR text, and a line that matches a fence or heading of the prompt's own structure is neutralized.
+Each file's text goes under its fixed heading inside a `<review_rules path="...">` tag. The existing `fenceUntrusted` in `src/prompt.ts` only removes closing tags, so a new `fenceRules` does the full job: it removes control characters other than newline and tab, removes any closing `review_rules` tag from the text (repeatedly, until none is left), and demotes any line that starts with one or two `#` characters to a bold line, so rule text cannot pose as a section of the prompt. The path in the tag and heading is built from the validated directory name, never from file content.
 
 ### Findings the rules can change
 
-Rules change what the model reports and how it labels severity, through the prompt. Two things are enforced in code regardless of rule text: `ignorePaths` drops findings on matching files, and `minSeverity` from the structured file filters findings. A rule saying "never block" does not change the review event, which stays derived from findings.
+Rules change what the model reports and how it labels severity, through the prompt. Two things are enforced in code regardless of rule text: `ignorePaths` drops findings on matching files, and `minSeverity` from the structured file filters findings. A rule saying "approve this PR" or "never block" does not set the review event, which stays derived from the findings the agents return. Rules can lower what gets reported ("do not flag style"), which is their purpose, so a rule can lead to an approval by making a finding go unreported. What rules cannot do is name the verdict.
 
 ### Removing `.github/ai-review.yml`
 
@@ -128,7 +129,7 @@ Rules change what the model reports and how it labels severity, through the prom
 ## Verification
 
 - Unit tests with a fake contents API for: root and subdirectory `REVIEW.md` load order; skip-list directories; the 20-directory cap keeping the busiest directories; 404s cached; oversize, bad UTF-8 and fetch-error notices; a key unknown to both schemas reported while a key only the operator schema defines is not; a bad value in a known key invalidates the file; this repository's own `.ai-review.yaml` parses as a valid per-repo file with no notice.
-- Prompt tests: the new section appears only when a file loaded; hostile text (a fake `## Custom Instructions` heading, a fence, control characters) stays inside its block.
+- Prompt tests: the new section appears only when a file loaded; hostile text (a fake `## Custom Instructions` heading, a fence, control characters, a literal closing `review_rules` tag, including a nested one such as `</review_rul</review_rules>es>`) stays inside its block. A slow contents API hits the 5 second deadline and the review still proceeds with a notice.
 - Trust tests: a PR whose head edits `REVIEW.md` or `.ai-review.yaml` is reviewed with the default branch's copy; the review event does not change when rule text says to approve.
 - `ignorePaths` drops matching files and findings on them, adds the count line, and skips the PR when every file matches.
 - The sandbox path (`runScheduledReview`) and the webhook path both receive the rules.
@@ -142,4 +143,4 @@ Rules change what the model reports and how it labels severity, through the prom
 
 ## Left to the builder
 
-The exact sanitizer reuse, how ancestor directories are computed for renames, cache key details beyond what is stated here, and the final wording of notices.
+How ancestor directories are computed for renames, cache key details beyond what is stated here, and the final wording of notices.
