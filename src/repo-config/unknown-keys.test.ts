@@ -60,4 +60,18 @@ describe("findUnknownKeys", () => {
 		for (const k of ["g", "f", "e", "d", "c", "b", "a"]) raw[k] = 1;
 		expect(find(raw)).toEqual(["a", "b", "c", "d", "e"]);
 	});
+
+	it("does not report a key only the repo schema defines", () => {
+		const repoOnly = z.object({
+			version: z.literal(1),
+			review: z.object({ ignorePaths: z.array(z.string()).optional() }),
+		});
+		expect(
+			findUnknownKeys(
+				{ version: 1, review: { ignorePaths: ["gen/**"] } },
+				repoOnly,
+				operator,
+			),
+		).toEqual([]);
+	});
 });

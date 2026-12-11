@@ -5,6 +5,7 @@ import { SKILL_NAMES } from "../skill-names.js";
 import {
 	ignoredNotice,
 	ignoreMatcher,
+	ignoreRejectedNotice,
 	mergeRepoConfig,
 	repoCoverageNotice,
 	repoIgnoredNotice,
@@ -330,11 +331,11 @@ describe("ignorePaths", () => {
 	});
 
 	it("matches paths against the globs", () => {
-		const matches = ignoreMatcher(["gen/**", "*.snap"]);
+		const { matches } = ignoreMatcher(["gen/**", "*.snap"]);
 		expect(matches("gen/a/b.ts")).toBe(true);
 		expect(matches("src/deep/a.snap")).toBe(true);
 		expect(matches("src/a.ts")).toBe(false);
-		expect(ignoreMatcher([])("src/a.ts")).toBe(false);
+		expect(ignoreMatcher([]).matches("src/a.ts")).toBe(false);
 	});
 
 	it("words the notice with the count and is null for none", () => {
@@ -347,27 +348,50 @@ describe("ignorePaths", () => {
 		);
 	});
 
-	it("caps brace expansion across the whole list and stays fast", () => {
-		const glob = "{a,b}{c,d}{e,f}{g,h}{i,j}{k,l}{m,n}{o,p}{q,r}*x*y*z*";
-		const matches = ignoreMatcher(Array.from({ length: 50 }, () => glob));
-		const paths = Array.from(
-			{ length: 3000 },
-			(_, i) => `src/dir${i}/file${i}.ts`,
-		);
-		const start = performance.now();
-		for (const path of paths) matches(path);
-		expect(performance.now() - start).toBeLessThan(500);
-	});
-
-	it("lets a glob past the list budget match nothing while earlier globs still work", () => {
+	it("pins the 1024 alternative budget across the list and reports the rest", () => {
 		const heavy = (i: number) =>
 			`{a,b}{c,d}{e,f}{g,h}{i,j}{k,l}{m,n}{o,p}.h${i}`;
-		const matches = ignoreMatcher([
+		const { matches, rejected } = ignoreMatcher([
 			"gen/**",
 			...Array.from({ length: 10 }, (_, i) => heavy(i)),
 		]);
 		expect(matches("gen/x.ts")).toBe(true);
-		expect(matches("acegikmo.h0")).toBe(true);
-		expect(matches("acegikmo.h9")).toBe(false);
+		for (const i of [0, 1, 2]) expect(matches(`acegikmo.h${i}`)).toBe(true);
+		expect(matches("acegikmo.h3")).toBe(false);
+		expect(rejected).toBe(7);
+	});
+
+	it("rejects all but two of 50 copies of a 512-alternative glob", () => {
+		const glob = "{a,b}{c,d}{e,f}{g,h}{i,j}{k,l}{m,n}{o,p}{q,r}*x*y*z*";
+		const { rejected } = ignoreMatcher(Array.from({ length: 50 }, () => glob));
+		expect(rejected).toBe(48);
+	});
+
+	it("treats a trailing slash as the whole directory", () => {
+		const { matches } = ignoreMatcher(["docs/"]);
+		expect(matches("docs/a.md")).toBe(true);
+		expect(matches("docs/deep/a.md")).toBe(true);
+		expect(matches("src/docs/a.md")).toBe(false);
+	});
+
+	it("counts rejected globs in the merged overrides", () => {
+		const heavy = Array.from(
+			{ length: 5 },
+			(_, i) => `{a,b}{c,d}{e,f}{g,h}{i,j}{k,l}{m,n}{o,p}{q,r}.h${i}`,
+		);
+		expect(
+			merge({ version: 1, review: { ignorePaths: heavy } }).ignorePathsRejected,
+		).toBe(3);
+		expect(merge(undefined).ignorePathsRejected).toBeUndefined();
+	});
+
+	it("words the rejected-glob notice", () => {
+		expect(ignoreRejectedNotice(0)).toBeNull();
+		expect(ignoreRejectedNotice(1)).toBe(
+			"1 review.ignorePaths glob was too complex and ignored.",
+		);
+		expect(ignoreRejectedNotice(3)).toBe(
+			"3 review.ignorePaths globs were too complex and ignored.",
+		);
 	});
 });

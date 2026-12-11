@@ -131,6 +131,12 @@ describe("sandbox admission", () => {
 			trusted: true,
 		});
 		expect(result.run.trustedDiff.files).toEqual(["src/a.ts"]);
+		const stage = result.run.jobInput.stage as {
+			files: Array<{ filename: string }>;
+			scopedFiles: Array<{ filename: string }>;
+		};
+		expect(stage.files.map((f) => f.filename)).toEqual(["src/a.ts"]);
+		expect(stage.scopedFiles.map((f) => f.filename)).toEqual(["src/a.ts"]);
 		expect(result.run.trustedDiff.diffLines.get("src/a.ts")?.has(2)).toBe(true);
 		expect(result.run.trusted.reviewCount).toBe(1);
 	});
@@ -337,10 +343,9 @@ describe("sandbox admission", () => {
 				ignorePaths: ["src/**"],
 			},
 		});
-		await expect(prepare(message)).resolves.toEqual({
-			kind: "diff-only",
-			reason: "all_files_ignored",
-		});
+		const result = await prepare(message);
+		expect(result).toEqual({ kind: "diff-only", reason: "all_files_ignored" });
+		expect("run" in result).toBe(false);
 	});
 
 	it("goes diff-only when the reviewer skips the PR's tier", async () => {

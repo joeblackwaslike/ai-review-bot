@@ -53,6 +53,24 @@ describe("fetchRepoConfig", () => {
 		});
 	});
 
+	it("uses a head handed in without resolving the branch", async () => {
+		const { octokit, getContent } = fakeOctokit(async () =>
+			file("version: 1\n"),
+		);
+		const getBranch = vi.spyOn(octokit.rest.repos, "getBranch");
+		await fetchRepoConfig({
+			octokit,
+			owner: "o",
+			repo: "r",
+			kv: null,
+			head: { branch: "main", sha: "c".repeat(40) },
+		});
+		expect(getBranch).not.toHaveBeenCalled();
+		expect(getContent).toHaveBeenCalledWith(
+			expect.objectContaining({ ref: "c".repeat(40) }),
+		);
+	});
+
 	it("never asks for the old .github path", async () => {
 		const { octokit, getContent } = fakeOctokit(async () =>
 			file("version: 1\n"),

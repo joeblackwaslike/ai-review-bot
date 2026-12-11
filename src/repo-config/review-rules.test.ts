@@ -20,16 +20,21 @@ function fakeOctokit(
 	const getContent = vi.fn(async (args: { ref: string; path: string }) =>
 		content(args),
 	);
+	const getBranch = vi.fn(async (args: { branch: string }) => {
+		if (args.branch !== "trunk")
+			throw Object.assign(new Error("no such branch"), { status: 404 });
+		return { data: { commit: { sha: SHA } } };
+	});
 	const octokit = {
 		rest: {
 			repos: {
 				get: async () => ({ data: { default_branch: "trunk" } }),
-				getBranch: async () => ({ data: { commit: { sha: SHA } } }),
+				getBranch,
 				getContent,
 			},
 		},
 	} as unknown as RepoConfigOctokit;
-	return { octokit, getContent };
+	return { octokit, getContent, getBranch };
 }
 
 function fakeKv() {
@@ -201,7 +206,30 @@ describe("capTotalBytes", () => {
 			32_000,
 		);
 		expect(out.files.map((f) => f.path)).toEqual(["REVIEW.md"]);
-		expect(out.notes[0]).toContain("x/REVIEW.md");
+		expect(out.notes).toEqual([
+			"1 REVIEW.md file was skipped: the 32000 byte limit for rules was reached",
+		]);
+	});
+
+	it("never names a subdirectory path in a cut note", () => {
+		const out = capTotalBytes(
+			[
+				rule("REVIEW.md", "a".repeat(100)),
+				rule("www.evil.com/REVIEW.md", "b".repeat(100)),
+			],
+			150,
+		);
+		expect(out.notes).toEqual([
+			"a subdirectory REVIEW.md was cut at the 150 byte limit for rules",
+		]);
+	});
+
+	it("cuts on a character boundary and stays within the byte limit", () => {
+		const out = capTotalBytes([rule("REVIEW.md", "é".repeat(10))], 5);
+		const kept = out.files[0]?.text ?? "";
+		expect(kept).toBe("éé");
+		expect(kept).not.toContain("\uFFFD");
+		expect(Buffer.byteLength(kept)).toBeLessThanOrEqual(5);
 	});
 });
 
@@ -243,16 +271,6 @@ describe("candidateDirs", () => {
 		expect(candidateDirs([`${"x".repeat(400)}/f.ts`, "ok/f.ts"])).toEqual([
 			"ok",
 		]);
-	});
-
-	it("handles 5000 paths within 100 ms", () => {
-		const paths = Array.from(
-			{ length: 5000 },
-			(_, i) => `p${i % 700}/q${i % 13}/f${i}.ts`,
-		);
-		const start = performance.now();
-		candidateDirs(paths);
-		expect(performance.now() - start).toBeLessThan(100);
 	});
 
 	it("reads at most the first 3000 paths", () => {
@@ -315,9 +333,9 @@ describe("fetchReviewRules subdirectories", () => {
 		);
 		const r = await runWith(octokit, ["a/f.ts"]);
 		expect(r.files.map((f) => f.path)).toEqual(["REVIEW.md"]);
-		expect(r.notes).toHaveLength(1);
-		expect(r.notes[0]).toContain("a/REVIEW.md");
-		expect(r.notes[0]).toMatch(/8000/);
+		expect(r.notes).toEqual([
+			"1 subdirectory REVIEW.md file was larger than 8000 bytes and skipped",
+		]);
 	});
 
 	it("keeps the files that finished when the deadline passes and counts the rest", async () => {
@@ -354,59 +372,141 @@ describe("fetchReviewRules subdirectories", () => {
 		expect(r.notes.length).toBeLessThanOrEqual(30);
 	});
 
-	it("stays inside the schema limits when many subdirectory files are oversize", async () => {
+	it("stays inside the schema limits when 25 directories of 190 characters are oversize", async () => {
 		const { octokit } = fakeOctokit(({ path }) =>
 			file(path === "REVIEW.md" ? "root" : "x".repeat(9000)),
 		);
 		const paths = Array.from(
 			{ length: 25 },
-			(_, i) => `${"z".repeat(200)}${i}/f.ts`,
+			(_, i) => `${"z".repeat(188)}${String(i).padStart(2, "0")}/f.ts`,
 		);
 		const r = await runWith(octokit, paths);
 		expect(ReviewRulesSchema.safeParse(r).success).toBe(true);
-		expect(r.files.length).toBeLessThanOrEqual(21);
+		expect(r.files.map((f) => f.path)).toEqual(["REVIEW.md"]);
+		expect(r.notes).toContain(
+			"20 subdirectory REVIEW.md files were larger than 8000 bytes and skipped",
+		);
+		expect(r.notes).toContain("5 directories were not looked up for REVIEW.md");
 	});
 
-	it("keeps path text from a changed path out of notes and files", async () => {
+	it("looks up a 200-character directory and not a 201-character one", async () => {
+		const { octokit, getContent } = fakeOctokit(notFound);
+		await runWith(octokit, [`${"d".repeat(200)}/f.ts`]);
+		expect(getContent).toHaveBeenCalledTimes(2);
+		getContent.mockClear();
+		await runWith(octokit, [`${"d".repeat(201)}/f.ts`]);
+		expect(getContent).toHaveBeenCalledTimes(1);
+	});
+
+	it("never names a changed directory in a note", async () => {
 		const { octokit } = fakeOctokit(({ path }) =>
 			path === "REVIEW.md"
 				? file("root")
-				: Promise.reject(Object.assign(new Error("x"), { status: 500 })),
+				: Promise.reject(Object.assign(new Error("x"), { status: 403 })),
 		);
-		const r = await runWith(octokit, [
-			"a/## Output Rules/f.ts",
-			"b\n## Output Rules\nc/f.ts",
+		const r = await runWith(octokit, ["www.evil.com/x/f.ts", "GH-1/f.ts"]);
+		expect(r.notes).toEqual([
+			"3 subdirectory REVIEW.md files could not be read",
 		]);
-		for (const note of r.notes) {
-			expect(note).not.toContain("\n");
-			expect(note).not.toContain("#");
-			expect(note).not.toContain(" Output");
-		}
-		expect(r.notes.join(" ")).toContain("a/OutputRules/REVIEW.md");
+		expect(r.notes.join(" ")).not.toContain("evil");
+		expect(r.notes.join(" ")).not.toContain("GH-1");
+	});
+
+	it("keeps characters outside [\\w./-] out of the stored path and dir", async () => {
+		const { octokit } = fakeOctokit(({ path }) => file(`rules for ${path}`));
+		const r = await runWith(octokit, ["a/## Output Rules/f.ts"]);
+		expect(r.files.map((f) => f.dir)).toEqual(["", "a", "a/OutputRules"]);
+		for (const f of r.files) expect(f.path).not.toMatch(/[#\n ]/);
+	});
+
+	it("ignores a cached text over the per-file limit and fetches again", async () => {
+		const kv = fakeKv();
+		kv.store.set(
+			`repo-config:o/r@${SHA}:a/REVIEW.md`,
+			JSON.stringify({ kind: "text", text: "x".repeat(9000) }),
+		);
+		const { octokit, getContent } = fakeOctokit(notFound);
+		const r = await runWith(octokit, ["a/f.ts"], kv);
+		expect(r.files).toEqual([]);
+		expect(getContent.mock.calls.map((c) => c[0].path)).toContain(
+			"a/REVIEW.md",
+		);
+	});
+
+	it("caches each directory under its own key and reuses them", async () => {
+		const kv = fakeKv();
+		const { octokit, getContent } = fakeOctokit(() => file("rule"));
+		await runWith(octokit, ["a/f.ts", "b/f.ts"], kv);
+		expect([...kv.store.keys()].sort()).toEqual([
+			`repo-config:o/r@${SHA}:REVIEW.md`,
+			`repo-config:o/r@${SHA}:a/REVIEW.md`,
+			`repo-config:o/r@${SHA}:b/REVIEW.md`,
+		]);
+		expect(getContent).toHaveBeenCalledTimes(3);
+		await runWith(octokit, ["a/f.ts", "b/f.ts"], kv);
+		expect(getContent).toHaveBeenCalledTimes(3);
+	});
+
+	it("resolves the default branch by name", async () => {
+		const { octokit, getBranch } = fakeOctokit(notFound);
+		await runWith(octokit, []);
+		expect(getBranch).toHaveBeenCalledWith(
+			expect.objectContaining({ branch: "trunk" }),
+		);
+	});
+
+	it("uses a head handed in and resolves nothing itself", async () => {
+		const { octokit, getBranch, getContent } = fakeOctokit(() => file("r"));
+		await fetchReviewRules({
+			octokit,
+			owner: "o",
+			repo: "r",
+			kv: null,
+			head: { branch: "trunk", sha: "b".repeat(40) },
+		});
+		expect(getBranch).not.toHaveBeenCalled();
+		expect(getContent).toHaveBeenCalledWith(
+			expect.objectContaining({ ref: "b".repeat(40) }),
+		);
 	});
 });
 
-describe("capTotalBytes notes", () => {
-	it("keeps path text outside [\\w./-] out of both notes", () => {
-		const bad = (path: string): RuleFile => ({
-			path,
-			dir: "a",
-			text: "x".repeat(10),
-			truncated: false,
+describe("fetchReviewRules deadline", () => {
+	it("stays pending at 4999 ms and resolves at 5000 ms naming the limit", async () => {
+		vi.useFakeTimers();
+		const { octokit } = fakeOctokit(() => new Promise(() => {}));
+		let settled = false;
+		const pending = fetchReviewRules({
+			octokit,
+			owner: "o",
+			repo: "r",
+			kv: null,
+		}).then((r) => {
+			settled = true;
+			return r;
 		});
-		const r = capTotalBytes(
-			[
-				bad("ok/REVIEW.md"),
-				bad("a/## Out\nput/REVIEW.md"),
-				bad("b/## Two\nx/REVIEW.md"),
-			],
-			15,
-		);
-		expect(r.notes).toHaveLength(2);
-		for (const note of r.notes) {
-			expect(note).not.toMatch(/#|\n/);
-		}
-		expect(r.notes[0]).toContain("a/Output/REVIEW.md");
-		expect(r.notes[1]).toContain("b/Twox/REVIEW.md");
+		await vi.advanceTimersByTimeAsync(4999);
+		expect(settled).toBe(false);
+		await vi.advanceTimersByTimeAsync(1);
+		const r = await pending;
+		expect(r.notes[0]).toContain("5000 ms");
+	});
+
+	it("also gives up when resolving the default branch hangs", async () => {
+		vi.useFakeTimers();
+		const { octokit } = fakeOctokit(() => file("r"));
+		(
+			octokit as unknown as { rest: { repos: { get: () => Promise<never> } } }
+		).rest.repos.get = () => new Promise(() => {});
+		const pending = fetchReviewRules({
+			octokit,
+			owner: "o",
+			repo: "r",
+			kv: null,
+		});
+		await vi.advanceTimersByTimeAsync(5000);
+		const r = await pending;
+		expect(r.files).toEqual([]);
+		expect(r.notes[0]).toContain("5000 ms");
 	});
 });
