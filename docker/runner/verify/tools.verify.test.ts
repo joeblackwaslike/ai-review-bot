@@ -132,6 +132,8 @@ describe("runner image tools", () => {
 	it("has no setuid or setgid files", async () => {
 		const result = await bash(
 			"find / -xdev -perm /6000 -type f -print 2>/dev/null; true",
+			undefined,
+			"root",
 		);
 		expect(result.exitCode, result.stderr).toBe(0);
 		expect(result.stdout.trim()).toBe("");
@@ -139,7 +141,7 @@ describe("runner image tools", () => {
 
 	it("ships none of the privilege tools that util-linux and procps bring along", async () => {
 		const result = await bash(
-			"for c in su runuser nsenter unshare setpriv agetty sulogin sysctl; do command -v $c; done; test ! -e /etc/pam.d; true",
+			"for p in /usr/bin/su /usr/sbin/runuser /usr/bin/nsenter /usr/bin/unshare /usr/bin/setpriv /usr/sbin/agetty /usr/sbin/sulogin /usr/sbin/sysctl /etc/pam.d; do test -e $p && echo $p; done; true",
 		);
 		expect(result.exitCode, result.stderr).toBe(0);
 		expect(result.stdout.trim()).toBe("");
