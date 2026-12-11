@@ -5,6 +5,7 @@ export interface ToolVersions {
 	readonly ripgrep: string;
 	readonly coreutils: string;
 	readonly procps: string;
+	readonly utilLinux: string;
 	readonly uv: string;
 	readonly uvSha256: string;
 	readonly node: string;
@@ -33,6 +34,7 @@ export const TOOL_VERSIONS: ToolVersions = {
 	ripgrep: "14.1.1-1+b4",
 	coreutils: "9.7-3",
 	procps: "2:4.0.4-9",
+	utilLinux: "2.41.5-0+deb13u1",
 	uv: "0.13.12",
 	uvSha256: "0bc2e0afabc7791518b20545e54bc5dec8c401b4063ce4b5060133a73210f8ee",
 	node: "26.14.0",

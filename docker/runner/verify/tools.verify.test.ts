@@ -45,6 +45,17 @@ describe("runner image tools", () => {
 		expect(result.stdout).toMatch(/^\s*\d+\s+\d+\s+\w{3} \w{3}/m);
 	});
 
+	it("provides the util-linux commands the launch wrapper needs", async () => {
+		const result = await bash(
+			"flock --version | head -1; setsid --version | head -1",
+		);
+		expect(result.exitCode, result.stderr).toBe(0);
+		const [flock, setsid] = result.stdout.trim().split("\n");
+		const expected = `util-linux ${upstream(TOOL_VERSIONS.utilLinux)}`;
+		expect(flock).toContain(expected);
+		expect(setsid).toContain(expected);
+	});
+
 	it.each(
 		Object.entries(TOOL_VERSIONS.python),
 	)("provides CPython %s at %s under the opt tree", async (minor, patch) => {

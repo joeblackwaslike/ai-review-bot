@@ -13,6 +13,7 @@ export function runnerBuildArgs(
 		RIPGREP_VERSION: versions.ripgrep,
 		COREUTILS_VERSION: versions.coreutils,
 		PROCPS_VERSION: versions.procps,
+		UTIL_LINUX_VERSION: versions.utilLinux,
 		UV_VERSION: versions.uv,
 		UV_SHA256: versions.uvSha256,
 		NODE_VERSION: versions.node,
