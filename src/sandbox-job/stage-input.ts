@@ -178,7 +178,7 @@ const LoadedLedgerSchema = z.object({
 	reviewIds: z.array(num),
 });
 
-const ReviewRulesSchema = z.object({
+export const ReviewRulesSchema = z.object({
 	files: z
 		.array(
 			z.object({
@@ -201,6 +201,7 @@ const WireRepoOverridesSchema = z.object({
 	minSeverity: z.enum(MIN_SEVERITIES),
 	repoMinSeverity: z.enum(MIN_SEVERITIES).optional(),
 	ignoredKeys: strings,
+	ignorePaths: z.array(text.max(100)).max(50),
 	customPrompt: text.optional(),
 	command: text.optional(),
 	reviewRules: ReviewRulesSchema.optional(),

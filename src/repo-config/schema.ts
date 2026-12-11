@@ -37,6 +37,7 @@ export const RepoConfigSchema = z.object({
 	review: z
 		.object({
 			minSeverity: z.enum(["P3", "P2", "P1"]).optional(),
+			ignorePaths: z.array(z.string().min(3).max(100)).max(50).optional(),
 			customPrompt: z.string().trim().min(1).max(2000).optional(),
 			command: z
 				.string()

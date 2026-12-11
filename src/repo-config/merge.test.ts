@@ -3,6 +3,8 @@ import type { ValueSource } from "../config/env.js";
 import { ConfigSchema } from "../config/schema.js";
 import { SKILL_NAMES } from "../skill-names.js";
 import {
+	ignoredNotice,
+	ignoreMatcher,
 	mergeRepoConfig,
 	repoCoverageNotice,
 	repoIgnoredNotice,
@@ -75,6 +77,7 @@ describe("mergeRepoConfig", () => {
 			extraSensitivePatterns: [],
 			minSeverity: "P2",
 			ignoredKeys: [],
+			ignorePaths: [],
 			customPrompt: undefined,
 			command: undefined,
 		});
@@ -313,6 +316,34 @@ describe("repoIgnoredNotice", () => {
 	it("names one key", () => {
 		expect(repoIgnoredNotice(["review.command"])).toBe(
 			"Repository setting review.command ignored: the deployment environment sets it.",
+		);
+	});
+});
+
+describe("ignorePaths", () => {
+	it("carries the repo globs through the merge, empty when unset", () => {
+		expect(merge(undefined).ignorePaths).toEqual([]);
+		expect(
+			merge({ version: 1, review: { ignorePaths: ["gen/**", "*.snap"] } })
+				.ignorePaths,
+		).toEqual(["gen/**", "*.snap"]);
+	});
+
+	it("matches paths against the globs", () => {
+		const matches = ignoreMatcher(["gen/**", "*.snap"]);
+		expect(matches("gen/a/b.ts")).toBe(true);
+		expect(matches("src/deep/a.snap")).toBe(true);
+		expect(matches("src/a.ts")).toBe(false);
+		expect(ignoreMatcher([])("src/a.ts")).toBe(false);
+	});
+
+	it("words the notice with the count and is null for none", () => {
+		expect(ignoredNotice(0)).toBeNull();
+		expect(ignoredNotice(1)).toBe(
+			"Repository setting review.ignorePaths excluded 1 file from this review.",
+		);
+		expect(ignoredNotice(3)).toBe(
+			"Repository setting review.ignorePaths excluded 3 files from this review.",
 		);
 	});
 });

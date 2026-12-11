@@ -1,5 +1,6 @@
 import type { ValueSource } from "../config/env.js";
 import type { Config } from "../config/schema.js";
+import { compileGlob } from "../reviewer-tools/glob-match.js";
 import { SKILL_NAMES } from "../skill-names.js";
 import type { ReviewRules } from "./review-rules.js";
 import type { RepoConfig } from "./schema.js";
@@ -16,6 +17,7 @@ export interface RepoOverrides {
 	minSeverity: MinSeverity;
 	repoMinSeverity?: MinSeverity;
 	ignoredKeys: string[];
+	ignorePaths: string[];
 	customPrompt?: string;
 	command?: string;
 	reviewRules?: ReviewRules;
@@ -102,6 +104,7 @@ export function mergeRepoConfig(args: {
 		minSeverity,
 		repoMinSeverity,
 		ignoredKeys,
+		ignorePaths: repo?.review?.ignorePaths ?? [],
 		customPrompt:
 			repoMayOverride(sources["review.customPrompt"]) &&
 			repo?.review?.customPrompt?.trim()
@@ -142,4 +145,19 @@ export function repoIgnoredNotice(keys: readonly string[]): string | null {
 /** One fixed-text line for the review body from the notes `fetchReviewRules` built. They name a path and a reason, never file content. */
 export function repoRulesNotice(notes: readonly string[]): string | null {
 	return notes.length === 0 ? null : `Repository rules: ${notes.join("; ")}.`;
+}
+
+/** A matcher over repo-relative paths for the repo's `review.ignorePaths` globs, compiled once. A glob that overflows matches nothing. */
+export function ignoreMatcher(
+	patterns: readonly string[],
+): (path: string) => boolean {
+	const compiled = patterns.map((pattern) => compileGlob(pattern));
+	return (path) =>
+		compiled.some((glob) => "matches" in glob && glob.matches(path));
+}
+
+/** One fixed-text line for the review body with the count of files `review.ignorePaths` excluded. */
+export function ignoredNotice(count: number): string | null {
+	if (count <= 0) return null;
+	return `Repository setting review.ignorePaths excluded ${count} ${count === 1 ? "file" : "files"} from this review.`;
 }

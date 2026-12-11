@@ -276,6 +276,46 @@ describe("maybeSubmitReview", () => {
 			);
 		});
 
+		it("passes the PR's changed paths to the rules fetch", async () => {
+			const paginate = vi.fn(async () => [
+				{ filename: "a/b.ts" },
+				{ filename: "c.ts" },
+			]);
+			const octokit = {
+				request: vi.fn().mockResolvedValue({ data: {} }),
+				paginate,
+			};
+			const app = {
+				getInstallationOctokit: vi.fn().mockResolvedValue(octokit),
+			} as never;
+
+			await maybeSubmitReview({ app, ...baseArgs });
+
+			expect(mockFetchReviewRules).toHaveBeenCalledWith(
+				expect.objectContaining({ changedPaths: ["a/b.ts", "c.ts"] }),
+			);
+		});
+
+		it("falls back to the root REVIEW.md when the file list cannot be read", async () => {
+			vi.spyOn(console, "warn").mockImplementation(() => {});
+			const octokit = {
+				request: vi.fn().mockResolvedValue({ data: {} }),
+				paginate: vi.fn(async () => {
+					throw new Error("boom");
+				}),
+			};
+			const app = {
+				getInstallationOctokit: vi.fn().mockResolvedValue(octokit),
+			} as never;
+
+			await maybeSubmitReview({ app, ...baseArgs });
+
+			expect(mockFetchReviewRules).toHaveBeenCalledWith(
+				expect.objectContaining({ changedPaths: undefined }),
+			);
+			expect(mockBuildReview).toHaveBeenCalledTimes(1);
+		});
+
 		it("passes deployment review.disabledSkills into buildReview as disabled, not as repo-sourced", async () => {
 			deploymentDisabledSkills.value = ["comment-analyzer"];
 			try {
@@ -2563,7 +2603,7 @@ describe("runScheduledReview", () => {
 			metadata: DEFAULT_METADATA,
 		});
 		mockScheduleReview.mockClear();
-		const paginate = vi.fn(async () => [
+		const paginate = vi.fn(async (_route: string) => [
 			{ user: { login: "coderabbitai[bot]" }, commit_id: "OLDER" },
 		]);
 		const request = vi.fn(async (route: string) => {
@@ -2597,7 +2637,9 @@ describe("runScheduledReview", () => {
 		);
 
 		expect(result).toEqual({ status: "reviewed" });
-		expect(paginate).not.toHaveBeenCalled();
+		expect(
+			paginate.mock.calls.some(([route]) => route.endsWith("/reviews")),
+		).toBe(false);
 		expect(
 			request.mock.calls.some(([route]) => route.includes("/search/issues")),
 		).toBe(false);

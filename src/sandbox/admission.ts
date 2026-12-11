@@ -2,7 +2,7 @@ import type { AppConfig } from "../config.js";
 import { lookupPrice, normalizeModelId, type PriceTable } from "../pricing.js";
 import { PR_FILE_LIST_CAP } from "../prompt.js";
 import type { ProviderName } from "../providers/names.js";
-import type { RepoOverrides } from "../repo-config/merge.js";
+import { ignoreMatcher, type RepoOverrides } from "../repo-config/merge.js";
 import {
 	buildValidLinesByPath,
 	type PullFile,
@@ -70,7 +70,10 @@ export interface PrepareOptions {
 		| "tier2Enabled"
 		| "feedbackEnabled"
 	>;
-	loadOverrides(): Promise<{ overrides?: RepoOverrides; note?: string }>;
+	loadOverrides(changedPaths?: readonly string[]): Promise<{
+		overrides?: RepoOverrides;
+		note?: string;
+	}>;
 	jobBudgetMs: number;
 	root: string;
 	requestStartedAtMs?: number;
@@ -246,9 +249,6 @@ export function createPrepare(options: PrepareOptions) {
 		});
 		if (!trusted) return diffOnly("untrusted");
 
-		const { overrides } = await options.loadOverrides();
-		if (overrides?.reviewerDisabled) return diffOnly("reviewer_disabled");
-
 		const reviews = await octokit.paginate<PullRequestReview>(
 			"GET /repos/{owner}/{repo}/pulls/{pull_number}/reviews",
 			{ owner, repo, pull_number: pullNumber },
@@ -275,7 +275,15 @@ export function createPrepare(options: PrepareOptions) {
 		)
 			return diffOnly("already_reviewed");
 
-		const files = await loadFiles(octokit, message);
+		const listedFiles = await loadFiles(octokit, message);
+		const { overrides } = await options.loadOverrides(
+			listedFiles.map((file) => file.filename),
+		);
+		if (overrides?.reviewerDisabled) return diffOnly("reviewer_disabled");
+		const isIgnored = ignoreMatcher(overrides?.ignorePaths ?? []);
+		const files = listedFiles.filter((file) => !isIgnored(file.filename));
+		if (listedFiles.length > 0 && files.length === 0)
+			return diffOnly("all_files_ignored");
 		const labels = pr.labels?.map((label) => label.name) ?? [];
 		const route = routeForReview(
 			{
@@ -346,7 +354,8 @@ export function createPrepare(options: PrepareOptions) {
 			files,
 			scopedFiles: files,
 			fileListComplete:
-				files.length >= pr.changed_files && files.length < PR_FILE_LIST_CAP,
+				listedFiles.length >= pr.changed_files &&
+				listedFiles.length < PR_FILE_LIST_CAP,
 			priorBotReviews,
 			priorOwnReview,
 			hasOwnReview: ownReviews.length > 0,

@@ -32,6 +32,7 @@ export const stageSource: AgentStageSource = {
 		extraSensitivePatterns: [],
 		minSeverity: "P2",
 		ignoredKeys: [],
+		ignorePaths: [],
 		repoMinSeverity: undefined,
 		command: undefined,
 		reviewRules: {

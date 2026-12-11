@@ -493,6 +493,33 @@ async function hasExistingComment(
 	return false;
 }
 
+/** The PR's changed file paths, which pick the subdirectory `REVIEW.md` files to read. `undefined` when the list cannot be read, so the review falls back to the root file. */
+async function listChangedPaths(
+	octokit: Pick<Octokit, "paginate">,
+	owner: string,
+	repo: string,
+	pullNumber: number,
+): Promise<string[] | undefined> {
+	try {
+		const files = await octokit.paginate(
+			"GET /repos/{owner}/{repo}/pulls/{pull_number}/files",
+			{ owner, repo, pull_number: pullNumber, per_page: 100 },
+		);
+		return files.map((file) => file.filename);
+	} catch (err) {
+		console.warn(
+			"changed file list unavailable; reading only the root REVIEW.md",
+			{
+				owner,
+				repo,
+				pullNumber,
+				error: err instanceof Error ? err.name : "Error",
+			},
+		);
+		return undefined;
+	}
+}
+
 async function loadRepoOverrides(args: {
 	octokit: RepoConfigOctokit;
 	owner: string;
@@ -958,6 +985,7 @@ export async function maybeSubmitReview(args: {
 		owner,
 		repo,
 		reviewer: config.reviewer,
+		changedPaths: await listChangedPaths(octokit, owner, repo, pullNumber),
 	});
 	if (repoOverrides?.reviewerDisabled) {
 		console.log("review skipped: disabled by the repository's override file", {
@@ -1240,12 +1268,13 @@ export async function runScheduledReview(
 			config,
 			message,
 			kv,
-			loadOverrides: () =>
+			loadOverrides: (changedPaths) =>
 				loadRepoOverrides({
 					octokit,
 					owner: message.owner,
 					repo: message.repo,
 					reviewer: config.reviewer,
+					changedPaths,
 				}),
 			diffOnly: async () => {
 				fallbackStatus = (await diffOnly()).status;

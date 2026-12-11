@@ -56,6 +56,7 @@ interface World {
 	overrides?: Record<string, unknown>;
 	config?: Record<string, unknown>;
 	files?: unknown[];
+	seenPaths?: readonly string[];
 }
 
 function prepareFor(world: World) {
@@ -87,7 +88,10 @@ function prepareFor(world: World) {
 	const prepare = createPrepare({
 		octokit: octokit as never,
 		config: { ...config, ...world.config },
-		loadOverrides: async () => ({ overrides: world.overrides as never }),
+		loadOverrides: async (changedPaths) => {
+			world.seenPaths = changedPaths;
+			return { overrides: world.overrides as never };
+		},
 		jobBudgetMs: 420_000,
 		root: "/vercel/sandbox/rb",
 	});
@@ -285,6 +289,57 @@ describe("sandbox admission", () => {
 		await expect(prepare(message)).resolves.toEqual({
 			kind: "diff-only",
 			reason: "reviewer_disabled",
+		});
+	});
+
+	it("hands the PR's changed paths to the override loader", async () => {
+		const world: World = {
+			permission: writer,
+			files: [
+				{ filename: "src/a.ts", status: "modified", patch: PATCH },
+				{ filename: "svc/b.ts", status: "modified", patch: PATCH },
+			],
+		};
+		await prepareFor(world).prepare(message);
+		expect(world.seenPaths).toEqual(["src/a.ts", "svc/b.ts"]);
+	});
+
+	it("drops files that match review.ignorePaths from the stage", async () => {
+		const { prepare } = prepareFor({
+			permission: writer,
+			files: [
+				{ filename: "src/a.ts", status: "modified", patch: PATCH },
+				{ filename: "gen/b.ts", status: "modified", patch: PATCH },
+			],
+			overrides: {
+				reviewerDisabled: false,
+				disabledSkills: new Set(),
+				repoDisabledSkills: new Set(),
+				extraSensitivePatterns: [],
+				minSeverity: "P3",
+				ignoredKeys: [],
+				ignorePaths: ["gen/**"],
+			},
+		});
+		const result = await prepare(message);
+		if (result.kind !== "ready") throw new Error(result.kind);
+		expect(result.run.trustedDiff.files).toEqual(["src/a.ts"]);
+	});
+
+	it("goes diff-only when every file matches review.ignorePaths", async () => {
+		const { prepare } = prepareFor({
+			permission: writer,
+			overrides: {
+				reviewerDisabled: false,
+				disabledSkills: new Set(),
+				repoDisabledSkills: new Set(),
+				extraSensitivePatterns: [],
+				ignorePaths: ["src/**"],
+			},
+		});
+		await expect(prepare(message)).resolves.toEqual({
+			kind: "diff-only",
+			reason: "all_files_ignored",
 		});
 	});
 
