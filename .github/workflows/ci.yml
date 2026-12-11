@@ -36,6 +36,9 @@ jobs:
       - name: Lint
         run: pnpm lint
 
+      - name: Docs build
+        run: pnpm docs:build
+
       - name: Pack smoke
         run: bash scripts/pack-smoke.sh
 

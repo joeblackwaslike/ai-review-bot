@@ -130,7 +130,7 @@ Self-scored 1–10 gates, publishing unvetted suggestions on reflection failure,
 - `src/auth.ts` (subscription/OAuth) is never imported from webhook, verifier or tools modules. They take resolved auth from the caller, and hosted uses API keys only.
 - Budget under 800s: one invocation deadline with a reserve. About 60s for fetch, triage and sandbox boot in parallel; agents 450s; verifier 90s with bounded concurrency; summary and post 100s including posting retries; 100s reserve. E1 ships before any hosted verification.
 - Every behavior change gets a failing test first (TDD). Every precision change gets a replay metric before/after. Fixture claims are small-sample (about 234 claims, about 71 rejected), so results are directional.
-- The two-independent-opinions pitch holds: finders stay independent, and the verifier can only drop findings, never add or rewrite them. The review body shows "N dropped by the <other vendor> verifier". `VERIFY_ENABLED` toggles it per bot.
+- The two-independent-opinions pitch holds: finders stay independent, and the verifier can only drop findings, never add or rewrite them. The review body shows `N dropped by the <other vendor> verifier`. `VERIFY_ENABLED` toggles it per bot.
 
 ## Phases and stories
 

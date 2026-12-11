@@ -1,11 +1,12 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { isEntryFile } from "./f1-runbooks.js";
 
 const skill = readFileSync("skills/f0-runbook-reviewer.md", "utf8");
 const opsDir = "docs/review-ontology/operations";
 
 const ids = readdirSync(opsDir)
-	.filter((f) => f.endsWith(".md") && f !== "_template.md")
+	.filter(isEntryFile)
 	.flatMap((f) =>
 		[
 			...readFileSync(`${opsDir}/${f}`, "utf8").matchAll(/^## ([A-Z]+-\d+):/gm),

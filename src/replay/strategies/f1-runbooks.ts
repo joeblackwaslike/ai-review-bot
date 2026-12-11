@@ -49,11 +49,17 @@ export function parseEntries(markdown: string): Map<string, string> {
 	return entries;
 }
 
-/** Loads every operation entry from the operations directory, skipping the template. */
+const NOT_ENTRIES = new Set(["_template.md", "index.md"]);
+
+/** True for a Markdown file in the operations directory that holds operation entries. */
+export const isEntryFile = (file: string): boolean =>
+	file.endsWith(".md") && !NOT_ENTRIES.has(file);
+
+/** Loads every operation entry from the operations directory, skipping the template and the docs index. */
 export function loadEntries(dir: string = DEFAULT_DIR): Map<string, string> {
 	const entries = new Map<string, string>();
 	for (const file of readdirSync(dir).sort()) {
-		if (!file.endsWith(".md") || file === "_template.md") continue;
+		if (!isEntryFile(file)) continue;
 		for (const [id, text] of parseEntries(
 			readFileSync(join(dir, file), "utf8"),
 		)) {
@@ -71,7 +77,7 @@ export function loadEntries(dir: string = DEFAULT_DIR): Map<string, string> {
 export function entriesHash(dir: string = DEFAULT_DIR): string {
 	const hash = createHash("sha256");
 	for (const file of readdirSync(dir).sort()) {
-		if (!file.endsWith(".md") || file === "_template.md") continue;
+		if (!isEntryFile(file)) continue;
 		hash.update(readFileSync(join(dir, file), "utf8"));
 	}
 	return hash.digest("hex");
