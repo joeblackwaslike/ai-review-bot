@@ -10,11 +10,11 @@ import { isControlChar, safePath } from "./safe-text.js";
 
 export const RULES_FILE = "REVIEW.md";
 const ROOT_MAX_BYTES = 20_000;
-const SUB_MAX_BYTES = 8_000;
+const SUB_MAX_BYTES = 8000;
 const TOTAL_MAX_BYTES = 32_000;
-const DEFAULT_DEADLINE_MS = 5_000;
+const DEFAULT_DEADLINE_MS = 5000;
 const CACHE_TTL_SECONDS = 600;
-const MAX_PATHS = 3_000;
+const MAX_PATHS = 3000;
 const MAX_DIRS = 20;
 const MAX_DIR_CHARS = 200;
 const FETCH_CONCURRENCY = 5;
@@ -130,18 +130,22 @@ const plural = (count: number, one: string, many: string): string =>
 
 function rootNote(failure: Failure): string {
 	switch (failure) {
-		case "oversize":
+		case "oversize": {
 			return `${RULES_FILE} is larger than ${ROOT_MAX_BYTES} bytes and was skipped`;
-		case "encoding":
+		}
+		case "encoding": {
 			return `${RULES_FILE} is not valid UTF-8 and was skipped`;
-		case "not-file":
+		}
+		case "not-file": {
 			return `${RULES_FILE} is not a regular file and was skipped`;
-		default:
+		}
+		default: {
 			return `${RULES_FILE} could not be read`;
+		}
 	}
 }
 
-const SUBDIRECTORY_REASONS: ReadonlyArray<readonly [Failure, string]> = [
+const SUBDIRECTORY_REASONS: readonly (readonly [Failure, string])[] = [
 	["oversize", `larger than ${SUB_MAX_BYTES} bytes and skipped`],
 	["encoding", "not valid UTF-8 and skipped"],
 	["not-file", "not a regular file and skipped"],

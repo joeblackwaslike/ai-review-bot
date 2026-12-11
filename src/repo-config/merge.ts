@@ -128,7 +128,7 @@ export function repoCoverageNotice(
 	overrides: Pick<RepoOverrides, "repoDisabledSkills" | "repoMinSeverity">,
 ): string | null {
 	const parts: string[] = [];
-	if (overrides.repoDisabledSkills.size) {
+	if (overrides.repoDisabledSkills.size > 0) {
 		const names = [...overrides.repoDisabledSkills].sort().join(", ");
 		parts.push(`skills ${names} disabled`);
 	}
@@ -161,7 +161,7 @@ export function ignoreMatcher(patterns: readonly string[]): {
 } {
 	let budget = MAX_LIST_ALTERNATIVES;
 	let rejected = 0;
-	const matchers: Array<(path: string) => boolean> = [];
+	const matchers: ((path: string) => boolean)[] = [];
 	for (const pattern of patterns) {
 		const compiled = compileGlob(
 			pattern.endsWith("/") ? `${pattern}**` : pattern,

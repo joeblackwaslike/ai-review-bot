@@ -71,7 +71,7 @@ function secretDocRows(): {
 	});
 }
 
-const cell = (text: string): string => text.replaceAll("|", "\\|");
+const cell = (text: string): string => text.replaceAll("|", String.raw`\|`);
 
 export function renderConfigSection(): string {
 	const lines = [

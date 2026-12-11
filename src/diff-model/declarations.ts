@@ -85,7 +85,7 @@ function family(filename: string): string {
 function value(line: string, name: string): string {
 	const text = line.trim();
 	const equals = text.indexOf("=");
-	return equals >= 0
+	return equals !== -1
 		? text.slice(equals + 1)
 		: text.slice(text.indexOf(name) + name.length);
 }

@@ -353,7 +353,7 @@ export async function searchAll(
 		if (
 			outcome.status === 2 &&
 			noMatches &&
-			/No files were searched/.test(message)
+			message.includes("No files were searched")
 		) {
 			notes.push(
 				input.glob === undefined

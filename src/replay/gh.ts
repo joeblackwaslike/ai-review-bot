@@ -49,7 +49,7 @@ export function mergePages(pages: unknown[]): unknown {
 			);
 		}
 	}
-	return rest.length || first ? merged : null;
+	return rest.length > 0 || first ? merged : null;
 }
 
 export function ghCli(): GhClient {

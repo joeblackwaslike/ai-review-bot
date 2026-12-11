@@ -170,7 +170,7 @@ export function extractRuns(
 	let hunk = 0;
 	let awaiting: Run[] = [];
 	const flush = (after?: string) => {
-		if (del.length) {
+		if (del.length > 0) {
 			deleted.push({
 				index: -1,
 				filename,
@@ -185,7 +185,7 @@ export function extractRuns(
 				used: del.map(() => false),
 			});
 		}
-		if (add.length) {
+		if (add.length > 0) {
 			added.push({
 				index: -1,
 				filename,
@@ -208,17 +208,17 @@ export function extractRuns(
 	for (const line of patch.split("\n")) {
 		if (line.startsWith("\\")) continue;
 		if (line.startsWith("-")) {
-			if (add.length) {
+			if (add.length > 0) {
 				const first = added.length;
 				flush(line.slice(1));
 				awaiting.push(...added.slice(first));
 			}
-			if (!del.length) delStart = oldLine;
+			if (del.length === 0) delStart = oldLine;
 			del.push(normalize(line.slice(1)));
 			delRaw.push(line.slice(1));
 			oldLine++;
 		} else if (line.startsWith("+")) {
-			if (!add.length) addStart = newLine;
+			if (add.length === 0) addStart = newLine;
 			add.push(normalize(line.slice(1)));
 			addRaw.push(line.slice(1));
 			newLine++;
@@ -464,7 +464,7 @@ export function extractContextRuns(
 	let newLine = 0;
 	let hunk = 0;
 	const flush = () => {
-		if (raw.length) {
+		if (raw.length > 0) {
 			runs.push({
 				index: -1,
 				filename,
@@ -497,7 +497,7 @@ export function extractContextRuns(
 				hunk++;
 				newLine = Number(header[2]);
 			} else {
-				if (!raw.length) start = newLine;
+				if (raw.length === 0) start = newLine;
 				raw.push(line.slice(1));
 				newLine++;
 			}

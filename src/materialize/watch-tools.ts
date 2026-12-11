@@ -112,7 +112,7 @@ export function watchToolOpener(
 					}, timeoutMs);
 				});
 				const result = await Promise.race([
-					Promise.allSettled([...inFlight]),
+					Promise.allSettled(inFlight),
 					timedOut,
 				]);
 				clearTimeout(timer);

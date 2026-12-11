@@ -212,7 +212,7 @@ export function attributeProviderForComment(
 		const reviewer = reviewers[id];
 		const slug = reviewer?.appSlug;
 		if (!slug) continue;
-		const escaped = slug.replaceAll(/[.*+?^${}()|[\]\\]/g, "\\$&");
+		const escaped = slug.replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
 		if (new RegExp(`(?:^|[^a-z0-9-])${escaped}(?![a-z0-9-])`, "i").test(body)) {
 			mentioned.add(id);
 		}

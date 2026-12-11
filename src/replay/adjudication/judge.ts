@@ -86,7 +86,7 @@ const HASH_SAMPLE: JudgeInput = {
 		title: "sample title",
 		body: "sample body",
 	},
-	diffEvidence: "x".repeat(20000),
+	diffEvidence: "x".repeat(20_000),
 };
 
 /**

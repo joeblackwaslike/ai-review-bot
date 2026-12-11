@@ -108,7 +108,7 @@ const EXPRESSION_KEYWORDS = new Set([
 function extension(filename: string): string {
 	const name = filename.split("/").pop() ?? filename;
 	const dot = name.lastIndexOf(".");
-	return dot < 0 ? "" : name.slice(dot + 1).toLowerCase();
+	return dot === -1 ? "" : name.slice(dot + 1).toLowerCase();
 }
 
 function slashIsDivision(last: string, word: string): boolean {
@@ -137,7 +137,7 @@ function lineHasRegexAmbiguity(line: string): boolean {
 			if (next === "/") return false;
 			if (next === "*") {
 				const close = line.indexOf("*/", i + 2);
-				if (close < 0) return true;
+				if (close === -1) return true;
 				i = close + 1;
 			} else if (!slashIsDivision(last, word)) {
 				return true;
@@ -219,7 +219,7 @@ export function relativeIndent(
 		if (/^[ ]*\t/.test(line)) return null;
 		indents.push(lead.length);
 	}
-	const base = indents.length ? Math.min(...indents) : 0;
+	const base = indents.length > 0 ? Math.min(...indents) : 0;
 	return {
 		base,
 		shape: lines.map((line) =>

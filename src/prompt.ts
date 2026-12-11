@@ -46,11 +46,11 @@ export interface PromptContext {
 	 * scope-aware header — used on INCREMENTAL passes to tell agents they are
 	 * seeing only a subset of the PR's files. */
 	diffScope?: string | undefined;
-	files: Array<{
+	files: {
 		filename: string;
 		status: string;
 		patch?: string | undefined;
-	}>;
+	}[];
 	/** PR-wide budget for the numbered diff text (`packDiff`); defaults to
 	 * `DEFAULT_DIFF_BUDGET_CHARS`. */
 	diffBudgetChars?: number | undefined;
@@ -64,7 +64,7 @@ export interface PromptContext {
 	 * list the inline comments, so agents could not see what they had already
 	 * said and refiled it round after round. */
 	priorOwnFindings?:
-		| Array<{
+		| {
 				/** Stable short id the finder may cite in a `relation`. */
 				shortId?: string | undefined;
 				path: string | null;
@@ -74,7 +74,7 @@ export interface PromptContext {
 				status: string;
 				decidedBy?: string | null | undefined;
 				reason?: string | null | undefined;
-		  }>
+		  }[]
 		| undefined;
 }
 
@@ -106,7 +106,7 @@ const RULES_INTRO =
 function isPlainRuleChar(char: string): boolean {
 	if (char === "\n" || char === "\t") return true;
 	const code = char.charCodeAt(0);
-	return !isControlChar(char) && code !== 0x2028 && code !== 0x2029;
+	return !isControlChar(char) && code !== 0x20_28 && code !== 0x20_29;
 }
 
 const FORMAT_CHAR = /^\p{Cf}$/u;
@@ -117,7 +117,7 @@ function neutralizeSetext(text: string): string {
 	return lines
 		.map((line, i) =>
 			i > 0 && (lines[i - 1] ?? "").trim() !== "" && SETEXT_UNDERLINE.test(line)
-				? line.replaceAll(/[=-]/g, "\\$&")
+				? line.replaceAll(/[=-]/g, String.raw`\$&`)
 				: line,
 		)
 		.join("\n");
@@ -199,13 +199,13 @@ export const PR_FILE_LIST_CAP = 3000;
  * included, so a PR at the budget edge is judged by the prompt it gets. Only
  * such input clears a pending skill. */
 export function wholePrInputComplete(
-	files: ReadonlyArray<{
+	files: readonly {
 		filename: string;
 		status: string;
 		patch?: string | undefined;
 		additions?: number | undefined;
 		deletions?: number | undefined;
-	}>,
+	}[],
 	changedFiles: number,
 	budgetChars: number = DEFAULT_DIFF_BUDGET_CHARS,
 ): boolean {
@@ -317,7 +317,7 @@ export interface AuditContext {
 	repo: string;
 	ref: string;
 	extraInstructions: string;
-	files: Array<{ path: string; content: string }>;
+	files: { path: string; content: string }[];
 	/** Computed notes placed after the repo context. */
 	diffModelSection?: string;
 }

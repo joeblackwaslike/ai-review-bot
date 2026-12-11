@@ -70,7 +70,8 @@ function changesSince(
 	const records = nameStatusSince(runGit, from);
 	const renames = new Map<string, string>();
 	for (const r of records) {
-		if (r.code[0] === "R" && r.oldPath !== null) renames.set(r.oldPath, r.path);
+		if (r.code.startsWith("R") && r.oldPath !== null)
+			renames.set(r.oldPath, r.path);
 	}
 	return { paths: records.map((r) => r.path), renames };
 }

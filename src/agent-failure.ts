@@ -97,7 +97,7 @@ function classifyApiStatus(
 /** Classify a thrown agent error per the spec's precedence table. Pure. */
 export function classifyAgentError(err: unknown): AgentFailure {
 	const wasRetry = RetryError.isInstance(err);
-	const cur: unknown = wasRetry ? (err as RetryError).lastError : err;
+	const cur: unknown = wasRetry ? err.lastError : err;
 
 	let noObject: NoObjectGeneratedError | undefined;
 	let apiCall: APICallError | undefined;
@@ -192,9 +192,7 @@ export function usageFromError(err: unknown): ErrorUsage | undefined {
 }
 
 function sdkUsageFromError(err: unknown): ErrorUsage | undefined {
-	let probe: unknown = RetryError.isInstance(err)
-		? (err as RetryError).lastError
-		: err;
+	let probe: unknown = RetryError.isInstance(err) ? err.lastError : err;
 	for (let i = 0; i <= MAX_CAUSE_DEPTH && probe != null; i++) {
 		if (NoObjectGeneratedError.isInstance(probe)) {
 			const { inputTokens, outputTokens, inputTokenDetails } =

@@ -163,7 +163,7 @@ function compileDependenciesAreSafe(pyproject: string): boolean {
 }
 
 function escapeSparse(path: string): string {
-	return path.replaceAll(/[\\*?[\]]/g, "\\$&");
+	return path.replaceAll(/[\\*?[\]]/g, String.raw`\$&`);
 }
 
 function envkeyOf(parts: (string | Buffer)[]): string {
@@ -181,8 +181,7 @@ function escapesProject(literal: string): boolean {
 	const path = literal.trim().replaceAll("\\", "/");
 	if (path.startsWith("/") || /^[A-Za-z]:/.test(path)) return true;
 	return (
-		posix.normalize(path).startsWith("..") ||
-		path.split("/").some((segment) => segment === "..")
+		posix.normalize(path).startsWith("..") || path.split("/").includes("..")
 	);
 }
 
@@ -623,7 +622,10 @@ async function buildUv(
 			};
 		} catch (error) {
 			if (!(error instanceof ToolError)) throw error;
-			if (allExtras && CONFLICT_RE.test(error.stderr)) {
+			if (
+				allExtras &&
+				error.stderr.includes("incompatible with the declared conflicts")
+			) {
 				allExtras = false;
 				continue;
 			}

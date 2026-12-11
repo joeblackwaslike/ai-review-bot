@@ -89,7 +89,7 @@ export function rewriteMarkdown(
 export function neutralizeEvidenceMarkup(text: string): string {
 	let bounded = text.slice(0, MAX_EVIDENCE_INPUT);
 	const last = bounded.charCodeAt(bounded.length - 1);
-	if (text.length > MAX_EVIDENCE_INPUT && last >= 0xd800 && last <= 0xdbff) {
+	if (text.length > MAX_EVIDENCE_INPUT && last >= 0xd8_00 && last <= 0xdb_ff) {
 		bounded = bounded.slice(0, -1);
 	}
 	bounded = bounded.replaceAll(/\p{Cf}/gu, "");
@@ -101,5 +101,5 @@ export function neutralizeEvidenceMarkup(text: string): string {
 		.replaceAll(BARE_URL, (url) => (isGithub(url) ? url : "(link removed)"))
 		.replaceAll("&", "&amp;")
 		.replaceAll("<", "&lt;")
-		.replaceAll(/(?<!&amp;)#(?=\d)/g, "#\u200b");
+		.replaceAll(/(?<!&amp;)#(?=\d)/g, "#\u200B");
 }

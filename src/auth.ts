@@ -297,7 +297,7 @@ export function makeAnthropicOAuthFetch(
 	token: string,
 	baseFetch: typeof fetch = fetch,
 ): typeof fetch {
-	return (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+	return async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
 		const headers = new Headers(init?.headers);
 		headers.delete("x-api-key");
 		headers.set("authorization", `Bearer ${token}`);
@@ -318,7 +318,7 @@ export function makeAnthropicOAuthFetch(
 			headers,
 			...(body === undefined ? {} : { body }),
 		});
-	}) as typeof fetch;
+	};
 }
 
 /**
@@ -379,7 +379,7 @@ export function makeCodexFetch(
 	accountId: string,
 	baseFetch: typeof fetch = fetch,
 ): typeof fetch {
-	return (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+	return async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
 		const headers = new Headers(init?.headers);
 		headers.set("chatgpt-account-id", accountId);
 		headers.set("originator", "codex_cli_rs");
@@ -488,7 +488,7 @@ export function makeCodexFetch(
 				headers,
 			});
 		}
-	}) as typeof fetch;
+	};
 }
 
 // --- Token refresh ---

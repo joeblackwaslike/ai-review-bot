@@ -269,10 +269,10 @@ function shouldRunArchitectReview(ctx: Tier2Context): string | null {
 
 // ── Public API ───────────────────────────────────────────────────────────────
 
-export const TIER2_DETECTORS: Array<{
+export const TIER2_DETECTORS: {
 	skillPath: string;
 	detect: (ctx: Tier2Context) => string | null;
-}> = [
+}[] = [
 	{ skillPath: "type-design-analyzer.md", detect: shouldRunTypeDesign },
 	{ skillPath: "comment-analyzer.md", detect: shouldRunCommentAnalyzer },
 	{ skillPath: "security-auditor.md", detect: shouldRunSecurityAuditor },

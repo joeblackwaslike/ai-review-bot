@@ -8,7 +8,7 @@ export interface BudgetLimits {
 
 const DEFAULT_LIMITS: BudgetLimits = {
 	tokens: 200_000,
-	candidates: 5_000,
+	candidates: 5000,
 	cells: 16_000_000,
 	extensions: 50_000,
 };

@@ -75,7 +75,7 @@ function citesEarlierCommit(f: ReplayFixture, c: PostedClaim): boolean {
 	const shas = f.rounds
 		.filter((r) => r.index < c.roundIndex)
 		.flatMap((r) => r.commitsSince.map((m) => m.sha.toLowerCase()));
-	if (!shas.length) return false;
+	if (shas.length === 0) return false;
 	return thread.replies
 		.filter((r) => r.author === f.author)
 		.flatMap((r) => r.body.toLowerCase().split(/(?<=[.!?;])\s+/))

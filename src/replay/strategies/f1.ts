@@ -144,7 +144,7 @@ export async function triage(
 		...new Set(call.object.operations.flatMap((o) => o.split(/[\s,]+/))),
 	].filter(Boolean);
 	const unknown = returned.filter((id) => !entries.has(id));
-	if (unknown.length)
+	if (unknown.length > 0)
 		console.warn("f1: triage returned unknown ids", {
 			fixture: fixtureId,
 			unknown,
@@ -182,7 +182,7 @@ export const strategyF1: ReviewStrategy = {
 			: {};
 		const label = picked.failed
 			? "failed"
-			: picked.ids.length
+			: picked.ids.length > 0
 				? picked.ids.join(",")
 				: "none";
 		const result = await runSpendMatched(

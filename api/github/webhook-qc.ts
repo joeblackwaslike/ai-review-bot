@@ -55,7 +55,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 		app.webhooks
 			.verifyAndReceive({
 				id: deliveryId,
-				name: eventName as WebhookEventName,
+				name: eventName,
 				signature,
 				payload,
 			})

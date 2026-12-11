@@ -58,7 +58,7 @@ export const SENSITIVE_DIRS = new Set([
 ]);
 const SOURCE_NAME =
 	/\.(ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|kt|rb|swift|md|rst)$/;
-const SENSITIVE_DIR_PAIRS: ReadonlyArray<readonly [string, string]> = [
+const SENSITIVE_DIR_PAIRS: readonly (readonly [string, string])[] = [
 	[".config", "gcloud"],
 	[".config", "gh"],
 ];
@@ -105,7 +105,7 @@ function nameIsSensitive(name: string, parent: string | undefined): boolean {
 	if (name.includes(".tfstate")) return true;
 	if (SENSITIVE_EXTENSIONS.some((ext) => name.endsWith(ext))) return true;
 	if (GPG_NAME.test(name)) return true;
-	if (SERVICE_ACCOUNT.test(name)) return !SCHEMA_JSON.test(name);
+	if (SERVICE_ACCOUNT.test(name)) return !name.endsWith(".schema.json");
 	if (parent === ".cargo" && name.startsWith("credentials")) return true;
 	return parent === ".gem" && name === "credentials";
 }

@@ -53,7 +53,7 @@ export function scoreChain(args: {
 		provider: fixtureFamily(args.fx.fixture),
 		recycling: later > 0 ? recycled / later : null,
 		convergenceRound:
-			complete && firstEmpty >= 0 ? firstEmpty : args.plannedRounds,
+			complete && firstEmpty !== -1 ? firstEmpty : args.plannedRounds,
 		complete,
 		recall: scorePr({ ...args, cache: { get: () => undefined } }).recall,
 	};

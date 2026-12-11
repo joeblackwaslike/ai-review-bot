@@ -21,18 +21,18 @@ interface ThreadsQueryResponse {
 	repository: {
 		pullRequest: {
 			reviewThreads: {
-				nodes: Array<{
+				nodes: {
 					id: string;
 					isResolved: boolean;
 					path: string;
 					comments: {
-						nodes: Array<{
+						nodes: {
 							body: string;
 							author: { __typename: string; login: string } | null;
 							pullRequestReview: { body: string } | null;
-						}>;
+						}[];
 					};
-				}>;
+				}[];
 				pageInfo: { hasNextPage: boolean; endCursor: string | null };
 			};
 		};

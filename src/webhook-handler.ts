@@ -93,7 +93,7 @@ export function createReviewerWebhookHandler(fixedId?: ReviewerId) {
 			app.webhooks
 				.verifyAndReceive({
 					id: deliveryId,
-					name: eventName as never,
+					name: eventName,
 					signature,
 					payload,
 				})

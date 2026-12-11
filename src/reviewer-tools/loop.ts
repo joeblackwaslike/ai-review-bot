@@ -20,7 +20,7 @@ const MIN_FINAL_STEP_MS = 15_000;
 export const MAX_STEPS = 12;
 const MIN_TOOL_WINDOW_MS = 30_000;
 const MIN_TOOL_STEP_MS = 15_000;
-const RETRY_DELAY_MS = 1_500;
+const RETRY_DELAY_MS = 1500;
 
 export type ExhaustedReason = "deadline" | "steps" | "calls";
 
@@ -149,7 +149,7 @@ function isToolErrorResult(out: unknown): boolean {
 	if (typeof out !== "string") return false;
 	const start = out.indexOf("\n");
 	const end = out.lastIndexOf("\n");
-	if (start < 0 || end <= start) return false;
+	if (start === -1 || end <= start) return false;
 	try {
 		const parsed: unknown = JSON.parse(out.slice(start + 1, end));
 		return (
@@ -233,7 +233,7 @@ export async function runToolAgent(
 	const callIds: string[] = [];
 	let completed = 0;
 	let stepStart = now();
-	let spans: Array<{ start: number; end: number }> = [];
+	let spans: { start: number; end: number }[] = [];
 	let stepTimeoutMs = FINAL_RESERVE_MS;
 	let stepTimedOut = false;
 	let stepController = new AbortController();
@@ -353,10 +353,11 @@ export async function runToolAgent(
 			onStepFinish: (step) => {
 				if (closed) return;
 				const total = now() - stepStart;
-				const tool = spans.length
-					? Math.max(...spans.map((s) => s.end)) -
-						Math.min(...spans.map((s) => s.start))
-					: 0;
+				const tool =
+					spans.length > 0
+						? Math.max(...spans.map((s) => s.end)) -
+							Math.min(...spans.map((s) => s.start))
+						: 0;
 				toolMs.push(tool);
 				modelMs.push(Math.max(0, total - tool));
 				completed += 1;
@@ -421,7 +422,7 @@ export async function runToolAgent(
 			run: event(),
 			usage,
 			providerMetadata: result.providerMetadata,
-			headers: result.response.headers as Record<string, string> | undefined,
+			headers: result.response.headers,
 		};
 	} catch (error) {
 		attachFinishedUsage(error, {

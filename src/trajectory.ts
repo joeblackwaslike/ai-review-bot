@@ -31,16 +31,20 @@ export function classifyFinding(
 	switch (entry.status) {
 		case "fixed":
 		case "resolved":
-		case "acknowledged":
+		case "acknowledged": {
 			return entry.decidedBy === "author" ? "accepted" : "unanswered";
-		case "rejected":
+		}
+		case "rejected": {
 			return "rejected";
-		case "deferred":
+		}
+		case "deferred": {
 			return "deferred";
-		case "open":
+		}
+		case "open": {
 			if (reactions.includes("down")) return "rejected";
 			if (reactions.includes("up")) return "accepted";
 			return "unanswered";
+		}
 	}
 }
 

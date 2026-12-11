@@ -59,7 +59,7 @@ const titleOf = (body: string): string =>
 
 const [repo, ...flags] = process.argv.slice(2);
 const limitFlag = flags.indexOf("--limit");
-const limit = limitFlag >= 0 ? Number(flags[limitFlag + 1]) : 30;
+const limit = limitFlag !== -1 ? Number(flags[limitFlag + 1]) : 30;
 if (
 	!repo ||
 	!/^[\w.-]+\/[\w.-]+$/.test(repo) ||

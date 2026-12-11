@@ -21,8 +21,8 @@ export interface PollDeps {
 }
 
 const POLL_CONCURRENCY = 8;
-const RECORD_TIMEOUT_MS = 8_000;
-const STAMP_TIMEOUT_MS = 2_000;
+const RECORD_TIMEOUT_MS = 8000;
+const STAMP_TIMEOUT_MS = 2000;
 
 function withTimeout<T>(
 	work: Promise<T>,

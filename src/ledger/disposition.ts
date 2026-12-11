@@ -16,7 +16,7 @@ export interface ReplyDisposition {
 
 const FIX_VERBS =
 	"will|i'?ll|i'?m going to|i am going to|going to|gonna|we'?ll";
-const LATER_WINDOW = "(?:\\w+\\s+){0,3}?later";
+const LATER_WINDOW = String.raw`(?:\w+\s+){0,3}?later`;
 
 export const DEFERRED = new RegExp(
 	`\\bfollow[- ]?ups?\\b|out of scope|separate pr|later pr|\\b(?:${FIX_VERBS})\\s+(?:address|fix)\\s+${LATER_WINDOW}\\b|tracked in`,

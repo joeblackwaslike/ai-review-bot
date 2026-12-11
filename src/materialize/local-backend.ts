@@ -41,7 +41,7 @@ const BOT_GITCONFIG = [
 export type LocalReviewMode = "worktree" | "vercel" | "blob-only";
 
 const gitConfigQuote = (value: string): string =>
-	`"${value.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
+	`"${value.replaceAll("\\", "\\\\").replaceAll('"', String.raw`\"`)}"`;
 
 /** The bot gitconfig, with a github.com credential helper that asks the watcher over `socketPath` when given. Git calls a helper only after the host answers 401, so public repositories stay anonymous. */
 export function botGitconfig(helper?: {
@@ -55,7 +55,7 @@ export function botGitconfig(helper?: {
 }
 
 function shellQuote(value: string): string {
-	return `'${value.replaceAll("'", "'\\''")}'`;
+	return `'${value.replaceAll("'", String.raw`'\''`)}'`;
 }
 
 /**

@@ -23,8 +23,9 @@ function formatChained(
 	if (score.exploratory) lines.push(score.exploratory);
 	lines.push(
 		"recycling is an upper bound: it includes restatements of findings the author fixed",
+		"",
+		"per strategy and provider (macro mean over PRs):",
 	);
-	lines.push("", "per strategy and provider (macro mean over PRs):");
 	for (const s of chained.summaries)
 		lines.push(
 			`  ${s.strategy} [${s.provider}] PRs=${s.nPrs} recycling ${num(s.recycling)} | convergence round ${num(s.convergenceRound, 2)} (complete chains only) | recall ${num(s.recall)} | incomplete chains ${num(s.incompleteRate * 100, 0)}%`,

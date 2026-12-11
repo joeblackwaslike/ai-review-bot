@@ -83,7 +83,7 @@ export async function allocateReportPath(opts: {
 }
 
 function escapeRe(s: string): string {
-	return s.replaceAll(/[.*+?^${}()|[\]\\]/g, "\\$&");
+	return s.replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
 }
 
 function countSeverities(merged: ModelReview): {
@@ -95,8 +95,7 @@ function countSeverities(merged: ModelReview): {
 	// Severity is carried on general findings only; inline comments have none.
 	const counts = { P0: 0, P1: 0, P2: 0, P3: 0 };
 	for (const f of merged.general_findings)
-		counts[f.severity as keyof typeof counts] =
-			(counts[f.severity as keyof typeof counts] ?? 0) + 1;
+		counts[f.severity] = (counts[f.severity] ?? 0) + 1;
 	return counts;
 }
 

@@ -67,10 +67,7 @@ function liveTargets(base: Config): {
 	live: Map<string, LiveTarget>;
 	restart: Set<string>;
 } {
-	const leaves = expandLeaves(
-		listSchemaLeaves(ConfigSchema as unknown as ZodNode),
-		base,
-	);
+	const leaves = expandLeaves(listSchemaLeaves(ConfigSchema), base);
 	const live = new Map<string, LiveTarget>();
 	const restart = new Set<string>();
 	for (const leaf of leaves) {

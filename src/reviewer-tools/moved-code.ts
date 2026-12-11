@@ -83,7 +83,7 @@ function explainBlameFailure(err: unknown): string {
 	const raw =
 		typeof stderr === "string" && stderr.trim() !== ""
 			? stderr
-			: newline >= 0
+			: newline !== -1
 				? message.slice(newline + 1)
 				: "";
 	const line =

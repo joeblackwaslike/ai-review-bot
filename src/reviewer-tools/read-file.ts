@@ -59,8 +59,8 @@ function readLines(
 	start: number,
 	end: number,
 	cut: Set<number>,
-): Array<{ n: number; text: string }> {
-	const out: Array<{ n: number; text: string }> = [];
+): { n: number; text: string }[] {
+	const out: { n: number; text: string }[] = [];
 	let pos = 0;
 	for (let i = 0; i < end; i++) {
 		const nl = text.indexOf("\n", pos);
@@ -79,21 +79,27 @@ function readLines(
 
 function fileError(blob: Exclude<BlobResult, { kind: "text" }>): ToolError {
 	switch (blob.kind) {
-		case "missing":
+		case "missing": {
 			return { error: "not_found", message: "no such file at this ref" };
-		case "directory":
+		}
+		case "directory": {
 			return { error: "directory", message: "path is a directory" };
-		case "submodule":
+		}
+		case "submodule": {
 			return { error: "submodule", message: "path is a submodule" };
-		case "binary":
+		}
+		case "binary": {
 			return { error: "binary", message: "binary file has no text content" };
-		case "lfs_pointer":
+		}
+		case "lfs_pointer": {
 			return { error: "lfs_pointer", message: "file is a Git LFS pointer" };
-		case "too_large":
+		}
+		case "too_large": {
 			return {
 				error: "too_large",
 				message: `file is ${blob.bytes} bytes, over the read cap; use search instead`,
 			};
+		}
 	}
 }
 

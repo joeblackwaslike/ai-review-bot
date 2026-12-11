@@ -53,7 +53,7 @@ function stripNumberPrefixes(
 				{ prefix: COLON_NUMBER_PREFIX, tolerance: 0 },
 			];
 	for (const { prefix, tolerance } of forms) {
-		const numbers = lines.map((l) => Number(prefix.exec(l)?.[1] ?? NaN));
+		const numbers = lines.map((l) => Number(prefix.exec(l)?.[1] ?? Number.NaN));
 		if (numbers.some(Number.isNaN)) continue;
 		const consecutive = numbers.every(
 			(n, i) => i === 0 || n === (numbers[i - 1] ?? Number.NaN) + 1,

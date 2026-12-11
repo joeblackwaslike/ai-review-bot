@@ -414,7 +414,7 @@ export async function runAdjudication(run: AdjudicationRun): Promise<number> {
 				candidates: group,
 				producer: fixtureFamily(fixture),
 				judges: pair,
-				cache: cache as VerdictCache<VerdictRecord>,
+				cache: cache as VerdictCache,
 				caps: {
 					anthropic: caps.anthropic - spend.anthropic,
 					openai: caps.openai - spend.openai,

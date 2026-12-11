@@ -74,7 +74,7 @@ export function parseFindingsJson(raw: string, limits: Limits): unknown {
 function capText(text: string, max: number): string {
 	const cut = text.slice(0, max);
 	const last = cut.charCodeAt(cut.length - 1);
-	return last >= 0xd800 && last <= 0xdbff ? cut.slice(0, -1) : cut;
+	return last >= 0xd8_00 && last <= 0xdb_ff ? cut.slice(0, -1) : cut;
 }
 
 const SCHEMA_FIELDS: ReadonlySet<string> = new Set([

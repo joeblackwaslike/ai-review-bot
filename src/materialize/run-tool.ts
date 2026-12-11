@@ -126,7 +126,7 @@ export function runTool(
 		child.once("close", (code, signal) => {
 			clearTimeout(timer);
 			const killNote = killError
-				? `\ngroup kill failed: ${(killError as Error).message}`
+				? `\ngroup kill failed: ${killError.message}`
 				: "";
 			const stderr = Buffer.concat(err).toString("utf8") + killNote;
 			if (spawnError) {

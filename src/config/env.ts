@@ -162,7 +162,7 @@ interface Def {
 	defaultValue?: unknown;
 }
 
-const defOf = (node: ZodNode): Def => node._zod.def as Def;
+const defOf = (node: ZodNode): Def => node._zod.def;
 
 function wrapperChain(node: ZodNode): ZodNode[] {
 	const chain = [node];

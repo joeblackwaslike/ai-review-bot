@@ -94,7 +94,7 @@ export function safeGlob(
 /** Escape glob metacharacters so a literal repo path matches only itself as a ripgrep glob; a slashless path is anchored with a leading slash because ripgrep matches it at any depth otherwise. */
 export function escapeGlobPath(path: string): string {
 	const escaped = path
-		.replaceAll(/[\\*?[\]{}]/g, "\\$&")
-		.replace(/^[!#]/, "\\$&");
+		.replaceAll(/[\\*?[\]{}]/g, String.raw`\$&`)
+		.replace(/^[!#]/, String.raw`\$&`);
 	return escaped.includes("/") ? escaped : `/${escaped}`;
 }

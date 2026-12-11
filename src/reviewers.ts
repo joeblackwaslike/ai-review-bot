@@ -244,7 +244,7 @@ export async function getLiveReviewerAppConfig(
 	return buildAppConfig(id, opts, config);
 }
 
-const logged = new WeakSet<object>();
+const logged = new WeakSet();
 
 export function logReviewerReadiness(env: Env = process.env): void {
 	const tree = getConfigTree();

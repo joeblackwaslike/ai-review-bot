@@ -330,7 +330,7 @@ export async function auditRepo({
 		);
 	}
 
-	const blobPaths = (treeData.tree as Array<{ type?: string; path?: string }>)
+	const blobPaths = (treeData.tree as { type?: string; path?: string }[])
 		.filter((e) => e.type === "blob" && e.path && hasCodeExtension(e.path))
 		.map((e) => e.path as string);
 
@@ -351,7 +351,7 @@ export async function auditRepo({
 			slice.map(async (path) => {
 				const { data } = await octokit.request(
 					"GET /repos/{owner}/{repo}/contents/{path}",
-					{ owner, repo, path, ref: ref as string },
+					{ owner, repo, path, ref: ref },
 				);
 				const file = data as { content?: string; encoding?: string };
 				if (file.encoding === "base64" && file.content) {
@@ -564,7 +564,7 @@ export function formatAuditJson(opts: {
 
 export async function writeArtifacts(opts: {
 	outDir: string;
-	perProvider: Array<{ review: ModelReview; meta: AuditMeta }>;
+	perProvider: { review: ModelReview; meta: AuditMeta }[];
 	markdown: string;
 }): Promise<string[]> {
 	await mkdir(opts.outDir, { recursive: true });
@@ -588,7 +588,7 @@ export async function writeArtifacts(opts: {
 }
 
 export interface LocalAuditResult {
-	providers: Array<{ provider: LegacyProvider; review: ModelReview }>;
+	providers: { provider: LegacyProvider; review: ModelReview }[];
 	artifacts: string[];
 	pr?: number;
 	url?: string;
@@ -605,11 +605,11 @@ export async function runLocalAudit(opts: {
 		owner: string;
 		repo: string;
 		baseBranch: string;
-		postAs: Array<{
+		postAs: {
 			provider: LegacyProvider;
 			prefix: string;
 			octokit?: OctokitLike;
-		}>;
+		}[];
 	}>;
 }): Promise<LocalAuditResult> {
 	const files = await collectFilesFromLocal({ cwd: opts.cwd, mode: opts.mode });
@@ -618,10 +618,10 @@ export async function runLocalAudit(opts: {
 	const extraInstructions = opts.extraInstructions ?? "";
 
 	const providers: LocalAuditResult["providers"] = [];
-	const perProvider: Array<{ review: ModelReview; meta: AuditMeta }> = [];
+	const perProvider: { review: ModelReview; meta: AuditMeta }[] = [];
 	let totalAgentsSucceeded = 0;
 	let totalAgentsAttempted = 0;
-	const failedPerPass: Array<Set<string>> = [];
+	const failedPerPass: Set<string>[] = [];
 
 	for (const provider of PROVIDERS) {
 		const selection = routeModel(
@@ -801,23 +801,29 @@ export interface LocalReviewResult {
 
 function scopeRef(scope: ReviewScope): string {
 	switch (scope.kind) {
-		case "changed":
+		case "changed": {
 			return "working-tree";
-		case "full":
+		}
+		case "full": {
 			return "full-tree";
-		case "commit":
+		}
+		case "commit": {
 			return scope.sha;
+		}
 	}
 }
 
 function scopeLabel(scope: ReviewScope): string {
 	switch (scope.kind) {
-		case "changed":
+		case "changed": {
 			return "local-changes";
-		case "full":
+		}
+		case "full": {
 			return "full-tree";
-		case "commit":
+		}
+		case "commit": {
 			return `commit:${scope.sha}`;
+		}
 	}
 }
 
@@ -1071,7 +1077,7 @@ async function createOrUpdateAuditIssue(opts: {
 	const { octokit, owner, repo, body } = opts;
 	const title = `Code Audit Report — ${new Date().toISOString().slice(0, 10)}`;
 	const { data: open } = await octokit.request<
-		Array<{ number: number; title: string }>
+		{ number: number; title: string }[]
 	>("GET /repos/{owner}/{repo}/issues", {
 		owner,
 		repo,

@@ -26,9 +26,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 				installationId: number,
 			): Promise<OctokitLike> => {
 				const app = getReviewerGitHubApp(reviewer);
-				return (await app.getInstallationOctokit(
-					installationId,
-				)) as unknown as OctokitLike;
+				return await app.getInstallationOctokit(installationId);
 			},
 			nowMs: Date.now(),
 		}),
