@@ -145,8 +145,8 @@ describe("markers", () => {
 			fp: "bug|src/a.ts|abc.0",
 			sfp: "def",
 		});
-		expect(splitInlineClaims(`${body}\n\n${markers}`)[0].title).toBe(
-			splitInlineClaims(body)[0].title,
+		expect(splitInlineClaims(`${body}\n\n${markers}`)[0]?.title).toBe(
+			splitInlineClaims(body)[0]?.title,
 		);
 	});
 

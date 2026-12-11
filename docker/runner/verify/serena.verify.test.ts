@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { beforeAll, describe, expect, it } from "vitest";
 import { runnerImage } from "./docker.js";
 import {
@@ -177,7 +178,7 @@ describe("serena pyright trust", () => {
 	let strippedRun: SerenaRun;
 	let unstrippedRun: SerenaRun;
 	beforeAll(async () => {
-		[strippedRun, unstrippedRun] = await Promise.all(
+		const [stripped, unstripped] = await Promise.all(
 			[`${BOT_VENV}\n${STRIP_TOOL_PYRIGHT}`, BOT_VENV].map((setup) =>
 				runSerena(image, {
 					fixture: "hostile",
@@ -188,6 +189,10 @@ describe("serena pyright trust", () => {
 				}),
 			),
 		);
+		assert(stripped);
+		assert(unstripped);
+		strippedRun = stripped;
+		unstrippedRun = unstripped;
 	}, SETUP_TIMEOUT);
 
 	it("pins Pyright to the bot's interpreter once the workspace [tool.pyright] table is stripped", () => {

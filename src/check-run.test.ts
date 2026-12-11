@@ -61,7 +61,7 @@ describe("buildAnnotations", () => {
 		});
 
 		const annotations = buildAnnotations(review);
-		expect(annotations[0].annotation_level).toBe("notice");
+		expect(annotations[0]?.annotation_level).toBe("notice");
 	});
 
 	it("returns empty array when no comments", () => {
@@ -84,7 +84,7 @@ describe("buildAnnotations", () => {
 		});
 
 		const annotations = buildAnnotations(review);
-		expect(annotations[0].start_line).toBe(10);
-		expect(annotations[0].end_line).toBe(15);
+		expect(annotations[0]?.start_line).toBe(10);
+		expect(annotations[0]?.end_line).toBe(15);
 	});
 });

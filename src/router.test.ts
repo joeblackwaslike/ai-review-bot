@@ -318,6 +318,9 @@ describe("routeModel matches the pre-config tier maps", () => {
 
 	it.each(Object.keys(contexts))("%s tier, both providers", (tier) => {
 		const ctx = contexts[tier];
+		if (!ctx) {
+			throw new Error(`no context for tier ${tier}`);
+		}
 		const [cm, ce] = claude[tier as keyof typeof claude];
 		const [xm, xe] = codex[tier as keyof typeof codex];
 		expect(routeModel(ctx, "anthropic")).toEqual({
@@ -474,14 +477,22 @@ describe("resolveFinderModel", () => {
 		);
 	});
 
+	const claudeReviewer = () => {
+		const reviewer = config.reviewers.claude;
+		if (!reviewer) {
+			throw new Error("config has no claude reviewer");
+		}
+		return reviewer;
+	};
+
 	it("throws naming the missing tier, distinct from the unknown-reviewer message, when the reviewer exists but has no entry for the tier", () => {
-		const { normal, ...remainingTiers } = config.reviewers.claude.tiers;
+		const { normal, ...remainingTiers } = claudeReviewer().tiers;
 		const configMissingTier = {
 			...config,
 			reviewers: {
 				...config.reviewers,
 				claude: {
-					...config.reviewers.claude,
+					...claudeReviewer(),
 					tiers: remainingTiers,
 				},
 			},
@@ -497,11 +508,11 @@ describe("resolveFinderModel", () => {
 			reviewers: {
 				...config.reviewers,
 				claude: {
-					...config.reviewers.claude,
+					...claudeReviewer(),
 					tiers: {
-						...config.reviewers.claude.tiers,
+						...claudeReviewer().tiers,
 						normal: {
-							...config.reviewers.claude.tiers.normal,
+							...claudeReviewer().tiers.normal,
 							model: "claude-sonnet-5-5",
 						},
 					},

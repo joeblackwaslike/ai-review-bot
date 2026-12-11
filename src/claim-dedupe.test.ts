@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { describe, expect, it } from "vitest";
 import {
 	claimIdentifiers,
@@ -84,6 +85,7 @@ describe("isSameClaim on real duplicate rounds", () => {
 					"`body: f.title` — finding body copies the title instead of the full finding text",
 			}),
 		];
+		assert(filed[0]);
 		for (const other of filed.slice(1)) {
 			expect(isSameClaim(filed[0], other)).toBe(true);
 		}
@@ -190,8 +192,8 @@ describe("dedupeClaims", () => {
 			}),
 		]);
 		expect(result.kept).toHaveLength(1);
-		expect(result.kept[0].severity).toBe("P1");
-		expect(result.kept[0].body).toBe(
+		expect(result.kept[0]?.severity).toBe("P1");
+		expect(result.kept[0]?.body).toBe(
 			"the long explanation of why this matters",
 		);
 	});

@@ -22,8 +22,16 @@ const comment = (evidence: string): ModelInlineComment =>
 		evidenceChecked: true,
 	}) as unknown as ModelInlineComment;
 
+const at = <T>(items: T[], index: number): T => {
+	const item = items[index];
+	if (item === undefined) {
+		throw new Error(`no element at index ${index}`);
+	}
+	return item;
+};
+
 const render = (evidence: string) =>
-	buildReviewComments([file], [comment(evidence)])[0].body;
+	at(buildReviewComments([file], [comment(evidence)]), 0).body;
 
 const evidenceLineOf = (body: string) =>
 	body.split("\n").find((l) => /^\*(?!\*)/.test(l)) ?? "";
@@ -83,7 +91,7 @@ describe("evidence line sanitizing", () => {
 			...comment("unverified: @team"),
 			evidenceChecked: undefined,
 		};
-		expect(buildReviewComments([file], [unchecked])[0].body).not.toContain(
+		expect(at(buildReviewComments([file], [unchecked]), 0).body).not.toContain(
 			"unverified",
 		);
 	});

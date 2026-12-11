@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
@@ -54,6 +55,8 @@ async function commitCorpus(sha: string): Promise<Corpus | null> {
 	const files: PushFile[] = [];
 	for (const line of names.split("\n").filter(Boolean)) {
 		const [code, first, second] = line.split("\t");
+		assert(code);
+		assert(first);
 		const filename = second ?? first;
 		const paths = second ? [first, second] : [first];
 		const raw = await git(["diff", "-M", `${sha}^`, sha, "--", ...paths]);
@@ -61,7 +64,7 @@ async function commitCorpus(sha: string): Promise<Corpus | null> {
 		files.push(
 			toPushFile({
 				filename,
-				status: STATUS[code[0]] ?? "modified",
+				status: STATUS[code.charAt(0)] ?? "modified",
 				...(at === -1 ? {} : { patch: raw.slice(at).replace(/\n$/, "") }),
 				...(second ? { previous_filename: first } : {}),
 			}),

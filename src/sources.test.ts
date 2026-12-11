@@ -15,6 +15,14 @@ import {
 	resolveBase,
 } from "./sources.js";
 
+const at = <T>(items: T[], index: number): T => {
+	const item = items[index];
+	if (item === undefined) {
+		throw new Error(`no element at index ${index}`);
+	}
+	return item;
+};
+
 describe("hasCodeExtension", () => {
 	it("accepts code files and rejects others", () => {
 		expect(hasCodeExtension("src/a.ts")).toBe(true);
@@ -55,7 +63,7 @@ describe("collectFilesFromLocal", () => {
 			"src/c.ts",
 			"src/new.ts",
 		]);
-		expect(files[0].content).toContain("content of");
+		expect(at(files, 0).content).toContain("content of");
 	});
 
 	it("full mode = git ls-files, code-filtered", async () => {
@@ -122,7 +130,7 @@ describe("collectFilesFromCommit", () => {
 			["show", "abc123:src/a.ts"],
 			["show", "abc123:src/b.ts"],
 		]);
-		expect(files[0].content).toBe("// abc123:src/a.ts");
+		expect(at(files, 0).content).toBe("// abc123:src/a.ts");
 	});
 
 	it("skips paths absent at the commit (deleted / old side of rename)", async () => {
@@ -295,7 +303,7 @@ describe("range scope", () => {
 		];
 		const all = await collectFilesFromRange({ cwd: "/r", changes, runGit });
 		expect(all.map((f) => f.path)).toEqual(["src/a.ts", "src/b.ts"]);
-		expect(all[0].content).toBe("// HEAD:src/a.ts");
+		expect(at(all, 0).content).toBe("// HEAD:src/a.ts");
 		const some = await collectFilesFromRange({
 			cwd: "/r",
 			changes,

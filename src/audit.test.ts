@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("./review.js", async (orig) => {
@@ -754,7 +755,7 @@ describe("runLocalReview", () => {
 		expect(result.path).toBe("docs/code-reviews/2023-11-14-my-review-01.md");
 		// The report is written exactly once (not once per provider).
 		expect(writeSpy).toHaveBeenCalledTimes(1);
-		expect(writeSpy.mock.calls[0][1]).toContain('title: "My Review"');
+		expect(writeSpy.mock.calls[0]?.[1]).toContain('title: "My Review"');
 	});
 
 	it("logs the run once with the report path when a mistake log is injected", async () => {
@@ -919,7 +920,7 @@ describe("runLocalReview", () => {
 				resolveAuthFor,
 			});
 			expect([...result.providersRun].sort()).toEqual(["anthropic", "openai"]);
-			return fsWrite.mock.calls[0][1] as string;
+			return fsWrite.mock.calls[0]?.[1] as string;
 		};
 
 		const oauthReport = await runWithOpenaiMode("oauth");
@@ -1184,6 +1185,7 @@ describe("runAuditPass advisory skills", () => {
 			meta: { owner: "o", repo: "r", ref: "local" },
 		});
 		const [f] = review.general_findings;
+		assert(f);
 		expect(f.severity).toBe("P2");
 		expect((f as { advisory?: true }).advisory).toBe(true);
 		expect(review.event).toBe("COMMENT");

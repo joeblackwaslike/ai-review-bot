@@ -281,7 +281,7 @@ describe("deriveBaseline", () => {
 		});
 		const r = deriveBaseline({ id: 20, body: b }, warm(ledger), KNOWN_SKILLS);
 		expect(r?.state.findings).toHaveLength(1);
-		expect(r?.state.findings[0].id).toBe(
+		expect(r?.state.findings[0]?.id).toBe(
 			findingId("src/a.ts", 42, "Unchecked cast"),
 		);
 	});
@@ -408,7 +408,7 @@ describe("deriveBaseline", () => {
 		const r = deriveBaseline({ id: 20, body: b }, warm([]), KNOWN_SKILLS);
 		expect(r?.state.lastReviewedSha).toBe("deadbee");
 		expect(r?.state.reviewCount).toBe(0);
-		expect(r?.state.findings[0].title).toBe("Unsafe eval");
+		expect(r?.state.findings[0]?.title).toBe("Unsafe eval");
 	});
 });
 

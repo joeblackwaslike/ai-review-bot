@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const { pins, createAIModel, generateObject } = vi.hoisted(() => ({
@@ -109,7 +110,11 @@ describe("selectQcSample", () => {
 		const seq = () => {
 			let i = 0;
 			const values = [0.05, 0.9, 0.05, 0.9];
-			return () => values[i++];
+			return () => {
+				const value = values[i++];
+				assert(value !== undefined);
+				return value;
+			};
 		};
 		expect(selectQcSample(findings, 0.5, seq())).toEqual(
 			selectQcSample(findings, 0.5, seq()),
@@ -121,7 +126,11 @@ describe("selectQcSample", () => {
 		const seq = () => {
 			let i = 0;
 			const values = [0.05, 0.9, 0.05, 0.9];
-			return () => values[i++];
+			return () => {
+				const value = values[i++];
+				assert(value !== undefined);
+				return value;
+			};
 		};
 		expect(selectQcSample([...findings].reverse(), 0.5, seq())).toEqual(
 			selectQcSample(findings, 0.5, seq()),

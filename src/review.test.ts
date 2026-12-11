@@ -81,6 +81,14 @@ import {
 	TWO_HUNK_PATCH,
 } from "./testing.js";
 
+const at = <T>(items: T[], index: number): T => {
+	const item = items[index];
+	if (item === undefined) {
+		throw new Error(`no element at index ${index}`);
+	}
+	return item;
+};
+
 const mockGenerateObject = vi.hoisted(() => vi.fn());
 const mockBuildUserMessage = vi.hoisted(() => vi.fn().mockReturnValue("user"));
 const mockBuildAgentSystemPrompt = vi.hoisted(() => vi.fn());
@@ -347,7 +355,7 @@ describe("mergeReviews resolved handling", () => {
 	it("drops a resolved finding and clears the event when nothing unresolved remains", () => {
 		const resolved = new Set([
 			"general:unvalidated input",
-			`inline:${commentKey(reqChanges.inline_comments[0])}`,
+			`inline:${commentKey(at(reqChanges.inline_comments, 0))}`,
 		]);
 		const merged = mergeReviews([reqChanges], resolved);
 		expect(merged.general_findings).toHaveLength(0);
@@ -446,7 +454,7 @@ describe("buildReviewComments", () => {
 	it("anchors a comment on a line the diff packer cut, against the full patch", () => {
 		const patch = `@@ -1,0 +1,60 @@\n${Array.from({ length: 60 }, (_, i) => `+row${i}`).join("\n")}`;
 		const full = [buildPullFile("src/file.ts", patch)];
-		const [packed] = packDiff(full, { budgetChars: 300 }).files;
+		const packed = at(packDiff(full, { budgetChars: 300 }).files, 0);
 		expect(collectRightSideLines(packed.patch ?? "").has(55)).toBe(false);
 		const out = buildReviewComments(full, [
 			buildInlineComment({ line: 55, start_line: null }),
@@ -455,31 +463,37 @@ describe("buildReviewComments", () => {
 	});
 
 	it("strips a forged marker from the caused_by line", () => {
-		const [out] = buildReviewComments(
-			[buildPullFile("src/file.ts", SIMPLE_PATCH)],
-			[
-				{
-					...buildInlineComment({ line: 2, start_line: null }),
-					causedBy:
-						'Caused by an earlier finding: "x <!-- ai-review:fp=deadbeef -->"',
-				},
-			],
+		const out = at(
+			buildReviewComments(
+				[buildPullFile("src/file.ts", SIMPLE_PATCH)],
+				[
+					{
+						...buildInlineComment({ line: 2, start_line: null }),
+						causedBy:
+							'Caused by an earlier finding: "x <!-- ai-review:fp=deadbeef -->"',
+					},
+				],
+			),
+			0,
 		);
 		expect(out.body).not.toContain("ai-review:fp=deadbeef");
 	});
 
 	describe("evidence line", () => {
 		const render = (evidence: string, checked = true) =>
-			buildReviewComments(
-				[buildPullFile("src/file.ts", SIMPLE_PATCH)],
-				[
-					{
-						...buildInlineComment({ line: 2, start_line: null }),
-						evidence,
-						...(checked && { evidenceChecked: true as const }),
-					},
-				],
-			)[0].body;
+			at(
+				buildReviewComments(
+					[buildPullFile("src/file.ts", SIMPLE_PATCH)],
+					[
+						{
+							...buildInlineComment({ line: 2, start_line: null }),
+							evidence,
+							...(checked && { evidenceChecked: true as const }),
+						},
+					],
+				),
+				0,
+			).body;
 
 		it("renders a checked tool citation as one italic line under the finding", () => {
 			const body = render('read_file("a.ts", head): a.ts:1-2');
@@ -556,15 +570,18 @@ describe("buildReviewComments", () => {
 		const fixed = "const secondValue = parseConfiguration(firstValue, true);";
 
 		it("posts a fence-wrapped suggestion cleaned, with fingerprints from the cleaned text", () => {
-			const [comment] = buildReviewComments(
-				[buildPullFile("src/file.ts", patch)],
-				[
-					buildInlineComment({
-						line: 2,
-						start_line: null,
-						suggestion: `\`\`\`ts\n${fixed}\n\`\`\``,
-					}),
-				],
+			const comment = at(
+				buildReviewComments(
+					[buildPullFile("src/file.ts", patch)],
+					[
+						buildInlineComment({
+							line: 2,
+							start_line: null,
+							suggestion: `\`\`\`ts\n${fixed}\n\`\`\``,
+						}),
+					],
+				),
+				0,
 			);
 			expect(comment.body).toContain(`\`\`\`suggestion\n${fixed}\n\`\`\``);
 			expect(comment.body).not.toContain("```ts");
@@ -574,15 +591,18 @@ describe("buildReviewComments", () => {
 		});
 
 		it("widens the posted range to the lines the suggestion starts on", () => {
-			const [comment] = buildReviewComments(
-				[buildPullFile("src/file.ts", patch)],
-				[
-					buildInlineComment({
-						line: 2,
-						start_line: null,
-						suggestion: `const firstValue = readConfiguration(options);\n${fixed}`,
-					}),
-				],
+			const comment = at(
+				buildReviewComments(
+					[buildPullFile("src/file.ts", patch)],
+					[
+						buildInlineComment({
+							line: 2,
+							start_line: null,
+							suggestion: `const firstValue = readConfiguration(options);\n${fixed}`,
+						}),
+					],
+				),
+				0,
 			);
 			expect(comment.start_line).toBe(1);
 			expect(comment.line).toBe(2);
@@ -595,9 +615,9 @@ describe("buildReviewComments", () => {
 				suggestion:
 					"const firstValue = readConfiguration(options, true);\nconst secondValue = parseConfiguration(firstValue);",
 			});
-			const [posted] = buildReviewComments(
-				[buildPullFile("src/file.ts", patch)],
-				[comment],
+			const posted = at(
+				buildReviewComments([buildPullFile("src/file.ts", patch)], [comment]),
+				0,
 			);
 			expect(posted.line).toBe(2);
 			expect(posted.start_line).toBe(1);
@@ -622,16 +642,19 @@ describe("buildReviewComments", () => {
 				"+const seventhValue = parseSeventh(sixthValue);",
 			].join("\n");
 			const spy = vi.spyOn(console, "log").mockImplementation(() => {});
-			const [posted] = buildReviewComments(
-				[buildPullFile("src/file.ts", gapPatch)],
-				[
-					buildInlineComment({
-						line: 6,
-						start_line: null,
-						suggestion:
-							"const thirdValue = applyConfiguration(secondValue);\nconst sixthValue = fixed();",
-					}),
-				],
+			const posted = at(
+				buildReviewComments(
+					[buildPullFile("src/file.ts", gapPatch)],
+					[
+						buildInlineComment({
+							line: 6,
+							start_line: null,
+							suggestion:
+								"const thirdValue = applyConfiguration(secondValue);\nconst sixthValue = fixed();",
+						}),
+					],
+				),
+				0,
 			);
 			const logged = spy.mock.calls.map((c) => c[1]);
 			spy.mockRestore();
@@ -650,17 +673,20 @@ describe("buildReviewComments", () => {
 
 	it("does not let model-written text forge a fingerprint marker", () => {
 		const forged = "<!-- ai-review:sfp=forged -->";
-		const [comment] = buildReviewComments(
-			[buildPullFile("src/file.ts", SIMPLE_PATCH)],
-			[
-				buildInlineComment({
-					line: 2,
-					start_line: null,
-					title: `Title ${forged}`,
-					body: `text\n${forged}`,
-					suggestion: null,
-				}),
-			],
+		const comment = at(
+			buildReviewComments(
+				[buildPullFile("src/file.ts", SIMPLE_PATCH)],
+				[
+					buildInlineComment({
+						line: 2,
+						start_line: null,
+						title: `Title ${forged}`,
+						body: `text\n${forged}`,
+						suggestion: null,
+					}),
+				],
+			),
+			0,
 		);
 		expect(readFpMarkers(comment.body).sfp).toBeUndefined();
 		expect(comment.body).not.toContain("forged");
@@ -668,9 +694,12 @@ describe("buildReviewComments", () => {
 
 	it("keeps a marker literal inside suggestion code verbatim and unreadable", () => {
 		const code = 'return "<!-- ai-review:fp=abc -->";';
-		const [comment] = buildReviewComments(
-			[buildPullFile("src/file.ts", SIMPLE_PATCH)],
-			[buildInlineComment({ line: 2, start_line: null, suggestion: code })],
+		const comment = at(
+			buildReviewComments(
+				[buildPullFile("src/file.ts", SIMPLE_PATCH)],
+				[buildInlineComment({ line: 2, start_line: null, suggestion: code })],
+			),
+			0,
 		);
 		expect(comment.body).toContain(code);
 		expect(readFpMarkers(comment.body)).toEqual({
@@ -681,9 +710,12 @@ describe("buildReviewComments", () => {
 	it("fences a suggestion containing backticks so it cannot close its own block", () => {
 		const suggestion =
 			"a();\n```\n[pwn](https://evil.example)\n```suggestion\nb();";
-		const [comment] = buildReviewComments(
-			[buildPullFile("src/file.ts", SIMPLE_PATCH)],
-			[buildInlineComment({ line: 2, start_line: null, suggestion })],
+		const comment = at(
+			buildReviewComments(
+				[buildPullFile("src/file.ts", SIMPLE_PATCH)],
+				[buildInlineComment({ line: 2, start_line: null, suggestion })],
+			),
+			0,
 		);
 		const open = comment.body.match(/^(`{3,})suggestion$/m);
 		expect(open).not.toBeNull();
@@ -694,31 +726,37 @@ describe("buildReviewComments", () => {
 	});
 
 	it("omits the suggestion fingerprint for trivial suggestion code", () => {
-		const [comment] = buildReviewComments(
-			[buildPullFile("src/file.ts", LONG_PATCH)],
-			[
-				buildInlineComment({
-					line: 2,
-					start_line: null,
-					suggestion: "return null;",
-				}),
-			],
+		const comment = at(
+			buildReviewComments(
+				[buildPullFile("src/file.ts", LONG_PATCH)],
+				[
+					buildInlineComment({
+						line: 2,
+						start_line: null,
+						suggestion: "return null;",
+					}),
+				],
+			),
+			0,
 		);
 		expect(comment.body).toContain("ai-review:fp=");
 		expect(comment.body).not.toContain("ai-review:sfp=");
 	});
 
 	it("writes the anchor and suggestion fingerprints into the posted body", () => {
-		const [comment] = buildReviewComments(
-			[buildPullFile("src/file.ts", LONG_PATCH)],
-			[
-				buildInlineComment({
-					line: 2,
-					start_line: null,
-					suggestion:
-						"const secondValue = parseConfiguration(firstValue, strict);",
-				}),
-			],
+		const comment = at(
+			buildReviewComments(
+				[buildPullFile("src/file.ts", LONG_PATCH)],
+				[
+					buildInlineComment({
+						line: 2,
+						start_line: null,
+						suggestion:
+							"const secondValue = parseConfiguration(firstValue, strict);",
+					}),
+				],
+			),
+			0,
 		);
 		const fp = anchorFingerprint({
 			category: buildInlineComment({}).category,
@@ -741,7 +779,7 @@ describe("buildReviewComments", () => {
 			line: 2,
 			side: "RIGHT",
 		});
-		expect(comments[0].start_line).toBeUndefined();
+		expect(at(comments, 0).start_line).toBeUndefined();
 	});
 
 	it("prepends a severity badge to the comment body", () => {
@@ -749,8 +787,8 @@ describe("buildReviewComments", () => {
 			buildInlineComment({ line: 2, severity: "P1", title: "Race" }),
 		]);
 
-		expect(comments[0].body.startsWith("🟠 **P1**\n\n")).toBe(true);
-		expect(comments[0].body).toContain("**Race**");
+		expect(at(comments, 0).body.startsWith("🟠 **P1**\n\n")).toBe(true);
+		expect(at(comments, 0).body).toContain("**Race**");
 	});
 
 	it("renders a low-severity badge for a comment without a suggestion", () => {
@@ -758,8 +796,8 @@ describe("buildReviewComments", () => {
 			buildInlineComment({ line: 2, severity: "P3", suggestion: null }),
 		]);
 
-		expect(comments[0].body.startsWith("🟢 **P3**\n\n")).toBe(true);
-		expect(comments[0].body).not.toContain("*Suggested fix:*");
+		expect(at(comments, 0).body.startsWith("🟢 **P3**\n\n")).toBe(true);
+		expect(at(comments, 0).body).not.toContain("*Suggested fix:*");
 	});
 
 	it("falls back to an Unknown badge for an unrecognized severity (defensive — Zod bypassed)", () => {
@@ -767,8 +805,8 @@ describe("buildReviewComments", () => {
 			buildInlineComment({ line: 2, severity: "critical" as never }),
 		]);
 
-		expect(comments[0].body.startsWith("⚪ **Unknown**\n\n")).toBe(true);
-		expect(comments[0].body).not.toContain("undefined");
+		expect(at(comments, 0).body.startsWith("⚪ **Unknown**\n\n")).toBe(true);
+		expect(at(comments, 0).body).not.toContain("undefined");
 	});
 
 	it("labels and separates the suggestion block", () => {
@@ -776,7 +814,7 @@ describe("buildReviewComments", () => {
 			buildInlineComment({ line: 2, suggestion: "const x = 1;" }),
 		]);
 
-		expect(comments[0].body).toContain(
+		expect(at(comments, 0).body).toContain(
 			"*Suggested fix:*\n\n```suggestion\nconst x = 1;\n```",
 		);
 	});
@@ -1989,7 +2027,7 @@ describe("buildReview comment provenance", () => {
 		});
 		const prov = [...(decision?.commentProvenance?.values() ?? [])];
 		expect(prov).toHaveLength(1);
-		expect(prov[0].skills.sort()).toEqual([
+		expect(at(prov, 0).skills.sort()).toEqual([
 			"code-reviewer.md",
 			"silent-failure-hunter.md",
 		]);
@@ -2061,8 +2099,10 @@ describe("runAgent caching + telemetry", () => {
 			"custom",
 		);
 
-		const call = (mockGenerateObject as ReturnType<typeof vi.fn>).mock
-			.calls[0][0];
+		const call = at(
+			(mockGenerateObject as ReturnType<typeof vi.fn>).mock.calls,
+			0,
+		)[0];
 		const parts = call.messages[0].content;
 		expect(call.messages[0].role).toBe("user");
 		expect(parts[0].text).toBe("SHARED_DIFF_CONTEXT");
@@ -2162,8 +2202,10 @@ describe("runAgent caching + telemetry", () => {
 
 		await runAgent("code-reviewer.md", "SHARED", sel, "", { abortSignal });
 
-		const call = (mockGenerateObject as ReturnType<typeof vi.fn>).mock
-			.calls[0][0];
+		const call = at(
+			(mockGenerateObject as ReturnType<typeof vi.fn>).mock.calls,
+			0,
+		)[0];
 		expect(call.abortSignal).toBe(abortSignal);
 	});
 
@@ -2200,8 +2242,10 @@ describe("runAgent caching + telemetry", () => {
 
 		await runAgent("code-reviewer.md", "SHARED", openaiSel, "");
 
-		const call = (mockGenerateObject as ReturnType<typeof vi.fn>).mock
-			.calls[0][0];
+		const call = at(
+			(mockGenerateObject as ReturnType<typeof vi.fn>).mock.calls,
+			0,
+		)[0];
 		// gpt-6.1-sol spends reasoning tokens from this budget — it must dwarf the 4096
 		// base, and the tier's effort is forwarded so it can't starve the output.
 		expect(call.maxOutputTokens).toBe(32768);
@@ -2228,8 +2272,10 @@ describe("runAgent caching + telemetry", () => {
 
 		await runAgent("code-reviewer.md", "SHARED", opusSel, "");
 
-		const call = (mockGenerateObject as ReturnType<typeof vi.fn>).mock
-			.calls[0][0];
+		const call = at(
+			(mockGenerateObject as ReturnType<typeof vi.fn>).mock.calls,
+			0,
+		)[0];
 		expect(call.providerOptions.anthropic).toEqual({
 			effort: "xhigh",
 			fallbacks: "default",
@@ -2273,8 +2319,10 @@ describe("runAgent caching + telemetry", () => {
 
 		await runAgent("code-reviewer.md", "SHARED", sel, "");
 
-		const call = (mockGenerateObject as ReturnType<typeof vi.fn>).mock
-			.calls[0][0];
+		const call = at(
+			(mockGenerateObject as ReturnType<typeof vi.fn>).mock.calls,
+			0,
+		)[0];
 		expect(call.maxOutputTokens).toBe(32768);
 	});
 
@@ -2297,8 +2345,10 @@ describe("runAgent caching + telemetry", () => {
 
 		await runAgent("code-reviewer.md", "SHARED", trivialOpenAiSel, "");
 
-		const call = (mockGenerateObject as ReturnType<typeof vi.fn>).mock
-			.calls[0][0];
+		const call = at(
+			(mockGenerateObject as ReturnType<typeof vi.fn>).mock.calls,
+			0,
+		)[0];
 		// "none" is a truthy string but disables reasoning — the budget must stay
 		// at the base (no inflation), and "none" is forwarded as gpt-6-luna's
 		// non-reasoning value rather than being dropped.
@@ -2328,8 +2378,10 @@ describe("runAgent caching + telemetry", () => {
 			null,
 		);
 
-		const call = (mockGenerateObject as ReturnType<typeof vi.fn>).mock
-			.calls[0][0];
+		const call = at(
+			(mockGenerateObject as ReturnType<typeof vi.fn>).mock.calls,
+			0,
+		)[0];
 		// Summary base is 256; a reasoning tier floors to 16000 so reasoning tokens
 		// can't starve the structured summary object (AI_NoObjectGeneratedError).
 		expect(call.maxOutputTokens).toBe(16000);
@@ -2358,8 +2410,10 @@ describe("runAgent caching + telemetry", () => {
 			null,
 		);
 
-		const call = (mockGenerateObject as ReturnType<typeof vi.fn>).mock
-			.calls[0][0];
+		const call = at(
+			(mockGenerateObject as ReturnType<typeof vi.fn>).mock.calls,
+			0,
+		)[0];
 		expect(call.maxOutputTokens).toBe(16000);
 		expect(call.providerOptions).toBeUndefined();
 	});
@@ -2436,8 +2490,10 @@ describe("generateSummary carry-forward grounding", () => {
 			resolvedTombstones,
 		);
 
-		const call = (mockGenerateObject as ReturnType<typeof vi.fn>).mock
-			.calls[0][0];
+		const call = at(
+			(mockGenerateObject as ReturnType<typeof vi.fn>).mock.calls,
+			0,
+		)[0];
 		const prompt = call.messages[0].content as string;
 		expect(prompt).toContain(
 			"pnpm build failure is silently swallowed, leaving a stale stamp",
@@ -3394,7 +3450,7 @@ describe("sanitizeInlineComments", () => {
 			line: 5,
 			start_line: null,
 		});
-		const [out] = sanitizeInlineComments([comment], validLines);
+		const out = at(sanitizeInlineComments([comment], validLines), 0);
 		expect(out.line).toBe(5);
 	});
 
@@ -3405,7 +3461,7 @@ describe("sanitizeInlineComments", () => {
 			line: 2,
 			start_line: 3,
 		});
-		const [out] = sanitizeInlineComments([comment], validLines);
+		const out = at(sanitizeInlineComments([comment], validLines), 0);
 		expect(out.start_line).toBeNull();
 		expect(out.line).toBe(2);
 	});
@@ -3417,7 +3473,7 @@ describe("sanitizeInlineComments", () => {
 			line: 2,
 			start_line: 0,
 		});
-		const [out] = sanitizeInlineComments([comment], validLines);
+		const out = at(sanitizeInlineComments([comment], validLines), 0);
 		expect(out.start_line).toBeNull();
 		expect(out.line).toBe(2);
 	});
@@ -3429,7 +3485,7 @@ describe("sanitizeInlineComments", () => {
 			line: 3,
 			start_line: 99,
 		});
-		const [out] = sanitizeInlineComments([comment], validLines);
+		const out = at(sanitizeInlineComments([comment], validLines), 0);
 		expect(out.start_line).toBeNull();
 	});
 
@@ -3548,8 +3604,8 @@ describe("mergeReviewsDetailed — key collision", () => {
 		const b = mk("Missing null check on user input value", "a longer body");
 		const { review, inlineAliases } = mergeReviewsDetailed([a, b]);
 		expect(review.inline_comments).toHaveLength(1);
-		expect(inlineAliases.get(commentKey(a.inline_comments[0]))).toBe(
-			commentKey(b.inline_comments[0]),
+		expect(inlineAliases.get(commentKey(at(a.inline_comments, 0)))).toBe(
+			commentKey(at(b.inline_comments, 0)),
 		);
 	});
 
@@ -3638,7 +3694,7 @@ describe("mergeReviewsDetailed — key collision", () => {
 		const { review } = mergeReviewsDetailed([r1, r2]);
 		expect(review.inline_comments).toHaveLength(1);
 		// Body should not be duplicated
-		expect(review.inline_comments[0].body).not.toContain("---");
+		expect(at(review.inline_comments, 0).body).not.toContain("---");
 	});
 });
 
@@ -5986,7 +6042,7 @@ describe("buildReview ledger suppression", () => {
 		});
 		const body = `**P1** **Cache entries never expire after the session ends**\n\nDetails.\n\n<!-- ai-review:fp=${fp} -->`;
 		const farComment = { ...ownComment, line: 100, body };
-		const node = threads.data.repository.pullRequest.reviewThreads.nodes[0];
+		const node = at(threads.data.repository.pullRequest.reviewThreads.nodes, 0);
 		const threadNodes = [
 			{
 				...node,
@@ -6076,7 +6132,10 @@ describe("buildReview ledger suppression", () => {
 			line: 3,
 			body: `**P2** **${SECOND_TITLE}**\n\n${SECOND_BODY}`,
 		};
-		const [firstNode] = threads.data.repository.pullRequest.reviewThreads.nodes;
+		const firstNode = at(
+			threads.data.repository.pullRequest.reviewThreads.nodes,
+			0,
+		);
 		const secondNode = {
 			...firstNode,
 			comments: {
@@ -6660,9 +6719,11 @@ describe("buildReview ledger suppression", () => {
 		const MID_SHA = "1111111111111111";
 		const NEXT_SHA = "fedcba0987654321";
 		const CARRIED = `**${REPEAT_TITLE}** (\`src/review.ts:2\`)`;
-		const botComment =
-			threads.data.repository.pullRequest.reviewThreads.nodes[0].comments
-				.nodes[0];
+		const botComment = at(
+			at(threads.data.repository.pullRequest.reviewThreads.nodes, 0).comments
+				.nodes,
+			0,
+		);
 		const threadOn = (
 			comment: { id: number; body: string },
 			o: { resolvedBy?: string } = {},
@@ -7580,8 +7641,10 @@ describe("buildReview ledger suppression", () => {
 			line: 3,
 			body: "**P2** **Second open claim**\n\nStill open.",
 		};
-		const [declinedThread] =
-			threads.data.repository.pullRequest.reviewThreads.nodes;
+		const declinedThread = at(
+			threads.data.repository.pullRequest.reviewThreads.nodes,
+			0,
+		);
 		const openSecondThread = {
 			...declinedThread,
 			comments: {
@@ -7738,7 +7801,7 @@ describe("buildReview ledger suppression", () => {
 				rootComment: {
 					nodes: [
 						{
-							databaseId: declinedThread.comments.nodes[0].databaseId,
+							databaseId: at(declinedThread.comments.nodes, 0).databaseId,
 							reactions: { nodes: reactions },
 						},
 					],
@@ -8028,8 +8091,10 @@ describe("buildReview ledger suppression", () => {
 				general_findings: [],
 				inline_comments,
 			});
-		const [declinedNode] =
-			threads.data.repository.pullRequest.reviewThreads.nodes;
+		const declinedNode = at(
+			threads.data.repository.pullRequest.reviewThreads.nodes,
+			0,
+		);
 		/** The bot's thread with no reply: its entry stays open. */
 		const openThread = {
 			...declinedNode,
@@ -8563,7 +8628,7 @@ describe("buildReview ledger suppression", () => {
 				(c) => ![...postedTitles].some((b) => b.includes(c.title)),
 			);
 			expect(missing).toHaveLength(1);
-			expect(decision?.body).toContain(missing[0].title);
+			expect(decision?.body).toContain(at(missing, 0).title);
 			expect(recordsOf(recordDiscards)).toEqual([]);
 		});
 
@@ -8616,7 +8681,7 @@ describe("buildReview ledger suppression", () => {
 			routeAgents(
 				{
 					"code-reviewer.md": withInline(...comments),
-					"silent-failure-hunter.md": withInline(comments[10]),
+					"silent-failure-hunter.md": withInline(at(comments, 10)),
 				},
 				empty,
 			);
@@ -8861,19 +8926,22 @@ describe("delta scoping without KV", () => {
 	const CHECK_RUNS_ROUTE = "POST /repos/{owner}/{repo}/check-runs";
 	const aFile = buildPullFile("src/a.ts", TWENTY_LINE_PATCH);
 	const bFile = buildPullFile("src/b.ts", SIMPLE_PATCH);
-	const fresh = buildModelReview({
-		general_findings: [
-			{
-				title: "Fresh issue",
-				body: "Something new.",
-				severity: "P2",
-				category: "bug",
-				confidence: 0.9,
-				evidence: "src/b.ts:1",
-				suppressible: false,
-			},
-		],
-	}).general_findings[0];
+	const fresh = at(
+		buildModelReview({
+			general_findings: [
+				{
+					title: "Fresh issue",
+					body: "Something new.",
+					severity: "P2",
+					category: "bug",
+					confidence: 0.9,
+					evidence: "src/b.ts:1",
+					suppressible: false,
+				},
+			],
+		}).general_findings,
+		0,
+	);
 
 	type OwnReview = {
 		id: number;
@@ -10673,9 +10741,9 @@ describe("delta scoping without KV", () => {
 					const content = args.messages?.[0]?.content as Array<{
 						text: string;
 					}>;
-					const skill = content[1].text.replace(/^system:/, "");
+					const skill = at(content, 1).text.replace(/^system:/, "");
 					const calls = seen[skill] ?? [];
-					calls.push(content[0].text);
+					calls.push(at(content, 0).text);
 					seen[skill] = calls;
 					const reply = replies[skill];
 					return reply
@@ -12010,7 +12078,7 @@ describe("classified agent failures with usage", () => {
 		expect((await p)?.event).toBe("RATE_LIMITED");
 		const recs = outcomeLogs(log);
 		expect(recs).toHaveLength(TIER1_SKILLS.length);
-		expect(recs[0][1].status).toBe("rate_limited");
+		expect(at(recs, 0)[1].status).toBe("rate_limited");
 	});
 
 	it("logs records for an all-quota-exhausted round", async () => {
@@ -12024,7 +12092,7 @@ describe("classified agent failures with usage", () => {
 		expect((await p)?.event).toBe("QUOTA_EXHAUSTED");
 		const recs = outcomeLogs(log);
 		expect(recs).toHaveLength(TIER1_SKILLS.length);
-		expect(recs[0][1].status).toBe("quota_exhausted");
+		expect(at(recs, 0)[1].status).toBe("quota_exhausted");
 	});
 	/** A programming error whose message and attached request body stand in
 	 * for diff text that must never reach a log line or the review. */
@@ -12818,26 +12886,29 @@ describe("advisory skills cannot block", () => {
 		const posted = result?.comments.find((c) =>
 			c.body.includes("Advisory inline"),
 		);
-		const [part] = splitInlineClaims(posted?.body ?? "");
-		const [entry] = buildLedger({
-			prAuthor: "joe",
-			reviewIds: [20],
-			threads: [],
-			claims: [
-				{
-					id: "r0:c1:0",
-					roundIndex: 0,
-					reviewId: 20,
-					source: "inline",
-					commentId: 1,
-					path: posted?.path ?? "",
-					line: posted?.line ?? null,
-					severity: "P2",
-					title: part.title,
-					text: part.text,
-				},
-			],
-		});
+		const part = at(splitInlineClaims(posted?.body ?? ""), 0);
+		const entry = at(
+			buildLedger({
+				prAuthor: "joe",
+				reviewIds: [20],
+				threads: [],
+				claims: [
+					{
+						id: "r0:c1:0",
+						roundIndex: 0,
+						reviewId: 20,
+						source: "inline",
+						commentId: 1,
+						path: posted?.path ?? "",
+						line: posted?.line ?? null,
+						severity: "P2",
+						title: part.title,
+						text: part.text,
+					},
+				],
+			}),
+			0,
+		);
 		expect(entry.advisory).toBe(true);
 		const baseline = deriveBaseline(
 			{
@@ -12881,7 +12952,7 @@ describe("mergeReviewsDetailed — advisory never displaces a blocking finding",
 				order.map((c) => buildModelReview({ inline_comments: [c] })),
 			);
 			expect(review.inline_comments).toHaveLength(1);
-			expect(review.inline_comments[0].advisory).toBeUndefined();
+			expect(at(review.inline_comments, 0).advisory).toBeUndefined();
 		}
 	});
 
@@ -12905,7 +12976,7 @@ describe("mergeReviewsDetailed — advisory never displaces a blocking finding",
 			}),
 		]);
 		expect(review.general_findings).toHaveLength(1);
-		expect(review.general_findings[0].severity).toBe("P0");
+		expect(at(review.general_findings, 0).severity).toBe("P0");
 		expect(review.event).toBe("REQUEST_CHANGES");
 	});
 
@@ -12930,7 +13001,7 @@ describe("mergeReviewsDetailed — advisory never displaces a blocking finding",
 				order.map((f) => buildModelReview({ general_findings: [f] })),
 			);
 			expect(review.general_findings).toHaveLength(1);
-			expect(review.general_findings[0].severity).toBe("P1");
+			expect(at(review.general_findings, 0).severity).toBe("P1");
 		}
 	});
 
@@ -12956,7 +13027,7 @@ describe("mergeReviewsDetailed — advisory never displaces a blocking finding",
 			{ dedupeNearDuplicateClaims: true },
 		);
 		expect(review.inline_comments).toHaveLength(1);
-		expect(review.inline_comments[0].advisory).toBeUndefined();
+		expect(at(review.inline_comments, 0).advisory).toBeUndefined();
 	});
 
 	it("an advisory inline does not remove a similar non-advisory general finding", () => {
@@ -13504,7 +13575,7 @@ describe("per-repo overrides", () => {
 					.mock.calls.map((c) => `${c[0].model}/${c[0].effort}`),
 			);
 		const tierEntry = (tier: "normal" | "complex") => {
-			const t = getConfigTree().reviewers.claude.tiers[tier];
+			const t = getConfigTree().reviewers.claude?.tiers[tier];
 			return `${t?.model.split("/").pop()}/${t?.effort}`;
 		};
 		const withPattern = {

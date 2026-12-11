@@ -236,7 +236,7 @@ describe("applyLimits", () => {
 			(x) => x.id.length,
 			false,
 		);
-		const id: string = out.removed[0].id;
+		const id = out.removed[0]?.id;
 		expect(id).toBe("abc");
 	});
 });

@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { describe, expect, it } from "vitest";
 import {
 	collectRightSideLines,
@@ -64,6 +65,9 @@ describe("packDiff ordering", () => {
 			file("c.py", added(1, 9, "c")),
 			file("yarn.lock", added(1, 4, "y")),
 		];
+		assert(
+			files[0] && files[1] && files[2] && files[3] && files[4] && files[5],
+		);
 		const reference = serialized(files, 400);
 		for (const order of [
 			[...files].reverse(),
@@ -148,6 +152,7 @@ describe("packDiff budget", () => {
 		const packed = packDiff([file("a.ts", full)], { budgetChars: 300 });
 		expect(packed.omitted).toEqual([]);
 		const [cut] = packed.files;
+		assert(cut);
 		expect(cut.truncated).toBe(true);
 		expect(cut.patch?.endsWith("[patch truncated]")).toBe(true);
 		const fullText = rightSideText(full);
@@ -161,6 +166,7 @@ describe("packDiff budget", () => {
 	it("never cuts at a boundary whose prefix has no right-side line", () => {
 		const patch = ["-stray preamble", added(1, 30, "r")].join("\n");
 		const [cut] = packDiff([file("a.ts", patch)], { budgetChars: 220 }).files;
+		assert(cut);
 		expect(cut.truncated).toBe(true);
 		expect(collectRightSideLines(cut.patch ?? "").size).toBeGreaterThan(0);
 	});
@@ -202,6 +208,7 @@ describe("packDiff budget", () => {
 		const [cut] = packDiff([file("a.ts", patch)], {
 			budgetChars: budget,
 		}).files;
+		assert(cut);
 		expect(cut.patch).toBe(`${first}\n\n[patch truncated]`);
 	});
 });
@@ -217,6 +224,7 @@ describe("packDiff deletion-only hunks", () => {
 		const [packed] = packDiff([file("a.ts", patch)], {
 			budgetChars: DEFAULT_DIFF_BUDGET_CHARS,
 		}).files;
+		assert(packed);
 		expect(packed.patch).toBe(patch);
 		expect(packed.droppedDeletionHunks).toBe(0);
 		expect(serialized([file("a.ts", patch)], DEFAULT_DIFF_BUDGET_CHARS)).toBe(
@@ -242,6 +250,7 @@ describe("packDiff deletion-only hunks", () => {
 		const [packed] = packDiff([file("a.ts", patch)], {
 			budgetChars: budget,
 		}).files;
+		assert(packed);
 		expect(packed.patch).toBe(keep);
 		expect(packed.droppedDeletionHunks).toBe(1);
 		expect(rightSideText(packed.patch ?? "")).toEqual(rightSideText(keep));
@@ -252,12 +261,12 @@ describe("packDiff deletion-only hunks", () => {
 		const trimmed = `FILE: a.ts\nSTATUS: modified\n(2 deletion-only hunks not shown)\nPATCH:\n${numberPatchLines(keepBig)}`;
 		expect(serialized(files, trimmed.length)).toBe(trimmed);
 		expect(
-			packDiff(files, { budgetChars: trimmed.length }).files[0].truncated,
+			packDiff(files, { budgetChars: trimmed.length }).files[0]?.truncated,
 		).toBe(false);
 		const short = packDiff(files, { budgetChars: trimmed.length - 1 });
 		expect(short.omitted).toEqual([]);
 		expect(short.files).toHaveLength(1);
-		expect(short.files[0].truncated).toBe(true);
+		expect(short.files[0]?.truncated).toBe(true);
 	});
 
 	it("marks a deletions-only file as such, with a note, when its hunks do not fit", () => {
@@ -288,9 +297,9 @@ describe("packDiff and anchor validation", () => {
 		const before = collectRightSideLines(full);
 		const files = [file("a.ts", full)];
 		const { files: packed } = packDiff(files, { budgetChars: 300 });
-		expect(packed[0].truncated).toBe(true);
-		expect(files[0].patch).toBe(full);
-		const shown = collectRightSideLines(packed[0].patch ?? "");
+		expect(packed[0]?.truncated).toBe(true);
+		expect(files[0]?.patch).toBe(full);
+		const shown = collectRightSideLines(packed[0]?.patch ?? "");
 		expect(shown.size).toBeGreaterThan(0);
 		expect(shown.size).toBeLessThan(before.size);
 		expect([...shown].every((n) => before.has(n))).toBe(true);

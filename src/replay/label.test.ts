@@ -84,7 +84,15 @@ function thread(
 	};
 }
 
-const first = (f: ReplayFixture) => labelFixture(f).labels[0];
+const at = <T>(items: T[], index: number): T => {
+	const item = items[index];
+	if (item === undefined) {
+		throw new Error(`no element at index ${index}`);
+	}
+	return item;
+};
+
+const first = (f: ReplayFixture) => at(labelFixture(f).labels, 0);
 
 describe("labelFixture", () => {
 	it('labels "Intentional" and "No change" replies as rejected, quoting the reply', () => {
@@ -301,21 +309,23 @@ describe("mergeConfirmations", () => {
 
 	it("replaces proposals with confirmed edits and clears provisional only when all fixed and allowed-suppression labels are confirmed", () => {
 		const edited = base();
-		edited.labels[0] = { ...edited.labels[0], confirmed: true };
-		edited.repeatPairs[0].confirmed = true;
+		edited.labels[0] = { ...at(edited.labels, 0), confirmed: true };
+		at(edited.repeatPairs, 0).confirmed = true;
 		let merged = mergeConfirmations(base(), edited);
-		expect(merged.labels[0].confirmed).toBe(true);
-		expect(merged.repeatPairs[0].confirmed).toBe(true);
+		expect(at(merged.labels, 0).confirmed).toBe(true);
+		expect(at(merged.repeatPairs, 0).confirmed).toBe(true);
 		expect(merged.provisional).toBe(true);
 
-		edited.labels[1] = { ...edited.labels[1], confirmed: true };
+		edited.labels[1] = { ...at(edited.labels, 1), confirmed: true };
 		merged = mergeConfirmations(base(), edited);
 		expect(merged.provisional).toBe(false);
 	});
 
 	it("keeps the proposal when the edit is not confirmed", () => {
 		const edited = base();
-		edited.labels[0] = { ...edited.labels[0], label: "rejected" };
-		expect(mergeConfirmations(base(), edited).labels[0].label).toBe("fixed");
+		edited.labels[0] = { ...at(edited.labels, 0), label: "rejected" };
+		expect(at(mergeConfirmations(base(), edited).labels, 0).label).toBe(
+			"fixed",
+		);
 	});
 });

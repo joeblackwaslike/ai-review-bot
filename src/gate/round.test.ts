@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import type { LedgerEntry } from "../ledger/types.js";
@@ -96,8 +97,8 @@ describe("applyRound", () => {
 
 		const id = mintedId("src/a.ts", "Missing null check");
 		expect(result.emitted).toHaveLength(1);
-		expect(result.emitted[0].suggestion).toBe("if (!x) return;");
-		expect(result.emitted[0].entry).toEqual({
+		expect(result.emitted[0]?.suggestion).toBe("if (!x) return;");
+		expect(result.emitted[0]?.entry).toEqual({
 			id,
 			round: 2,
 			path: "src/a.ts",
@@ -111,7 +112,7 @@ describe("applyRound", () => {
 			reason: null,
 			evidence: ["head:head2", "diff:h1"],
 		});
-		expect(byId(result.store, id)).toEqual(result.emitted[0].entry);
+		expect(byId(result.store, id)).toEqual(result.emitted[0]?.entry);
 		expect(result.store.lastHead).toBe(HEAD);
 		expect(result.suppressed).toBe(0);
 		expect(result.warnings).toEqual([]);
@@ -122,13 +123,13 @@ describe("applyRound", () => {
 		const result = applyRound(
 			input({ merged: buildModelReview({ general_findings: [general()] }) }),
 		);
-		expect(result.emitted[0].entry.id).toBe(mintedId("-", "General concern"));
-		expect(result.emitted[0].entry.evidence).toEqual([
+		expect(result.emitted[0]?.entry.id).toBe(mintedId("-", "General concern"));
+		expect(result.emitted[0]?.entry.evidence).toEqual([
 			"head:head2",
 			"diff:none",
 		]);
-		expect(result.emitted[0].suggestion).toBeNull();
-		expect(result.emitted[0].entry.action).toBe("ask-user");
+		expect(result.emitted[0]?.suggestion).toBeNull();
+		expect(result.emitted[0]?.entry.action).toBe("ask-user");
 	});
 
 	it("a paraphrased title on an open finding keeps its id", () => {
@@ -142,7 +143,7 @@ describe("applyRound", () => {
 			}),
 		);
 		expect(result.emitted).toHaveLength(1);
-		expect(result.emitted[0].entry).toMatchObject({
+		expect(result.emitted[0]?.entry).toMatchObject({
 			id: old.id,
 			title: finding.title,
 			line: finding.line,
@@ -540,7 +541,8 @@ describe("applyRound", () => {
 				merged: raised(10),
 			}),
 		);
-		const id = round1.emitted[0].entry.id;
+		const id = round1.emitted[0]?.entry.id;
+		assert(id);
 		const round2 = applyRound(
 			input({
 				store: round1.store,
@@ -562,7 +564,7 @@ describe("applyRound", () => {
 		);
 		expect(round3.suppressed).toBe(0);
 		expect(round3.emitted).toHaveLength(1);
-		expect(round3.emitted[0].entry).toMatchObject({
+		expect(round3.emitted[0]?.entry).toMatchObject({
 			id,
 			status: "open",
 			decidedBy: null,
@@ -570,7 +572,7 @@ describe("applyRound", () => {
 			round: 3,
 			evidence: ["head:h3", "diff:h3"],
 		});
-		expect(byId(round3.store, id)).toEqual(round3.emitted[0].entry);
+		expect(byId(round3.store, id)).toEqual(round3.emitted[0]?.entry);
 		expect(round3.store.entries).toHaveLength(1);
 	});
 

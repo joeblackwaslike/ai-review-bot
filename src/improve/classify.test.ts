@@ -123,7 +123,7 @@ describe("mapClassifierOutput", () => {
 			},
 			"m",
 		);
-		expect(out[0].intent).toBe("noise");
+		expect(out[0]?.intent).toBe("noise");
 	});
 
 	it("drops ids the model invented", () => {
@@ -151,7 +151,7 @@ describe("mapClassifierOutput", () => {
 			"m",
 		);
 		expect(out).toHaveLength(1);
-		expect(out[0].intent).toBe("upvote");
+		expect(out[0]?.intent).toBe("upvote");
 	});
 });
 
@@ -195,7 +195,7 @@ describe("classifyBundles", () => {
 			],
 			selection,
 		);
-		expect(run.classified[0].model).toBe("deterministic");
+		expect(run.classified[0]?.model).toBe("deterministic");
 		expect(run.truncated).toBe(0);
 	});
 

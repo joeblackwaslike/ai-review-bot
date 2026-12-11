@@ -23,8 +23,8 @@ describe("splitInlineClaims", () => {
 		);
 		const claims = splitInlineClaims(body);
 		expect(claims).toHaveLength(3);
-		expect(claims[0].title).toBe("First");
-		expect(claims[2].title).toBe("Third");
+		expect(claims[0]?.title).toBe("First");
+		expect(claims[2]?.title).toBe("Third");
 	});
 
 	it("returns one claim for a body with no separator", () => {
@@ -32,7 +32,9 @@ describe("splitInlineClaims", () => {
 	});
 
 	it("falls back to the first line when there is no bold span", () => {
-		expect(splitInlineClaims("plain title\nmore")[0].title).toBe("plain title");
+		expect(splitInlineClaims("plain title\nmore")[0]?.title).toBe(
+			"plain title",
+		);
 	});
 });
 

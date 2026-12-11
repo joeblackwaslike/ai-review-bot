@@ -418,7 +418,7 @@ describe("classifyPush", () => {
 			file({ filename: "src/big.ts", additions: 500, patch: undefined }),
 		]);
 		expect(shape.reviewableWeight).toBe(500);
-		expect(shape.files[0].kind).toBe("code");
+		expect(shape.files[0]?.kind).toBe("code");
 		expect(shapedBudget(shape, 10)).toBe(10);
 	});
 
@@ -438,7 +438,7 @@ describe("classifyPush", () => {
 			}),
 		]);
 		expect(shape.reviewableWeight).toBe(0);
-		expect(shape.files[0].renameOnly).toBe(true);
+		expect(shape.files[0]?.renameOnly).toBe(true);
 	});
 });
 

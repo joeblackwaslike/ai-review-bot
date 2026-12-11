@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { sql } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 import type { Db } from "./client.js";
@@ -27,7 +28,9 @@ async function readFinding(db: Db): Promise<FindingRow> {
 	const result = await db.execute(
 		sql`select skills, backfilled, posted_at, comment_id from finding_catalog`,
 	);
-	return (result.rows as unknown as FindingRow[])[0];
+	const [row] = result.rows as unknown as FindingRow[];
+	assert(row);
+	return row;
 }
 
 // These assertions only cover behavior pg-mem reproduces faithfully. The
