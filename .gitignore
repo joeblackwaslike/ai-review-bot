@@ -29,3 +29,5 @@ docs/.vitepress/cache/
 
 .homebase/*
 !.homebase/profile.json
+.env.*
+!.env.example

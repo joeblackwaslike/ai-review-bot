@@ -1,4 +1,5 @@
 {
 	"slug": "ai-review-bot",
-	"serverUrl": "https://home-base-server.vercel.app"
+	"serverUrl": "https://home-base-server.vercel.app",
+	"memoryProject": "ai-review-bot"
 }
