@@ -447,7 +447,7 @@ export async function cmdAudit(args: string[]): Promise<void> {
 		outDir,
 		dryRun,
 		extraInstructions: extra,
-		resolvePr: dryRun ? undefined : buildResolvePr,
+		...(dryRun ? {} : { resolvePr: buildResolvePr }),
 	});
 
 	if (json) {

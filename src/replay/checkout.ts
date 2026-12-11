@@ -23,9 +23,9 @@ export interface CheckoutOptions {
 	repo: string;
 	baseSha: string;
 	headSha: string;
-	cacheDir?: string;
-	git?: GitRunner;
-	remoteUrl?: (owner: string, repo: string) => Promise<string>;
+	cacheDir?: string | undefined;
+	git?: GitRunner | undefined;
+	remoteUrl?: ((owner: string, repo: string) => Promise<string>) | undefined;
 }
 
 export function isCheckoutUnavailable(

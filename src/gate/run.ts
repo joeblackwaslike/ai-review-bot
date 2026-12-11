@@ -29,13 +29,13 @@ export type GateOptions = {
 	cwd: string;
 	owner: string;
 	repo: string;
-	base?: string;
-	extra?: string;
-	findingsFile?: string;
-	storeDir?: string;
-	runGit?: GitRunner;
-	review?: (files: AuditFile[]) => Promise<ReviewPassResult>;
-	mistakes?: MistakeLog;
+	base?: string | undefined;
+	extra?: string | undefined;
+	findingsFile?: string | undefined;
+	storeDir?: string | undefined;
+	runGit?: GitRunner | undefined;
+	review?: ((files: AuditFile[]) => Promise<ReviewPassResult>) | undefined;
+	mistakes?: MistakeLog | undefined;
 };
 
 export type GateResult = {

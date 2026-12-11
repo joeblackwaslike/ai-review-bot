@@ -44,19 +44,21 @@ interface BaseToolEnv {
 	blobs: BlobReader;
 	ws: Workspace;
 	symbols: SymbolBackend;
-	signal?: AbortSignal;
-	onToolError?: (info: {
-		tool: string;
-		error: string;
-		detail?: string;
-	}) => void | Promise<void>;
-	maxCalls?: number;
-	toolTimeoutMs?: number;
-	nonce?: () => string;
-	ready?: () => Readiness;
-	semanticLanguages?: ReadonlySet<string>;
-	github?: GithubPort;
-	pr?: PrInfo;
+	signal?: AbortSignal | undefined;
+	onToolError?:
+		| ((info: {
+				tool: string;
+				error: string;
+				detail?: string | undefined;
+		  }) => void | Promise<void>)
+		| undefined;
+	maxCalls?: number | undefined;
+	toolTimeoutMs?: number | undefined;
+	nonce?: (() => string) | undefined;
+	ready?: (() => Readiness) | undefined;
+	semanticLanguages?: ReadonlySet<string> | undefined;
+	github?: GithubPort | undefined;
+	pr?: PrInfo | undefined;
 }
 
 type GitToolEnv =

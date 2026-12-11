@@ -11,8 +11,8 @@ export interface DockerResult {
 export interface RunDockerOptions {
 	network?: "none" | "default";
 	mounts?: string[];
-	env?: Record<string, string>;
-	user?: string;
+	env?: Record<string, string> | undefined;
+	user?: string | undefined;
 	/** Extra `docker run` flags, such as `--cap-add ALL`, placed before the image name. */
 	dockerArgs?: string[];
 }

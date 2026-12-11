@@ -33,7 +33,7 @@ export interface Price {
 	input: number;
 	cachedInput: number;
 	output: number;
-	tiers?: PriceTier[];
+	tiers?: PriceTier[] | undefined;
 }
 
 export type PriceTable = Record<string, Price>;

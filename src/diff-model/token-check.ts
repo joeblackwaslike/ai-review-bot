@@ -916,7 +916,7 @@ export function leadingSignature(
 export interface ReshapeBlock {
 	filename: string;
 	lines: string[];
-	opener?: string;
+	opener?: string | undefined;
 	opensBrace: boolean;
 }
 

@@ -1,12 +1,12 @@
 import type { Page } from "./types.js";
 
 interface PaginateOptions {
-	offset?: number;
-	limit?: number;
+	offset?: number | undefined;
+	limit?: number | undefined;
 	defaultLimit: number;
 	maxLimit: number;
-	totalExact?: boolean;
-	notes?: string[];
+	totalExact?: boolean | undefined;
+	notes?: string[] | undefined;
 }
 
 /** Build one page of a list of `total` items, fetching only the requested range, clamping `limit` to `maxLimit` and reporting the effective values. */

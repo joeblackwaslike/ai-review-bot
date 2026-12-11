@@ -23,9 +23,9 @@ export class GitError extends Error {
 		readonly exitCode: number | null,
 		stderr: string,
 		readonly details: {
-			signal?: NodeJS.Signals | null;
-			code?: string | number | null;
-			timedOutMs?: number;
+			signal?: NodeJS.Signals | null | undefined;
+			code?: string | number | null | undefined;
+			timedOutMs?: number | undefined;
 			cause?: unknown;
 		} = {},
 	) {
@@ -63,12 +63,12 @@ export class GitError extends Error {
 export function runGit(
 	args: string[],
 	opts: {
-		cwd?: string;
-		gitDir?: string;
+		cwd?: string | undefined;
+		gitDir?: string | undefined;
 		env: Record<string, string>;
-		input?: Buffer;
-		timeoutMs?: number;
-		maxBuffer?: number;
+		input?: Buffer | undefined;
+		timeoutMs?: number | undefined;
+		maxBuffer?: number | undefined;
 	},
 ): Promise<{ stdout: Buffer }> {
 	const argv = opts.gitDir ? ["--git-dir", opts.gitDir, ...args] : args;

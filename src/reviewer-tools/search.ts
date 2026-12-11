@@ -28,9 +28,9 @@ const UNTRUSTED_SKIPS = ["pyproject.toml", "pyrightconfig.json"];
 export interface SearchInput {
 	pattern: string;
 	ref: Ref;
-	glob?: string;
-	offset?: number;
-	limit?: number;
+	glob?: string | undefined;
+	offset?: number | undefined;
+	limit?: number | undefined;
 }
 
 export type SearchResult =
@@ -41,8 +41,8 @@ export type SearchResult =
 
 export interface SearchEnv {
 	ws: Workspace;
-	signal?: AbortSignal;
-	timeoutMs?: number;
+	signal?: AbortSignal | undefined;
+	timeoutMs?: number | undefined;
 }
 
 interface RgOutcome {

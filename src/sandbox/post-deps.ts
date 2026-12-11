@@ -34,7 +34,7 @@ export interface PostDepsOptions {
 	repo: string;
 	pullNumber: number;
 	/** The reviewer app's slug; when set, only reviews its `[bot]` account posted match a marker. */
-	appSlug?: string;
+	appSlug?: string | undefined;
 	scheduleRescan(runId: string, atMs: number): Promise<void> | void;
 	clock?: () => number;
 	emit?: (event: PostEvent) => void;

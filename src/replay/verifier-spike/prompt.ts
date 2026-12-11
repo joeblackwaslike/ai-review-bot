@@ -49,7 +49,10 @@ function renderFile(fileText: string, maxFileChars: number): string {
 
 export function buildVerifierPrompt(
 	input: VerifierInput,
-	options: { template?: string; maxFileChars?: number } = {},
+	options: {
+		template?: string | undefined;
+		maxFileChars?: number | undefined;
+	} = {},
 ): string {
 	return [
 		options.template ?? PROMPT_TEMPLATE,
@@ -62,7 +65,7 @@ export function buildVerifierPrompt(
 
 /** Hash of everything that shapes a verdict, so a changed prompt or schema never reuses cached verdicts. */
 export function computeVerifierPromptHash(
-	inputs: { template?: string } = {},
+	inputs: { template?: string | undefined } = {},
 ): string {
 	return createHash("sha256")
 		.update(

@@ -478,6 +478,7 @@ export const ConfigSchema = z
 				);
 			}
 			for (const [name, role] of Object.entries(reviewer.roles ?? {})) {
+				if (role === undefined) continue;
 				checkChoice(["reviewers", id, "roles", name], role.model, role.effort);
 			}
 			for (const [name, skill] of Object.entries(reviewer.skills ?? {})) {

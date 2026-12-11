@@ -141,7 +141,7 @@ export async function openDraftPr(opts: {
 interface PullFileLike {
 	filename: string;
 	status: string;
-	patch?: string;
+	patch?: string | undefined;
 }
 
 export async function postProviderReview(opts: {

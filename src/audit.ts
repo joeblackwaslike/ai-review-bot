@@ -55,10 +55,10 @@ export interface AuditParams {
 	app: App;
 	owner: string;
 	repo: string;
-	ref?: string;
-	extraInstructions?: string;
-	dryRun?: boolean;
-	provider?: LegacyProvider;
+	ref?: string | undefined;
+	extraInstructions?: string | undefined;
+	dryRun?: boolean | undefined;
+	provider?: LegacyProvider | undefined;
 }
 
 const BATCH_BYTES = 150 * 1024;
@@ -84,10 +84,10 @@ function batchFiles(files: AuditFile[]): AuditFile[][] {
 
 export interface PassUsage {
 	promptTokens: number;
-	cachedPromptTokens?: number;
+	cachedPromptTokens?: number | undefined;
 	completionTokens: number;
-	cachedInputTokens?: number;
-	reasoningTokens?: number;
+	cachedInputTokens?: number | undefined;
+	reasoningTokens?: number | undefined;
 }
 
 function tier1SkillAt(index: number): string {
@@ -116,11 +116,11 @@ export async function runAuditPass(opts: {
 	selection: ModelSelection;
 	extraInstructions: string;
 	meta: { owner: string; repo: string; ref: string };
-	auth?: ResolvedAuth;
+	auth?: ResolvedAuth | undefined;
 	/** Computed notes placed after the repo context of every audit message. */
-	diffModelSection?: string;
+	diffModelSection?: string | undefined;
 	/** Reviewer tools for the tool loop, handed to every agent; inert unless `REVIEWER_TUNING.toolLoop` is on. */
-	tools?: ToolEnv;
+	tools?: ToolEnv | undefined;
 }): Promise<{
 	review: ModelReview;
 	usage: PassUsage;
@@ -841,8 +841,8 @@ export interface ReviewPassResult {
 export async function runReviewPasses(opts: {
 	files: AuditFile[];
 	meta: { owner: string; repo: string; ref: string };
-	extraInstructions?: string;
-	resolveAuthFor?: (p: Provider) => Promise<ResolvedAuth>;
+	extraInstructions?: string | undefined;
+	resolveAuthFor?: ((p: Provider) => Promise<ResolvedAuth>) | undefined;
 }): Promise<ReviewPassResult> {
 	const { files, meta } = opts;
 	const extraInstructions = opts.extraInstructions ?? "";

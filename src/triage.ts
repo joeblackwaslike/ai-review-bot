@@ -7,7 +7,7 @@ import type { PersistedFinding } from "./review-state.js";
 import {
 	type ModelSelection,
 	outputBudget,
-	reasoningProviderOptions,
+	reasoningCallOptions,
 } from "./router.js";
 
 export const TriageSchema = z.object({
@@ -81,7 +81,7 @@ export async function triageReReview(
 			schema: buildTriageSchema(openFindings),
 			prompt,
 			maxOutputTokens: outputBudget(selection, 2000),
-			providerOptions: reasoningProviderOptions(selection),
+			...reasoningCallOptions(selection),
 		});
 		return object;
 	} catch (err) {
@@ -193,7 +193,7 @@ export async function revalidateFindings(
 			schema: z.object({ resolved: z.array(z.enum(ids)) }),
 			prompt,
 			maxOutputTokens: outputBudget(selection, 2000),
-			providerOptions: reasoningProviderOptions(selection),
+			...reasoningCallOptions(selection),
 		});
 		return [...moot, ...object.resolved];
 	} catch (err) {
@@ -214,9 +214,9 @@ interface CompareOctokit {
 export interface DeltaFile {
 	filename: string;
 	status: string;
-	patch?: string;
+	patch?: string | undefined;
 	/** Set by GitHub on a renamed file. */
-	previous_filename?: string;
+	previous_filename?: string | undefined;
 }
 
 export interface DeltaMeta {
@@ -243,7 +243,7 @@ async function fetchCompareFiles(
 	repo: string,
 	baseSha: string,
 	headSha: string,
-): Promise<{ files: DeltaFile[]; status?: string }> {
+): Promise<{ files: DeltaFile[]; status?: string | undefined }> {
 	const res = await octokit.request(
 		"GET /repos/{owner}/{repo}/compare/{basehead}",
 		{ owner, repo, basehead: `${baseSha}...${headSha}` },

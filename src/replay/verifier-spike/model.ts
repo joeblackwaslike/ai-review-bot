@@ -5,7 +5,7 @@ import { computeCost, createAIModel } from "../../models.js";
 import {
 	type ModelSelection,
 	outputBudget,
-	reasoningProviderOptions,
+	reasoningCallOptions,
 } from "../../router.js";
 import type { Provider } from "../types.js";
 import { buildVerifierPrompt, VerifierSchema } from "./prompt.js";
@@ -84,7 +84,7 @@ export function modelCall(
 				schema: VerifierSchema,
 				maxOutputTokens: outputBudget(spec, 512),
 				maxRetries: 1,
-				providerOptions: reasoningProviderOptions(spec),
+				...reasoningCallOptions(spec),
 				prompt: buildVerifierPrompt({
 					title: item.title,
 					path: item.path,

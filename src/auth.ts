@@ -309,7 +309,11 @@ export function makeAnthropicOAuthFetch(
 				// non-JSON body — leave untouched
 			}
 		}
-		return baseFetch(input, { ...init, headers, body });
+		return baseFetch(input, {
+			...init,
+			headers,
+			...(body === undefined ? {} : { body }),
+		});
 	}) as typeof fetch;
 }
 
@@ -401,7 +405,11 @@ export function makeCodexFetch(
 				// non-JSON body — leave untouched
 			}
 		}
-		const res = await baseFetch(input, { ...init, headers, body });
+		const res = await baseFetch(input, {
+			...init,
+			headers,
+			...(body === undefined ? {} : { body }),
+		});
 		// ai-review-bot-wt8: since `stream:true` is now always forced above, a
 		// successful response is always SSE-framed — the AI SDK's non-streaming
 		// generateObject can't parse that directly ("Invalid JSON response").

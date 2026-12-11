@@ -337,7 +337,7 @@ export async function fetchReviewRules(args: {
 	owner: string;
 	repo: string;
 	kv: RepoConfigKv | null;
-	changedPaths?: readonly string[];
+	changedPaths?: readonly string[] | undefined;
 	deadlineMs?: number;
 	head?: DefaultBranchHead;
 }): Promise<ReviewRules> {

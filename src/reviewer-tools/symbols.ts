@@ -43,12 +43,15 @@ export interface SymbolEnv {
 	ws: Workspace;
 	backend: SymbolBackend;
 	reader: BlobReader;
-	signal?: AbortSignal;
-	semanticLanguages?: ReadonlySet<string>;
+	signal?: AbortSignal | undefined;
+	semanticLanguages?: ReadonlySet<string> | undefined;
 }
 
 type Precision = { precision: "semantic" | "lexical" };
-type Paging = { offset?: number; limit?: number };
+type Paging = {
+	offset?: number | undefined;
+	limit?: number | undefined;
+};
 type SymbolPage<T> = Page<T> & Precision;
 type ReferencePage = SymbolPage<Site> & { per_file: Record<string, number> };
 
@@ -238,7 +241,7 @@ interface Hit {
 
 async function lexicalSearch(
 	env: SymbolEnv,
-	input: { pattern: string; ref: Ref; glob?: string },
+	input: { pattern: string; ref: Ref; glob?: string | undefined },
 ): Promise<{ hits: Hit[]; exact: boolean; notes: string[] } | ToolError> {
 	const all = await searchAll(env, input);
 	if ("error" in all) return all;
@@ -388,7 +391,7 @@ export async function symbolsOverview(
 /** Find where `name` is declared: semantic with source text from the blob reader, or lexical candidates. */
 export async function findSymbol(
 	env: SymbolEnv,
-	input: { name: string; ref: Ref; glob?: string } & Paging,
+	input: { name: string; ref: Ref; glob?: string | undefined } & Paging,
 ): Promise<SymbolPage<Declaration & { source: string }> | ToolError> {
 	env.signal?.throwIfAborted();
 	const badRefError = badRef(input.ref);
@@ -471,7 +474,12 @@ export async function findSymbol(
 /** Find reference sites of `name`: semantic through the backend, or a word-boundary search in lexical mode. */
 export async function findReferences(
 	env: SymbolEnv,
-	input: { name: string; ref: Ref; path?: string; glob?: string } & Paging,
+	input: {
+		name: string;
+		ref: Ref;
+		path?: string | undefined;
+		glob?: string | undefined;
+	} & Paging,
 ): Promise<ReferencePage | ToolError> {
 	env.signal?.throwIfAborted();
 	const badRefError = badRef(input.ref);

@@ -150,9 +150,9 @@ export function classifyAgentError(err: unknown): AgentFailure {
 }
 
 interface FinishedUsage {
-	inputTokens?: number;
-	outputTokens?: number;
-	cacheReadTokens?: number;
+	inputTokens?: number | undefined;
+	outputTokens?: number | undefined;
+	cacheReadTokens?: number | undefined;
 }
 
 const FINISHED_USAGE = new WeakMap<object, FinishedUsage>();
@@ -167,7 +167,7 @@ export function attachFinishedUsage(err: unknown, usage: FinishedUsage): void {
 interface ErrorUsage {
 	promptTokens: number;
 	completionTokens: number;
-	cachedPromptTokens?: number;
+	cachedPromptTokens?: number | undefined;
 }
 
 function finishedUsageOf(err: unknown): ErrorUsage | undefined {

@@ -62,11 +62,13 @@ export interface ToolAgentArgs {
 	ready: () => Readiness;
 	deadlineAtMs: number;
 	schema: typeof ModelReviewSchema;
-	now?: () => number;
-	sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
-	signal?: AbortSignal;
-	maxOutputTokens?: number;
-	providerOptions?: Parameters<typeof generateText>[0]["providerOptions"];
+	now?: (() => number) | undefined;
+	sleep?: ((ms: number, signal?: AbortSignal) => Promise<void>) | undefined;
+	signal?: AbortSignal | undefined;
+	maxOutputTokens?: number | undefined;
+	providerOptions?:
+		| Parameters<typeof generateText>[0]["providerOptions"]
+		| undefined;
 }
 
 const sum = (a?: number, b?: number) =>
@@ -302,10 +304,14 @@ export async function runToolAgent(
 			tools: timed,
 			output: Output.object({ schema: args.schema }),
 			stopWhen: stepCountIs(toolFree ? 1 : MAX_STEPS - completed),
-			maxOutputTokens: args.maxOutputTokens,
+			...(args.maxOutputTokens === undefined
+				? {}
+				: { maxOutputTokens: args.maxOutputTokens }),
 			maxRetries: 0,
-			providerOptions: args.providerOptions,
-			abortSignal: args.signal,
+			...(args.providerOptions === undefined
+				? {}
+				: { providerOptions: args.providerOptions }),
+			...(args.signal === undefined ? {} : { abortSignal: args.signal }),
 			prepareStep: () => {
 				if (closed) return { activeTools: [] };
 				clearTimeout(timer);

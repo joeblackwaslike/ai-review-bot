@@ -7,10 +7,9 @@ const DROPPED_BELOW: Record<SeverityFloor, readonly string[]> = {
 };
 
 /** Splits findings by a severity floor. P0 and P1 are never dropped. */
-export function applySeverityFloor<T extends { severity?: string | null }>(
-	findings: T[],
-	floor: SeverityFloor,
-): { kept: T[]; dropped: T[] } {
+export function applySeverityFloor<
+	T extends { severity?: string | null | undefined },
+>(findings: T[], floor: SeverityFloor): { kept: T[]; dropped: T[] } {
 	const below = DROPPED_BELOW[floor];
 	const kept: T[] = [];
 	const dropped: T[] = [];

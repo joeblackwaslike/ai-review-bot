@@ -29,9 +29,9 @@ export interface LiveFinding {
 	title: string;
 	path: string | null;
 	line: number | null;
-	body?: string;
-	severity?: string;
-	suppressible?: boolean;
+	body?: string | undefined;
+	severity?: string | undefined;
+	suppressible?: boolean | undefined;
 }
 
 /** What one live review produced: findings, every agent candidate, what the
@@ -63,7 +63,7 @@ export interface LiveRoundReport {
 	agentRuns: AgentRunEvent[];
 	toolsAborted: boolean;
 	/** The model the strategy routed this round to, when it reports one. */
-	model?: string;
+	model?: string | undefined;
 	trace: RoundTrace;
 }
 
@@ -76,7 +76,7 @@ export interface LiveReport {
 	rounds: LiveRoundReport[];
 	checkoutUnavailable: number[];
 	/** Why the run ended before every round ran: the cost cap, or a round whose usage could not be priced. */
-	stopped?: "cap" | "unpriced";
+	stopped?: "cap" | "unpriced" | undefined;
 }
 
 /** A strategy run that threw. `partial.spentUsd` counts the failing round at its estimate. That is an estimate, not an upper bound: the strategy reported no usage, so what the round really cost is unknown and can be higher. `partial.rounds` holds only finished rounds. */
@@ -95,13 +95,13 @@ export interface LiveOptions {
 	labels: LabelFile;
 	rounds: number[];
 	maxCostUsd: number;
-	asReviewer?: ReviewerId;
+	asReviewer?: ReviewerId | undefined;
 	strategy: ReviewStrategy;
 	fetchDiff: (
 		round: Round,
 	) => Promise<{ diff: string; files: PullFile[]; approximate: boolean }>;
-	out?: (s: string) => void;
-	withCheckout?: typeof realWithCheckout;
+	out?: ((s: string) => void) | undefined;
+	withCheckout?: typeof realWithCheckout | undefined;
 }
 
 function confirmedClaimIds(labels: LabelFile): Set<string> {
@@ -116,7 +116,7 @@ function confirmedClaimIds(labels: LabelFile): Set<string> {
 
 function toolCallCount(result: {
 	toolCalls: unknown[];
-	agentRuns?: AgentRunEvent[];
+	agentRuns?: AgentRunEvent[] | undefined;
 }): number {
 	if (!result.agentRuns?.length) return result.toolCalls.length;
 	return result.agentRuns.reduce(

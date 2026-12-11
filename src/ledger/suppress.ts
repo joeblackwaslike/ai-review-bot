@@ -76,9 +76,9 @@ const isBlockingSeverity = (s: string | null | undefined) =>
  * (general) one has no thread, so only P0 and P1 decide. An advisory one
  * never blocks. */
 export function blocksVerdict(f: {
-	path?: string | null;
-	severity?: string | null;
-	advisory?: boolean;
+	path?: string | null | undefined;
+	severity?: string | null | undefined;
+	advisory?: boolean | undefined;
 }): boolean {
 	return !f.advisory && (Boolean(f.path) || isBlockingSeverity(f.severity));
 }

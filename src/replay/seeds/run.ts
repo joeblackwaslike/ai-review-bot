@@ -13,13 +13,13 @@ import {
 const SEED_WALL_MS = 210_000;
 
 export interface SeedRunOptions {
-	root?: string;
+	root?: string | undefined;
 	out: (s: string) => void;
 }
 
 export interface SeedStrategyOptions extends SeedRunOptions {
 	maxCostUsd: number;
-	onGate?: (gate: SeedGate) => void;
+	onGate?: ((gate: SeedGate) => void) | undefined;
 }
 
 const message = (err: unknown): string =>

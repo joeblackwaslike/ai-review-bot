@@ -12,7 +12,7 @@ const GENERIC_NOTE = "repo config could not be read";
 
 export interface RepoConfigResult {
 	config?: RepoConfig;
-	note?: string;
+	note?: string | undefined;
 }
 
 export interface RepoConfigOctokit {

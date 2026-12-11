@@ -21,10 +21,10 @@ export class ToolError extends Error {
 		readonly exitCode: number | null,
 		stderr: string,
 		readonly details: {
-			signal?: NodeJS.Signals | null;
-			code?: string | number | null;
-			timedOutMs?: number;
-			reason?: string;
+			signal?: NodeJS.Signals | null | undefined;
+			code?: string | number | null | undefined;
+			timedOutMs?: number | undefined;
+			reason?: string | undefined;
 		} = {},
 	) {
 		const redacted = args.map(redact);
@@ -68,10 +68,10 @@ export function runTool(
 	bin: string,
 	args: string[],
 	opts: {
-		cwd?: string;
+		cwd?: string | undefined;
 		env: Record<string, string>;
-		timeoutMs?: number;
-		maxBuffer?: number;
+		timeoutMs?: number | undefined;
+		maxBuffer?: number | undefined;
 	},
 ): Promise<{ stdout: string; stderr: string }> {
 	const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;

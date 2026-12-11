@@ -33,7 +33,7 @@ export type PostEvent =
 	| {
 			type: "review_post_lookup_failed";
 			runId: string;
-			postStatus?: number;
+			postStatus?: number | undefined;
 			postErrorName: string;
 			lookupErrorName: string;
 	  }

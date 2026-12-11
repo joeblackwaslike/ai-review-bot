@@ -7,7 +7,7 @@ import type { LegacyProvider } from "../../reviewer-id.js";
 import {
 	type ModelSelection,
 	outputBudget,
-	reasoningProviderOptions,
+	reasoningCallOptions,
 } from "../../router.js";
 import type { Scope, Verdict } from "./types.js";
 
@@ -126,7 +126,7 @@ export function modelJudge(spec: JudgeSpec, auth: ResolvedAuth): Judge {
 			schema: JudgementSchema,
 			maxOutputTokens: outputBudget(spec, 512),
 			maxRetries: 0,
-			providerOptions: reasoningProviderOptions(spec),
+			...reasoningCallOptions(spec),
 			prompt: buildJudgePrompt(input),
 		});
 		return object;

@@ -52,7 +52,7 @@ export async function runResultsAdjudication(args: {
 	plan: boolean;
 	client: GhClient;
 	out: (s: string) => void;
-	cacheDir?: string;
+	cacheDir?: string | undefined;
 	judges: AdjudicationRun["judges"];
 	registry: (name: string) => ReviewStrategy;
 }): Promise<number> {

@@ -17,7 +17,7 @@ export interface PollDeps {
 	) => Promise<OctokitLike>;
 	nowMs: number;
 	/** Wall-clock time (`Date.now()` scale) after which no new comment is started; the rest wait for the next run. */
-	deadlineMs?: number;
+	deadlineMs?: number | undefined;
 }
 
 const POLL_CONCURRENCY = 8;

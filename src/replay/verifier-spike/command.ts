@@ -11,8 +11,8 @@ export interface SpikeArgs {
 	plan: boolean;
 	json: boolean;
 	maxCostUsd: number;
-	fixtures?: string;
-	cacheDir?: string;
+	fixtures?: string | undefined;
+	cacheDir?: string | undefined;
 }
 
 const DEFAULT_MAX_COST_USD = 10;
@@ -64,7 +64,7 @@ export interface SpikeDeps {
 	call: RunOptions["call"];
 	costOf: typeof computeCost;
 	/** Calls in flight at once; the cost cap can be overshot by up to this many calls. */
-	concurrency?: number;
+	concurrency?: number | undefined;
 }
 
 const USAGE =

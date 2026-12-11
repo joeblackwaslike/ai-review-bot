@@ -47,9 +47,9 @@ export interface RunnerDeps {
 	runStrategy: typeof runStrategyFn;
 	store: Pick<ResultsStore, "append" | "hasCell" | "readAll">;
 	now: () => Date;
-	withCheckout?: typeof realWithCheckout;
-	modelFor?: (input: StrategyInput) => string;
-	out?: (s: string) => void;
+	withCheckout?: typeof realWithCheckout | undefined;
+	modelFor?: ((input: StrategyInput) => string) | undefined;
+	out?: ((s: string) => void) | undefined;
 }
 
 export interface PlannedCell {
@@ -140,7 +140,7 @@ export class InputBuilder {
 		fixtureId: string,
 		roundIndex: number,
 		plan: ExperimentPlan,
-		extra: { spendTargetUsd?: number; ledger?: Ledger },
+		extra: { spendTargetUsd?: number | undefined; ledger?: Ledger | undefined },
 	): Promise<{ input: StrategyInput; round: Round; loaded: LoadedFixture }> {
 		const loaded = this.deps.fixtures[fixtureId] as LoadedFixture;
 		const round = loaded.fixture.rounds.find(

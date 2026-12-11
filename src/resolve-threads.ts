@@ -68,7 +68,11 @@ async function fetchOwnOpenThreads(
 	owner: string,
 	repo: string,
 	pullNumber: number,
-	own: { commentPrefix: string; reviewer: ReviewerId; appSlug?: string },
+	own: {
+		commentPrefix: string;
+		reviewer: ReviewerId;
+		appSlug?: string | undefined;
+	},
 ): Promise<ReviewThread[]> {
 	const threads: ReviewThread[] = [];
 	let cursor: string | null = null;
@@ -127,7 +131,7 @@ export async function resolveStaleThreads(
 	options: {
 		commentPrefix: string;
 		reviewer: ReviewerId;
-		appSlug?: string;
+		appSlug?: string | undefined;
 		resolved: readonly ResolvedFindingRef[];
 	},
 ): Promise<number> {

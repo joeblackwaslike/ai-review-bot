@@ -96,7 +96,7 @@ export function suggestionFingerprint(code: string): string | null {
 export function formatFpMarkers(markers: {
 	fp?: string;
 	sfp?: string;
-	advisory?: boolean;
+	advisory?: boolean | undefined;
 }): string {
 	return [
 		markers.fp ? `<!-- ai-review:fp=${markers.fp} -->` : "",

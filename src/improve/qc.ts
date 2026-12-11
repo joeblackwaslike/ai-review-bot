@@ -5,7 +5,7 @@ import { createAIModel } from "../models.js";
 import { SEVERITY_LEVELS } from "../review.js";
 import type { ReviewerId } from "../reviewer-id.js";
 import { resolveJudgeRole } from "../roles.js";
-import { outputBudget, reasoningProviderOptions } from "../router.js";
+import { outputBudget, reasoningCallOptions } from "../router.js";
 
 export const QcVerdictSchema = z.object({
 	isFalsePositive: z
@@ -102,7 +102,7 @@ export async function judgeFinding(
 			// Reasoning tokens bill against this budget, so a judge running with an
 			// effort level needs headroom or it returns no object at all.
 			maxOutputTokens: outputBudget(selection, 1500),
-			providerOptions: reasoningProviderOptions(selection),
+			...reasoningCallOptions(selection),
 		});
 		return object;
 	} catch (err) {

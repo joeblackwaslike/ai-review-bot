@@ -28,9 +28,9 @@ export interface RunOptions {
 		fileText: string;
 	}) => Promise<CallResult>;
 	cacheDir: string;
-	maxCostUsd?: number;
-	concurrency?: number;
-	onProgress?: (done: number, total: number) => void;
+	maxCostUsd?: number | undefined;
+	concurrency?: number | undefined;
+	onProgress?: ((done: number, total: number) => void) | undefined;
 }
 
 export interface RunSummary {
