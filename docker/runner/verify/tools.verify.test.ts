@@ -39,6 +39,31 @@ describe("runner image tools", () => {
 		);
 	});
 
+	it("lists processes with the ps command the sandbox backend runs", async () => {
+		const result = await bash("ps -eo pid=,pgid=,lstart=,args=");
+		expect(result.exitCode, result.stderr).toBe(0);
+		expect(result.stdout).toMatch(/^\s*\d+\s+\d+\s+\w{3} \w{3}/m);
+	});
+
+	it("reports the pinned procps version", async () => {
+		const result = await bash("ps --version");
+		expect(result.exitCode, result.stderr).toBe(0);
+		expect(result.stdout).toContain(
+			`procps-ng ${upstream(TOOL_VERSIONS.procps.replace(/^\d+:/, ""))}`,
+		);
+	});
+
+	it("provides the util-linux commands the launch wrapper needs", async () => {
+		const result = await bash(
+			"flock --version | head -1; setsid --version | head -1",
+		);
+		expect(result.exitCode, result.stderr).toBe(0);
+		const [flock, setsid] = result.stdout.trim().split("\n");
+		const expected = `util-linux ${upstream(TOOL_VERSIONS.utilLinux)}`;
+		expect(flock).toContain(expected);
+		expect(setsid).toContain(expected);
+	});
+
 	it.each(
 		Object.entries(TOOL_VERSIONS.python),
 	)("provides CPython %s at %s under the opt tree", async (minor, patch) => {
@@ -99,6 +124,24 @@ describe("runner image tools", () => {
 	it("the default user can write nothing outside its home, /tmp and /var/tmp", async () => {
 		const result = await bash(
 			"find /opt /usr /etc /bin /sbin /lib /var -xdev -path /var/tmp -prune -o ! -type l -writable -print 2>/dev/null; find / -xdev -perm /6000 -type f -print 2>/dev/null; true",
+		);
+		expect(result.exitCode, result.stderr).toBe(0);
+		expect(result.stdout.trim()).toBe("");
+	});
+
+	it("has no setuid or setgid files", async () => {
+		const result = await bash(
+			"find / -xdev -perm /6000 -type f -print 2>/dev/null; true",
+			undefined,
+			"root",
+		);
+		expect(result.exitCode, result.stderr).toBe(0);
+		expect(result.stdout.trim()).toBe("");
+	});
+
+	it("ships none of the privilege tools that util-linux and procps bring along", async () => {
+		const result = await bash(
+			"for p in /usr/bin/su /usr/sbin/runuser /usr/bin/nsenter /usr/bin/unshare /usr/bin/setpriv /usr/sbin/agetty /usr/sbin/sulogin /usr/sbin/sysctl /etc/pam.d; do test -e $p && echo $p; done; true",
 		);
 		expect(result.exitCode, result.stderr).toBe(0);
 		expect(result.stdout.trim()).toBe("");
