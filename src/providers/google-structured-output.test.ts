@@ -72,10 +72,11 @@ describe("Gemini structured output", () => {
 			{ fetch: fakeFetch },
 		).languageModel(`${selection.provider}/${selection.model}`);
 
+		const providerOptions = reasoningProviderOptions(selection);
 		const result = await generateObject({
 			model,
 			schema: ModelReviewSchema,
-			providerOptions: reasoningProviderOptions(selection),
+			...(providerOptions === undefined ? {} : { providerOptions }),
 			messages: [{ role: "user", content: "review" }],
 		});
 

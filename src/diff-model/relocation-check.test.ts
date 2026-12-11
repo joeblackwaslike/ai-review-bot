@@ -372,7 +372,7 @@ describe("verifyRelocation", () => {
 			const { files, op, divergence } = changedMove();
 			const forged = withDivergence(op, {
 				...divergence,
-				base: divergence.head,
+				...(divergence.head === undefined ? {} : { base: divergence.head }),
 			});
 			expect(verifyRelocation(forged, files)).toBe(false);
 		});
@@ -1039,8 +1039,8 @@ describe("verifyRelocation independent small-claim rules", () => {
 				{
 					kind: "changed",
 					class: "code",
-					base: op.from[0],
-					head: op.to[0],
+					...(op.from[0] === undefined ? {} : { base: op.from[0] }),
+					...(op.to[0] === undefined ? {} : { head: op.to[0] }),
 					original,
 				},
 			],
@@ -1711,7 +1711,7 @@ describe("verifyRelocation through the token path", () => {
 				{
 					kind: "changed",
 					class: "code",
-					base: op.from[0],
+					...(op.from[0] === undefined ? {} : { base: op.from[0] }),
 					head: { ...(op.to[0] as Span), endLine: 10 },
 					original: BASE[0] as string,
 				},

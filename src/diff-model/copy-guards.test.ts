@@ -115,7 +115,8 @@ describe("sourceNew through a relocation", () => {
 		expect(op?.shape?.sourceNew).toBe(true);
 		expect(op?.reviewWeight).toBeGreaterThanOrEqual(1);
 		expect(accepts(op as Operation, laundered)).toBe(true);
-		const forged = { ...op, shape: undefined, reviewWeight: 0 } as Operation;
+		const { shape: _shape, ...bare } = op as Operation;
+		const forged = { ...bare, reviewWeight: 0 };
 		expect(accepts(forged, laundered)).toBe(false);
 		expect(modelCopies(laundered)[0]?.shape?.sourceNew).toBe(true);
 		expect(model(laundered).droppedClaims).toBe(0);

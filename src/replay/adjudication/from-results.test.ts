@@ -156,7 +156,12 @@ function setup(
 				cand("alpha finding about the retry loop here", 2),
 				cand("gamma real finding about the queue drain", 2),
 			],
-			{ fixtureId: "o/r#1", version: opts.cellVersion },
+			{
+				fixtureId: "o/r#1",
+				...(opts.cellVersion === undefined
+					? {}
+					: { version: opts.cellVersion }),
+			},
 		),
 		...(opts.offPatch
 			? [

@@ -784,7 +784,7 @@ describe("renderDiffModel copies", () => {
 			type: "copy",
 			from: [span("src/a.ts", "head", 1, 8)],
 			to: [span("src/b.ts", "head", 3, 10)],
-			shape,
+			...(shape === undefined ? {} : { shape }),
 		});
 
 	it.each([

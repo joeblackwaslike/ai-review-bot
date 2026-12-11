@@ -413,7 +413,7 @@ describe("default match bar with an unset nearby field", () => {
 		line: 41,
 		title: "missing retry handler leaks socket memory quickly",
 	});
-	const unset = { ...DEFAULT_CLAIM_MATCH, nearby: undefined };
+	const { nearby: _nearby, ...unset } = DEFAULT_CLAIM_MATCH;
 
 	it("sits exactly on and just under the 0.5 title bar", () => {
 		expect(jaccard(claimTokens(base.title), claimTokens(atBar.title))).toBe(

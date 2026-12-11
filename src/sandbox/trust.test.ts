@@ -32,7 +32,7 @@ describe("isTrustedForSandbox", () => {
 		).toBe(false);
 		expect(isTrustedForSandbox({ ...trusted, headRepoId: 7 })).toBe(false);
 		expect(isTrustedForSandbox({ ...trusted, sender: undefined })).toBe(false);
-		for (const permission of ["read", "none", undefined] as const) {
+		for (const permission of ["read", "none"] as const) {
 			expect(
 				isTrustedForSandbox({
 					...trusted,
@@ -40,6 +40,12 @@ describe("isTrustedForSandbox", () => {
 				}),
 			).toBe(false);
 		}
+		expect(
+			isTrustedForSandbox({
+				...trusted,
+				sender: { login: "joe", type: "User" },
+			}),
+		).toBe(false);
 	});
 
 	it("rejects a deleted fork (null head repo id)", () => {

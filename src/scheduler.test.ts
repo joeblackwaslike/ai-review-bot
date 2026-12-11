@@ -173,7 +173,8 @@ describe("reviewerOfMessage", () => {
 describe("scheduleReview message body", () => {
 	it("publishes both fields for claude, derived from the reviewer", async () => {
 		publishJSON.mockResolvedValueOnce({ messageId: "m" });
-		await scheduleReview(cfg, { ...msg, provider: undefined }, 0);
+		const { provider: _provider, ...legacy } = msg;
+		await scheduleReview(cfg, legacy, 0);
 		expect(at(publishJSON.mock.calls, 0)[0].body).toMatchObject({
 			reviewer: "claude",
 			provider: "anthropic",

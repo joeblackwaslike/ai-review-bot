@@ -24,7 +24,7 @@ const deps = (
 	root: harness.deps.root,
 	idleMs: 10 * MIN,
 	maxSessionAgeMs: 24 * 60 * MIN,
-	emit: harness.deps.emit,
+	...(harness.deps.emit === undefined ? {} : { emit: harness.deps.emit }),
 	...overrides,
 });
 

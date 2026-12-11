@@ -19,7 +19,7 @@ const sweepDeps = (
 	root: harness.deps.root,
 	idleMs: IDLE_MS,
 	maxSessionAgeMs: 24 * 60 * MIN,
-	emit: harness.deps.emit,
+	...(harness.deps.emit === undefined ? {} : { emit: harness.deps.emit }),
 	...overrides,
 });
 

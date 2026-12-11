@@ -56,7 +56,7 @@ interface World {
 	overrides?: Record<string, unknown>;
 	config?: Record<string, unknown>;
 	files?: unknown[];
-	seenPaths?: readonly string[];
+	seenPaths?: readonly string[] | undefined;
 }
 
 function prepareFor(world: World) {
