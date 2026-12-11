@@ -6,20 +6,19 @@ describe("RepoConfigSchema", () => {
 	it("accepts a minimal file", () => {
 		expect(RepoConfigSchema.safeParse({ version: 1 }).success).toBe(true);
 	});
-	it("rejects enabled true", () => {
+	it("accepts enabled true as a no-op", () => {
 		const r = RepoConfigSchema.safeParse({
 			version: 1,
 			reviewers: { anthropic: { enabled: true } },
 		});
-		expect(r.success).toBe(false);
+		expect(r.success).toBe(true);
 	});
-	it("rejects an unknown key", () => {
+	it("strips unknown keys instead of rejecting them", () => {
 		expect(RepoConfigSchema.safeParse({ version: 1, extra: 1 }).success).toBe(
-			false,
+			true,
 		);
-		expect(
-			RepoConfigSchema.safeParse({ version: 1, review: { nope: 1 } }).success,
-		).toBe(false);
+		const parsed = RepoConfigSchema.parse({ version: 1, review: { nope: 1 } });
+		expect(parsed.review).toEqual({});
 	});
 	it("rejects an unknown skill name", () => {
 		const bad = {

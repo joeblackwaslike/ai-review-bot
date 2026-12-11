@@ -936,7 +936,7 @@ export async function maybeSubmitReview(args: {
 		});
 		return {
 			status: "skipped",
-			reason: "disabled by the repository's .github/ai-review.yml",
+			reason: "disabled by the repository's .ai-review.yaml",
 		};
 	}
 

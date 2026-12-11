@@ -1,18 +1,18 @@
 # Per-repo override file
 
-A repository can narrow how it is reviewed by committing `.github/ai-review.yml`. The file can only make the review stricter or quieter. The deployment config, env and Edge Config set the ceiling, and the file cannot raise it.
+A repository can narrow how it is reviewed by committing `.ai-review.yaml` at the repo root. The file can only make the review stricter or quieter. The deployment config, env and Edge Config set the ceiling, and the file cannot raise it.
 
 ## Where it is read from
 
 The bot reads the file from the repo's default branch, never from the PR head. A PR author cannot change how their own PR is reviewed. A change to the file takes effect once it merges, and the bot caches the result for up to 10 minutes per default-branch commit.
 
-The file must be a regular file of 20 KB or less, valid UTF-8 and valid YAML.
+The file must be a regular file of 20 KB or less, valid UTF-8 and valid YAML. The old `.github/ai-review.yml` path is no longer read.
 
 ## What a repo can set
 
 | Key | Effect |
 | --- | --- |
-| `reviewers.<id>.enabled: false` | Turn one reviewer off in this repo. |
+| `reviewers.<id>.enabled: false` | Turn one reviewer off in this repo. `enabled: true` is accepted and does nothing. |
 | `reviewers.<id>.runOn` | Run that reviewer only on these tiers. |
 | `reviewers.<id>.skills.<name>.enabled: false` | Turn one skill off for that reviewer. |
 | `routing.sensitivePathPatterns` | Extra path fragments that count as sensitive when the PR is classified. A path matches if it contains the fragment, ignoring case. Up to 50 fragments, each 3 to 100 characters. |
@@ -22,7 +22,7 @@ The file must be a regular file of 20 KB or less, valid UTF-8 and valid YAML.
 
 ## What a repo cannot do
 
-- Enable a reviewer or skill that the deployment disabled. Only `enabled: false` is accepted.
+- Enable a reviewer or skill that the deployment disabled. Only `enabled: false` has an effect; `enabled: true` is accepted and ignored.
 - Add a model, change a model's tier or effort, or change a GitHub App.
 - Exceed the deployment's budgets.
 - Lower anything: `minSeverity` cannot go below the deployment value, and `runOn` cannot add a tier the deployment excludes.
@@ -43,12 +43,16 @@ The file must be a regular file of 20 KB or less, valid UTF-8 and valid YAML.
 
 ## An invalid file
 
-An invalid file is ignored as a whole. The review still posts, and its body carries a one-line note that names the problem, for example `.github/ai-review.yml is invalid at review/minSeverity (invalid_value)`. The note names the field and the error code, never the value. A missing file is not an error and adds no note.
+An invalid file is ignored as a whole. The review still posts, and its body carries a one-line note that names the problem, for example `.ai-review.yaml is invalid at review/minSeverity (invalid_value)`. The note names the field and the error code, never the value. A missing file is not an error and adds no note.
+
+## Unknown keys
+
+This project's own operator config uses the same filename, so the per-repo reader does not reject keys it does not know. It applies the keys it understands and ignores the rest. A key is reported, in one note naming up to 5 dotted paths (`.ai-review.yaml has keys no schema defines: review.minSeverty`), only when neither the per-repo schema nor the operator schema defines it at that path. A typo is reported. An operator key such as `review.disabledSkills` is ignored without a note. A known key with a bad value still invalidates the whole file.
 
 ## Example
 
 ```yaml
-# .github/ai-review.yml
+# .ai-review.yaml
 version: 1
 
 reviewers:

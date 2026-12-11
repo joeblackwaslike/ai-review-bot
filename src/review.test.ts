@@ -13161,7 +13161,7 @@ describe("per-repo overrides", () => {
 
 	it("the review body carries the repo note as one line", async () => {
 		runAgents();
-		const note = "Ignored .github/ai-review.yml: invalid YAML.";
+		const note = "Ignored .ai-review.yaml: invalid YAML.";
 		const review = await buildReview({
 			octokit: buildOctokit(),
 			...baseContext,

@@ -88,6 +88,14 @@ describe("mergeRepoConfig", () => {
 		expect(out.reviewerDisabled).toBe(true);
 	});
 
+	it("repo enabled true leaves the reviewer enabled", () => {
+		const out = merge({
+			version: 1,
+			reviewers: { claude: { enabled: true } },
+		});
+		expect(out.reviewerDisabled).toBe(false);
+	});
+
 	it("repo cannot enable a deployment-disabled reviewer", () => {
 		const out = merge(
 			{ version: 1, reviewers: { claude: {} } },

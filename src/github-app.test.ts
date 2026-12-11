@@ -204,7 +204,7 @@ describe("maybeSubmitReview", () => {
 
 			expect(outcome).toEqual({
 				status: "skipped",
-				reason: "disabled by the repository's .github/ai-review.yml",
+				reason: "disabled by the repository's .ai-review.yaml",
 			});
 			expect(mockBuildReview).not.toHaveBeenCalled();
 			expect(kvStore.size).toBe(0);

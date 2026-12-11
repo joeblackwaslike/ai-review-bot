@@ -289,7 +289,7 @@ export interface ReviewContext {
 	 * Callers open the corpus inside it, so a connection failure rejects here
 	 * instead of failing the review before any agent runs. */
 	recordDiscards?: (discards: Discard[]) => Promise<void>;
-	/** Restrictive overrides from the repository's `.github/ai-review.yml`. */
+	/** Restrictive overrides from the repository's `.ai-review.yaml`. */
 	repoOverrides?: RepoOverrides;
 	/** One sanitized line about an ignored repo file, shown in the review body. */
 	repoNote?: string;
