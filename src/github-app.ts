@@ -569,7 +569,11 @@ async function loadRepoOverrides(args: {
 			...(head && { head }),
 		});
 	} catch (err) {
-		console.warn("repo config fetch failed; using deployment config", err);
+		console.warn("repo config fetch failed; using deployment config", {
+			owner,
+			repo,
+			status: errorStatus(err),
+		});
 	}
 	let reviewRules: ReviewRules | undefined;
 	if (withRules) {
@@ -1473,10 +1477,11 @@ function registerHandlers(app: App, configFn: () => Promise<AppConfig>) {
 					repoCommand = true;
 				}
 			} catch (err) {
-				console.warn(
-					"repo command lookup failed; using deployment command",
-					err,
-				);
+				console.warn("repo command lookup failed; using deployment command", {
+					owner,
+					repo,
+					status: errorStatus(err),
+				});
 			}
 		}
 

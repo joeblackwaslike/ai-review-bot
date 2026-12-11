@@ -128,7 +128,7 @@ export function fenceRules(text: string, path: string): string {
 		.join("");
 	for (let prev = ""; prev !== safe; ) {
 		prev = safe;
-		safe = safe.replace(/<\s*\/\s*review_rules\b[^>]*(?:>|$)/gi, "");
+		safe = safe.replace(/<\s*\/\s*review_rules\b[^>\n]*(?:>|$)/gim, "");
 	}
 	safe = safe.replace(
 		/^[ \t]*(#+)(.*)$/gm,

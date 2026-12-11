@@ -94,6 +94,20 @@ describe("AgentStageInput", () => {
 		expect(rebuilt.openTools).toBe(openTools);
 	});
 
+	it("accepts only a non-negative integer rejected-glob count", () => {
+		const withCount = (count: number) => {
+			const wire = JSON.parse(
+				JSON.stringify(toAgentStageInput(source, pricing)),
+			) as { repoOverrides: Record<string, unknown> };
+			wire.repoOverrides.ignorePathsRejected = count;
+			return AgentStageInputSchema.safeParse(wire).success;
+		};
+		expect(withCount(0)).toBe(true);
+		expect(withCount(3)).toBe(true);
+		expect(withCount(-1)).toBe(false);
+		expect(withCount(1.5)).toBe(false);
+	});
+
 	describe("review rules bounds", () => {
 		const wireWith = (reviewRules: unknown) => {
 			const wire = JSON.parse(

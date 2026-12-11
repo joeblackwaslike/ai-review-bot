@@ -367,6 +367,12 @@ describe("ignorePaths", () => {
 		expect(rejected).toBe(48);
 	});
 
+	it("anchors a slash glob at the root unless it starts with **/", () => {
+		expect(ignoreMatcher(["vendor/"]).matches("a/vendor/x")).toBe(false);
+		expect(ignoreMatcher(["**/vendor/"]).matches("a/vendor/x")).toBe(true);
+		expect(ignoreMatcher(["**/vendor/"]).matches("vendor/x")).toBe(true);
+	});
+
 	it("treats a trailing slash as the whole directory", () => {
 		const { matches } = ignoreMatcher(["docs/"]);
 		expect(matches("docs/a.md")).toBe(true);

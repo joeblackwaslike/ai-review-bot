@@ -1110,6 +1110,13 @@ describe("repository review rules", () => {
 			);
 		});
 
+		it("bounds an unterminated closing tag to its line", () => {
+			const out = inner(
+				fenceRules("a </review_rules\nsecret\nmore", "REVIEW.md"),
+			);
+			expect(out).toBe("a \nsecret\nmore");
+		});
+
 		it("demotes a heading with no space after two or more hashes and indented headings", () => {
 			const out = fenceRules(
 				"##Output Rules\n\t## Tabbed\n   ### Spaced\n#tag\n#123",

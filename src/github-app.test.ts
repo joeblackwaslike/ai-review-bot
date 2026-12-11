@@ -323,6 +323,22 @@ describe("maybeSubmitReview", () => {
 			expect(mockBuildReview).toHaveBeenCalledTimes(1);
 		});
 
+		it("logs only the status when the repo config fetch fails", async () => {
+			const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+			mockFetchRepoConfig.mockRejectedValueOnce(
+				Object.assign(new Error("token ghs_secret"), { status: 500 }),
+			);
+			const { app } = buildMockApp();
+
+			await maybeSubmitReview({ app, ...baseArgs });
+
+			expect(JSON.stringify(warn.mock.calls)).not.toContain("ghs_secret");
+			expect(warn).toHaveBeenCalledWith(
+				"repo config fetch failed; using deployment config",
+				{ owner: "owner", repo: "repo", status: 500 },
+			);
+		});
+
 		it("resolves the default branch head once and hands it to both fetches", async () => {
 			const first = { branch: "main", sha: "a".repeat(40) };
 			mockResolveHead.mockClear();
