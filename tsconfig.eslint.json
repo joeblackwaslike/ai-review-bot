@@ -1,0 +1,15 @@
+{
+	"extends": "./tsconfig.json",
+	"include": [
+		"api/**/*.ts",
+		"src/**/*.ts",
+		"scripts/**/*.ts",
+		"docker/runner/**/*.ts",
+		"*.config.ts"
+	],
+	"exclude": [
+		"docker/runner/fixtures/**",
+		"src/replay/seeds/**/base",
+		"src/replay/seeds/**/head"
+	]
+}

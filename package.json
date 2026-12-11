@@ -32,10 +32,10 @@
 	},
 	"scripts": {
 		"dev": "vercel dev",
-		"build": "tsc -p tsconfig.build.json",
+		"build": "node node_modules/typescript7/bin/tsc -p tsconfig.build.json",
 		"prepublishOnly": "pnpm build && pnpm typecheck && pnpm test",
 		"prepare": "husky",
-		"typecheck": "tsc --noEmit",
+		"typecheck": "node node_modules/typescript7/bin/tsc --noEmit",
 		"lint": "biome check .",
 		"test": "vitest run",
 		"test:redis": "bash scripts/test-redis.sh",
@@ -50,7 +50,11 @@
 		"docs:config": "bun scripts/gen-config-docs.ts",
 		"docs:dev": "vitepress dev docs",
 		"docs:build": "vitepress build docs",
-		"docs:preview": "vitepress preview docs"
+		"docs:preview": "vitepress preview docs",
+		"lint:eslint": "eslint . --max-warnings=0",
+		"lint:fix": "biome check --write .",
+		"format": "biome format --write .",
+		"commit": "cz"
 	},
 	"dependencies": {
 		"@ai-sdk/anthropic": "^3.0.135",
@@ -75,17 +79,40 @@
 	},
 	"devDependencies": {
 		"@biomejs/biome": "^2.4.12",
+		"@commitlint/cli": "^21.0.2",
+		"@commitlint/config-conventional": "^21.0.2",
 		"@types/node": "^22.15.3",
 		"@types/pg": "^8.20.0",
 		"bun": "1.4.4",
+		"commitizen": "^4.3.2",
+		"cz-conventional-changelog": "^3.3.0",
 		"drizzle-kit": "^0.31.10",
+		"eslint": "^9.39.5",
+		"eslint-import-resolver-typescript": "^4.4.6",
+		"eslint-plugin-import-x": "^4.12.2",
+		"eslint-plugin-no-secrets": "^1.1.2",
+		"eslint-plugin-sonarjs": "^3.0.7",
+		"eslint-plugin-unicorn": "^56.0.1",
 		"graphql": "^17.1.0",
 		"husky": "^9.1.7",
+		"lint-staged": "^15.5.2",
 		"pg-mem": "^3.0.14",
-		"typescript": "^7.0.2",
+		"typescript": "^5.9.3",
+		"typescript-eslint": "^8.75.0",
+		"typescript7": "npm:typescript@^7.0.2",
 		"vite-node": "^3.2.4",
 		"vitepress": "^1.6.4",
 		"vitest": "^3.2.4"
 	},
-	"packageManager": "pnpm@11.0.8"
+	"packageManager": "pnpm@11.0.8",
+	"config": {
+		"commitizen": {
+			"path": "cz-conventional-changelog"
+		}
+	},
+	"lint-staged": {
+		"*": [
+			"biome check --write --no-errors-on-unmatched --files-ignore-unknown=true"
+		]
+	}
 }

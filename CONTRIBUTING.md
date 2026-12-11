@@ -36,7 +36,13 @@ pnpm lint        # must pass (biome)
 pnpm test        # must pass (vitest)
 ```
 
-All three must pass before opening a PR. To auto-fix lint issues: `pnpm lint -- --write`.
+All three must pass before opening a PR. To auto-fix lint issues: `pnpm lint:fix`.
+
+Use the `pnpm typecheck` and `pnpm build` scripts, not a bare `tsc`: `tsc` runs from the `typescript7` alias because typescript-eslint cannot load TypeScript 7; `pnpm lint:eslint` runs the strict ESLint config on its own while existing violations are being fixed.
+
+## Commit messages
+
+Commits follow [Conventional Commits](https://www.conventionalcommits.org). A `commit-msg` hook runs commitlint and rejects anything else; `pnpm commit` walks you through one.
 
 ## Docs
 
