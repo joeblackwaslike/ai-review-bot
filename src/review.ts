@@ -173,7 +173,7 @@ export interface PullFile {
 	previous_filename?: string | undefined;
 }
 
-const DIFF_MODEL_TIME_CAP_MS = 2_000;
+const DIFF_MODEL_TIME_CAP_MS = 2000;
 
 export function toPushFile(file: PullFile): PushFile {
 	const lines = file.patch?.split("\n") ?? [];
@@ -455,7 +455,7 @@ export function classifyRefusal(err: unknown): ProviderRefusal | null {
 		const status = (c as { statusCode?: number })?.statusCode;
 		if (
 			status === 429 ||
-			(APICallError.isInstance?.(c) && (c as APICallError).statusCode === 429)
+			(APICallError.isInstance?.(c) && c.statusCode === 429)
 		) {
 			return "rate_limit";
 		}
@@ -498,7 +498,7 @@ function extractRateLimit(err: unknown): RateLimitInfo | null {
 		const status = (c as { statusCode?: number })?.statusCode;
 		if (
 			status === 429 ||
-			(APICallError.isInstance?.(c) && (c as APICallError).statusCode === 429)
+			(APICallError.isInstance?.(c) && c.statusCode === 429)
 		) {
 			return readRateLimitHeaders(
 				(c as { responseHeaders?: Record<string, string> })?.responseHeaders,
@@ -719,7 +719,8 @@ export async function runAgent(
 		useTools && tools
 			? createReviewerTools({
 					...tools,
-					signal: toolSignals.length ? AbortSignal.any(toolSignals) : undefined,
+					signal:
+						toolSignals.length > 0 ? AbortSignal.any(toolSignals) : undefined,
 				})
 			: undefined;
 	const ready = tools?.ready ?? (() => ALL_READY);
@@ -793,9 +794,7 @@ export async function runAgent(
 			object = generated.object;
 			usage = generated.usage;
 			providerMetadata = generated.providerMetadata;
-			headers = generated.response?.headers as
-				| Record<string, string>
-				| undefined;
+			headers = generated.response?.headers;
 		}
 
 		const anthro = (providerMetadata?.anthropic ?? {}) as {
@@ -887,7 +886,7 @@ export interface MergeOutcome {
 	 * caller can log it instead of silently shrinking the review. */
 	collapsed: number;
 	/** Findings skipped because their location or title was resolved. */
-	resolvedSkipped: Array<ModelInlineComment | ModelFinding>;
+	resolvedSkipped: (ModelInlineComment | ModelFinding)[];
 }
 
 const INLINE_SEVERITY_RANK: Record<string, number> = {
@@ -900,7 +899,7 @@ const INLINE_SEVERITY_RANK: Record<string, number> = {
 /** Rewrites each alias to its terminal key so a single lookup resolves a
  * chain. A cycle stops at the first repeated key instead of looping. */
 function flattenAliases(aliases: Map<string, string>): void {
-	for (const from of [...aliases.keys()]) {
+	for (const from of aliases.keys()) {
 		const seen = new Set([from]);
 		let cur = aliases.get(from) as string;
 		while (aliases.has(cur) && !seen.has(cur)) {
@@ -926,7 +925,7 @@ function outranks(
 
 export function mergeReviews(
 	agentResults: ModelReview[],
-	resolved: Set<string> = new Set(),
+	resolved = new Set<string>(),
 	options: MergeOptions = {},
 ): ModelReview {
 	return mergeReviewsDetailed(agentResults, resolved, options).review;
@@ -934,7 +933,7 @@ export function mergeReviews(
 
 export function mergeReviewsDetailed(
 	agentResults: ModelReview[],
-	resolved: Set<string> = new Set(),
+	resolved = new Set<string>(),
 	options: MergeOptions = {},
 ): MergeOutcome {
 	const isResolvedGeneral = (title: string) =>
@@ -942,7 +941,7 @@ export function mergeReviewsDetailed(
 	const isResolvedInline = (comment: ModelInlineComment) =>
 		resolved.has(`inline:${commentKey(comment)}`);
 
-	const resolvedSkipped: Array<ModelInlineComment | ModelFinding> = [];
+	const resolvedSkipped: (ModelInlineComment | ModelFinding)[] = [];
 	const byTitle = new Map<string, ModelFinding>();
 	for (const f of agentResults.flatMap((r) => r.general_findings)) {
 		if (isResolvedGeneral(f.title)) {
@@ -1212,7 +1211,7 @@ function advisoryNoteLine(body: string): string {
 }
 
 const GENERAL_FINDING_BODY_CHARS = 1500;
-const GENERAL_FINDING_DETAILS_CHARS = 20000;
+const GENERAL_FINDING_DETAILS_CHARS = 20_000;
 
 export function formatFindings(findings: ModelFinding[]): string {
 	if (findings.length === 0) {
@@ -1685,8 +1684,8 @@ function evidenceLine(comment: ModelInlineComment): string {
 			? `${points.slice(0, limit).join("").trimEnd()}…`
 			: flat;
 	const escaped = capped
-		.replaceAll(/[\\*`[\]]/g, "\\$&")
-		.replaceAll("@", "@\u200b");
+		.replaceAll(/[\\*`[\]]/g, String.raw`\$&`)
+		.replaceAll("@", "@\u200B");
 	return escaped ? `\n\n*${escaped}*` : "";
 }
 
@@ -2070,7 +2069,7 @@ async function restampCheckRun(
 				title: "No re-review needed",
 				summary: `${context.commentPrefix}: the new commit doesn't change the review outcome; carrying forward the previous verdict.`,
 			},
-		} as unknown as Record<string, string | number>);
+		});
 	} catch (error) {
 		console.error("failed to re-stamp check-run on SKIP", { err: error });
 	}
@@ -2225,7 +2224,7 @@ function toDiscard(
 }
 
 /** How long `buildReview` waits for `recordDiscards` before returning without it. */
-export const DISCARD_RECORD_TIMEOUT_MS = 5_000;
+export const DISCARD_RECORD_TIMEOUT_MS = 5000;
 
 async function flushDiscards(
 	discards: Discard[],
@@ -3402,7 +3401,7 @@ async function runStage(
 					total: allSkills.length,
 					skillPath,
 				});
-				return { status: "skipped", skillPath } as AgentOutcome;
+				return { status: "skipped", skillPath };
 			}
 			const t0 = Date.now();
 			const outcome = await dispatch(skillPath);
@@ -3606,7 +3605,7 @@ async function runStage(
 	const ranNames = allSkills.map((s) => skillName(s.skillPath));
 	const cleared = scheduledPending.filter((s) => {
 		const i = ranNames.indexOf(s);
-		return i >= 0 && outcomes[i]?.status === "ok" && inputComplete;
+		return i !== -1 && outcomes[i]?.status === "ok" && inputComplete;
 	});
 	const pending = [
 		...new Set([
@@ -3998,7 +3997,7 @@ async function runStage(
 					];
 			if (!generalSet.has(f))
 				removedInlineKeys.add(commentKey(f as ModelInlineComment));
-			for (const skill of skills.length ? skills : [null])
+			for (const skill of skills.length > 0 ? skills : [null])
 				discards.push(toDiscard(f, "ADAPTIVE_LIMIT", skill, context.reviewer));
 		}
 		limitRemovedCount = limited.removed.length;
@@ -4043,7 +4042,7 @@ async function runStage(
 			| { reason: "OFF_DIFF"; code: OffDiffCode },
 	) => {
 		const skills = [...(discardSkillsByKey.get(commentKey(c)) ?? [])];
-		for (const skill of skills.length ? skills : [null])
+		for (const skill of skills.length > 0 ? skills : [null])
 			discards.push({
 				...discardFields(c, skill, context.reviewer),
 				...kind,

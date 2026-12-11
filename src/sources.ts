@@ -213,7 +213,7 @@ export function nameStatusSince(runGit: GitRunner, from: string): NameStatus[] {
 		const code = fields[i++] ?? "";
 		if (!code) continue;
 		const first = fields[i++] ?? "";
-		const paired = code[0] === "R" || code[0] === "C";
+		const paired = code.startsWith("R") || code.startsWith("C");
 		const second = paired ? (fields[i++] ?? "") : "";
 		if (!first || (paired && !second)) continue;
 		records.push(

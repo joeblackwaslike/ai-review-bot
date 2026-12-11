@@ -198,7 +198,7 @@ function failureReason(err: ToolError, phase: Phase): string {
 		.map((l) => l.trim())
 		.filter((l) => l !== "");
 	const last =
-		[...lines].reverse().find((l) => ERR_PNPM_RE.test(l)) ?? lines.at(-1);
+		[...lines].reverse().find((l) => l.includes("ERR_PNPM_")) ?? lines.at(-1);
 	const tail = printable(last ?? `exit ${err.exitCode}`);
 	return `pnpm-${phase}-failed: ${tail.slice(0, MAX_REASON_TAIL)}`;
 }

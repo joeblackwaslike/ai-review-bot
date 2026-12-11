@@ -108,12 +108,12 @@ const CLOSING = new Set(OPENING.values());
 const MAX_LINE = 2000;
 const MAX_DEPTH = 200;
 const ODD_BREAKS =
-	/[\r\v\f\u0085\u2028\u2029\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\ufeff]/;
+	/[\r\v\f\u0085\u2028\u2029\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000\uFEFF]/;
 const UNSAFE_TEXT = /`|"""|'''|<<[-~]?\s*['"]?\w/;
 const JSX_START = /<[A-Za-z][\w.-]*[\s>/]|<\/|\/>|<>/;
 const BLOCK_SCALAR = /[|>](?:[1-9][+-]?|[+-][1-9]?)?\s*(?:#.*)?$/;
 const F_OPEN = /(?<![\p{L}\p{N}_])(?:[rR][fF]|[fF][rR]?)(["'])/gu;
-const IDENTIFIER = /[\p{ID_Start}_$][\p{ID_Continue}$\u200c\u200d]*/uy;
+const IDENTIFIER = /[\p{ID_Start}_$][\p{ID_Continue}$\u200C\u200D]*/uy;
 const NUMBER = /0[xXoObB]\w*|\d[\d_]*(?:\.(?!\.)[\d_]*)?(?:[eE][+-]?\d+)?\w*/y;
 const STRING_PREFIX = /^[rbfuRBFU]{1,2}$/;
 const STATEMENT_END = /^(?:[\p{L}\p{N}_$"'`]|\)|\]|\}|\+\+|--)/u;
@@ -126,7 +126,7 @@ interface Tokenized {
 
 function extensionOf(filename: string): string {
 	const dot = filename.lastIndexOf(".");
-	return dot < 0 ? "" : filename.slice(dot + 1).toLowerCase();
+	return dot === -1 ? "" : filename.slice(dot + 1).toLowerCase();
 }
 
 /**
@@ -747,19 +747,19 @@ function depthsOfTokens(
 	lineOf: readonly number[],
 	lineCount: number,
 ): Depths {
-	const start: number[] = Array(lineCount).fill(Number.NaN);
-	const end: number[] = Array(lineCount).fill(Number.NaN);
+	const start: number[] = new Array(lineCount).fill(Number.NaN);
+	const end: number[] = new Array(lineCount).fill(Number.NaN);
 	let depth = 0;
 	tokens.forEach((t, k) => {
 		const line = lineOf[k] as number;
-		if (Number.isNaN(start[line] as number)) start[line] = depth;
+		if (Number.isNaN(start[line])) start[line] = depth;
 		if (t === "(" || t === "[") depth += 1;
 		else if (t === ")" || t === "]") depth -= 1;
 		end[line] = depth;
 	});
 	let carry = 0;
 	for (let line = 0; line < lineCount; line++) {
-		if (Number.isNaN(start[line] as number)) {
+		if (Number.isNaN(start[line])) {
 			start[line] = carry;
 			end[line] = carry;
 		}

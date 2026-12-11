@@ -1,7 +1,7 @@
 const MAX_SCAN_INPUT = 1_000_000;
 const MAX_OUTPUT = 20_000;
-const MASK = "\ue000redacted\ue001";
-const RESERVED = /[\ue000\ue001]/g;
+const MASK = "\uE000redacted\uE001";
+const RESERVED = /[\uE000\uE001]/g;
 const ESCAPE = /(?<!\\)\\+(?:u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2}))/g;
 
 const JWT_RUN = /^eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]*/;
@@ -96,8 +96,8 @@ function decodeEscape(
 		code === 0x22 ||
 		code === 0x27 ||
 		code === 0x5c ||
-		code === 0xe000 ||
-		code === 0xe001
+		code === 0xe0_00 ||
+		code === 0xe0_01
 		? match
 		: String.fromCharCode(code);
 }

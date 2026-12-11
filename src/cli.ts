@@ -507,7 +507,7 @@ async function cmdReady(args: string[]): Promise<void> {
 		},
 	);
 	await makeReady({
-		octokit: octokit as unknown as OctokitLike,
+		octokit: octokit,
 		owner,
 		repo,
 		pullNumber: pr,
@@ -627,9 +627,10 @@ export async function cmdWatch(args: string[]): Promise<void> {
 			);
 		}
 	}
-	const reviewers = reviewerArgs.length
-		? [...new Set(reviewerArgs)]
-		: known.filter((id) => reviewerReadiness(id, "cli").ready);
+	const reviewers =
+		reviewerArgs.length > 0
+			? [...new Set(reviewerArgs)]
+			: known.filter((id) => reviewerReadiness(id, "cli").ready);
 	if (reviewers.length === 0) {
 		fatal("no enabled reviewer is ready for the CLI");
 	}
@@ -686,7 +687,7 @@ export async function cmdWatch(args: string[]): Promise<void> {
 		? watchToolOpener(backend, pr, {
 				credentials: credentials !== null,
 				github: {
-					octokit: pollOctokit as unknown as GithubOctokitLike,
+					octokit: pollOctokit,
 					owner,
 					repo,
 				},
@@ -698,7 +699,7 @@ export async function cmdWatch(args: string[]): Promise<void> {
 			owner,
 			repo,
 			pullNumber: pr,
-			pollOctokit: pollOctokit as unknown as OctokitLike,
+			pollOctokit: pollOctokit,
 			targets,
 			resolveAuthFor: subscriptionAuthFor(tree, resolveSubscriptionAuth),
 			intervalMs: intervalSeconds * 1000,
@@ -724,7 +725,7 @@ export async function cmdWatch(args: string[]): Promise<void> {
 
 async function cmdLegacyRemote(args: string[]): Promise<void> {
 	const repoArg = args[0];
-	if (repoArg === undefined || !repoArg.includes("/")) usage();
+	if (!repoArg?.includes("/")) usage();
 	const slashIdx = repoArg.indexOf("/");
 	const owner = repoArg.slice(0, slashIdx);
 	const repo = repoArg.slice(slashIdx + 1);
@@ -1063,7 +1064,7 @@ async function cmdSkillOutcomes(args: string[]): Promise<void> {
 		reported,
 		async (f, prefix) =>
 			buildLedger(
-				await fetchLedgerEvidence(octokit as unknown as RequestLike, {
+				await fetchLedgerEvidence(octokit, {
 					owner: f.owner,
 					repo: f.repo,
 					pull: f.pr,
@@ -1350,7 +1351,7 @@ export function readHiddenLine(promptText: string): Promise<string> {
 					settleResolve(value);
 					return;
 				}
-				if (char === "\u007f" || char === "\b") {
+				if (char === "\u007F" || char === "\b") {
 					value = value.slice(0, -1);
 					continue;
 				}
@@ -1407,7 +1408,7 @@ async function defaultReadSecret(): Promise<string> {
 // `string`, not `string | undefined`, so that stays true at the type level
 // instead of by convention.
 function ensureKnownCredentialVar(name: string): CliCredentialVar {
-	if (!CLI_CREDENTIAL_VARS.some((v) => v === name)) {
+	if (!new Set<string>(CLI_CREDENTIAL_VARS).has(name)) {
 		fatal(
 			`Unknown credential variable "${name}". Supported: ${CLI_CREDENTIAL_VARS.join(", ")}`,
 		);

@@ -266,7 +266,7 @@ export function reasoningProviderOptions(
  * non-reasoning mode) keeps the base cap: an unset effort still thinks on every
  * current Claude model. You pay for actual tokens, not the cap. */
 export function outputBudget(selection: ModelSelection, base: number): number {
-	return selection.effort === "none" ? base : Math.max(base * 8, 16000);
+	return selection.effort === "none" ? base : Math.max(base * 8, 16_000);
 }
 
 export function reasoningCallOptions(selection: ModelSelection): {

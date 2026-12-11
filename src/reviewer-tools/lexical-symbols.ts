@@ -59,7 +59,7 @@ export function wordPattern(name: string): string {
 
 /** Escape a literal for use inside a regular expression. */
 export function escapeRegex(text: string): string {
-	return text.replaceAll(/[.*+?^${}()|[\]\\]/g, "\\$&");
+	return text.replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
 }
 
 /** Ripgrep pattern for declarations of `name`, or any declaration when `name` is omitted; undefined when no table applies. */

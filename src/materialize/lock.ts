@@ -14,7 +14,7 @@ import {
 import { join } from "node:path";
 
 const POLL_MS = 50;
-const STALE_GUARD_MS = 5_000;
+const STALE_GUARD_MS = 5000;
 const DEFAULT_TIMEOUT_MS = 20 * 60 * 1000;
 const NAME_RE = /^[A-Za-z0-9._-]+$/;
 const heldOwners = new Set<string>();
@@ -245,7 +245,7 @@ export async function clearLockDir(
 	const keepTmp = keep.map(
 		(k) =>
 			new RegExp(
-				`^${k.replaceAll(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\.lock\\.[0-9a-f]+\\.tmp$`,
+				`^${k.replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`)}\\.lock\\.[0-9a-f]+\\.tmp$`,
 			),
 	);
 	let entries: string[];

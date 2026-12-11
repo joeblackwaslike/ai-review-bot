@@ -23,7 +23,7 @@ const AuditSchema = z.object({
 	),
 });
 
-export const MAX_AUDIT_DIFF_CHARS = 60000;
+export const MAX_AUDIT_DIFF_CHARS = 60_000;
 
 export function modelAuditJudge(
 	spec: JudgeSpec,

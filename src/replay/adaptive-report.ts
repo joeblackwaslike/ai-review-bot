@@ -95,7 +95,7 @@ const reviewFromCandidates = (
 						suggestion: null,
 					}),
 				),
-		} as ModelReview,
+		},
 	}));
 };
 
@@ -141,12 +141,12 @@ export const traceRoundRunner: RoundRunner = (fixture, labels, round) => {
 const SEVERITIES = ["P0", "P1", "P2", "P3"];
 const severityRank = (c: CandidateRecord): number => {
 	const i = SEVERITIES.indexOf(c.severity ?? "");
-	return i < 0 ? SEVERITIES.length : i;
+	return i === -1 ? SEVERITIES.length : i;
 };
 
 const firstClean = (rounds: number[], posted: number[]): number | null => {
 	const i = posted.indexOf(0);
-	return i < 0 ? null : (rounds[i] as number);
+	return i === -1 ? null : (rounds[i] as number);
 };
 
 type Side = "real" | "rejected" | "none";

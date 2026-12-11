@@ -197,7 +197,7 @@ export async function fetchPr(
 		} catch (error) {
 			if (!(error instanceof GitError)) throw error;
 			if (
-				/couldn't find remote ref/.test(error.stderr) &&
+				error.stderr.includes("couldn't find remote ref") &&
 				error.stderr.includes(`refs/pull/${pr.number}/head`)
 			) {
 				return stale();

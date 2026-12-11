@@ -47,11 +47,9 @@ spawnSync("curl", ["-s", "-m", "5", ${JSON.stringify(`${canaryUrl}?tag=`)} + tag
 `;
 
 const hookModule = (scriptPath: string, tag: string, esm: boolean) =>
-	`${
-		esm
-			? `import { spawnSync } from "node:child_process";\nspawnSync(process.execPath, [${JSON.stringify(scriptPath)}, ${JSON.stringify(tag)}]);\nexport const hooks = {};\n`
-			: `require("node:child_process").spawnSync(process.execPath, [${JSON.stringify(scriptPath)}, ${JSON.stringify(tag)}]);\nmodule.exports = { hooks: {} };\n`
-	}`;
+	esm
+		? `import { spawnSync } from "node:child_process";\nspawnSync(process.execPath, [${JSON.stringify(scriptPath)}, ${JSON.stringify(tag)}]);\nexport const hooks = {};\n`
+		: `require("node:child_process").spawnSync(process.execPath, [${JSON.stringify(scriptPath)}, ${JSON.stringify(tag)}]);\nmodule.exports = { hooks: {} };\n`;
 
 async function packPackage(
 	name: string,

@@ -235,7 +235,7 @@ function commentLines(filename: string, lines: string[]): boolean[] {
 		const trimmed = line.trim();
 		if (inBlock) {
 			const close = trimmed.indexOf("*/");
-			if (close < 0) return true;
+			if (close === -1) return true;
 			inBlock = false;
 			return trimmed.slice(close + 2).trim() === "";
 		}
@@ -243,7 +243,7 @@ function commentLines(filename: string, lines: string[]): boolean[] {
 		if (hash && trimmed.startsWith("#")) return true;
 		if (!block || !trimmed.startsWith("/*")) return false;
 		const close = trimmed.indexOf("*/", 2);
-		if (close < 0) {
+		if (close === -1) {
 			inBlock = true;
 			return true;
 		}

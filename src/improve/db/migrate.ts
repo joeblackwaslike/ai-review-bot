@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 export function loadMigrationStatements(): string[] {
 	// fileURLToPath (not URL.pathname) so this resolves correctly on Windows,
 	// where .pathname yields a leading-slash drive path like `/C:/...`.
-	const dir = fileURLToPath(new URL("./migrations", import.meta.url));
+	const dir = fileURLToPath(new URL("migrations", import.meta.url));
 	const files = readdirSync(dir)
 		.filter((f) => f.endsWith(".sql"))
 		.sort();

@@ -87,7 +87,7 @@ export function deriveBaseline(
 	const findings = [...byId.values()];
 
 	const complete = ledger.warm
-		? round >= 0
+		? round !== -1
 		: /^Inline comments: none$/m.test(body);
 	return {
 		state: {

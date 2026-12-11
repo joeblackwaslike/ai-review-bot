@@ -126,7 +126,7 @@ async function findMatchingReview(
 				},
 			);
 			const reviews = response.data as
-				| Array<{ id: number; body: string | null }>
+				| { id: number; body: string | null }[]
 				| undefined;
 			if (!Array.isArray(reviews)) return { checked: false };
 			const match = reviews.find((r) => r.body?.includes(marker));
@@ -232,9 +232,9 @@ async function postReviewWithRetry(
 }
 
 const FALLBACK_COMMENT_CHARS = 3000;
-const FALLBACK_TOTAL_CHARS = 60000;
+const FALLBACK_TOTAL_CHARS = 60_000;
 const ERROR_MESSAGE_CHARS = 500;
-const FALLBACK_BODY_CHARS = 40000;
+const FALLBACK_BODY_CHARS = 40_000;
 
 export function buildFallbackCommentBody(
 	review: ReviewDecision,
@@ -349,7 +349,7 @@ export type PullRequestDetails = {
 	changed_files: number;
 	title: string;
 	body: string | null;
-	labels?: Array<{ name: string }>;
+	labels?: { name: string }[];
 };
 
 let kvSingleton: KvClient | null = null;
@@ -460,10 +460,10 @@ async function hasExistingComment(
 			return false;
 		}
 		const comments = Array.isArray(existing.data)
-			? (existing.data as Array<{
+			? (existing.data as {
 					body?: string | null;
 					user?: { login?: string } | null;
-				}>)
+				}[])
 			: [];
 		if (!Array.isArray(existing.data)) {
 			// Doesn't change the fail-open behavior (still returns false below,
@@ -862,7 +862,7 @@ export async function submitReviewDecision(
 					try {
 						const captured = await capturePostedReview({
 							db: getDb(),
-							octokit: octokit as never,
+							octokit: octokit,
 							owner,
 							repo,
 							pr: pullNumber,

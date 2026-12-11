@@ -196,7 +196,7 @@ export function createFakeSandboxClient(): FakeSandboxClient {
 		if (held) return;
 		for (const name of ["status.json", "findings.json", "pid", "pid.tmp"])
 			sandbox.files.delete(`${jobDir}/${name}`);
-		for (const path of [...sandbox.files.keys()])
+		for (const path of sandbox.files.keys())
 			if (path.startsWith(`${jobDir}/launch-error`)) sandbox.files.delete(path);
 		const pid = sandbox.nextPid++;
 		sandbox.processes.push({

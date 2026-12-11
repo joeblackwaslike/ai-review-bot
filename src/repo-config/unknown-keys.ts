@@ -15,7 +15,7 @@ interface Def {
 function unwrap(schema: AnySchema | undefined): Def | undefined {
 	let def = (schema as { def?: Def } | undefined)?.def;
 	while (def && (def.innerType || (def.type === "pipe" && def.in))) {
-		def = (def.innerType ?? def.in)?.def as Def | undefined;
+		def = (def.innerType ?? def.in)?.def;
 	}
 	return def;
 }
@@ -35,7 +35,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 
 function walk(
 	raw: unknown,
-	schemas: ReadonlyArray<AnySchema | undefined>,
+	schemas: readonly (AnySchema | undefined)[],
 	path: string[],
 	out: string[],
 ): void {

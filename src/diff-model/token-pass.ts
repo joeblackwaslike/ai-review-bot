@@ -82,7 +82,7 @@ export interface Match {
 /** Lowercased extension of a filename, or empty. */
 export function extension(filename: string): string {
 	const dot = filename.lastIndexOf(".");
-	return dot < 0 ? "" : filename.slice(dot + 1).toLowerCase();
+	return dot === -1 ? "" : filename.slice(dot + 1).toLowerCase();
 }
 
 function nonSpace(text: string): number {

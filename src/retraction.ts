@@ -128,7 +128,7 @@ function units(s: string): string[] {
 		.replaceAll(/```[\s\S]*?```/g, " ")
 		.replaceAll(/`[^`]*`/g, " ")
 		.replaceAll(/"[^"\n]*"/g, " ")
-		.replaceAll(/\u201c[^\u201d\n]*\u201d/g, " ")
+		.replaceAll(/\u201C[^\u201D\n]*\u201D/g, " ")
 		.replaceAll(/(?<![a-zA-Z])'[^'\n]*'(?![a-zA-Z])/g, " ")
 		.split("\n")
 		.map((line) =>

@@ -114,7 +114,9 @@ export async function scanTranscripts(opts: {
 				if (!isRepoCwd(line.cwd, opts.repoName)) continue;
 				if (typeof line.sessionId !== "string") continue;
 				const at =
-					typeof line.timestamp === "string" ? Date.parse(line.timestamp) : NaN;
+					typeof line.timestamp === "string"
+						? Date.parse(line.timestamp)
+						: Number.NaN;
 				if (Number.isNaN(at)) continue;
 				const session = sessions.get(line.sessionId) ?? {
 					sessionId: line.sessionId,

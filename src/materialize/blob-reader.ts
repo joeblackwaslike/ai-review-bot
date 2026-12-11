@@ -14,7 +14,7 @@ const HEADER_PATTERN =
 	/^(?<oid>[0-9a-f]{40,64}) (?<type>blob|tree|commit) (?<size>\d+)$/;
 const MAX_TIMER_MS = 2_147_483_647;
 const DEFAULT_TIMEOUT_MS = 60_000;
-const DEFAULT_CLOSE_GRACE_MS = 5_000;
+const DEFAULT_CLOSE_GRACE_MS = 5000;
 const STDERR_TAIL_BYTES = 4096;
 const MAX_PATH_BYTES = 4096;
 
@@ -114,7 +114,7 @@ class ByteReader {
 			let offset = 0;
 			for (const chunk of this.chunks) {
 				const idx = chunk.indexOf(0);
-				if (idx >= 0) {
+				if (idx !== -1) {
 					const out = Buffer.alloc(offset + idx);
 					this.take(out.length, out);
 					this.take(1, null);
@@ -394,7 +394,7 @@ export function createGitBlobReader(opts: {
 		),
 	};
 	const workers: Worker[] = [];
-	const waiters: Array<(worker: Worker) => void> = [];
+	const waiters: ((worker: Worker) => void)[] = [];
 	const inFlight = new Set<Promise<unknown>>();
 	let closed = false;
 
@@ -443,7 +443,7 @@ export function createGitBlobReader(opts: {
 		},
 		async aclose() {
 			closed = true;
-			await Promise.allSettled([...inFlight]);
+			await Promise.allSettled(inFlight);
 			await Promise.all(workers.map((w) => w.close()));
 		},
 	};

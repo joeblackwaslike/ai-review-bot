@@ -144,7 +144,7 @@ export function parseEvidence(line: string): ParsedEvidence | undefined {
 
 function covers(
 	cite: EvidenceCite,
-	returned: Array<{ path: string; line?: number | undefined }>,
+	returned: { path: string; line?: number | undefined }[],
 ): boolean {
 	const end = cite.endLine ?? cite.line;
 	const normalized = normalizeRepoPath(cite.path);
@@ -213,7 +213,7 @@ export function checkEvidence(
 	const input = entry?.input;
 	const entryRef =
 		typeof input === "object" && input !== null && "ref" in input
-			? (input as { ref: unknown }).ref
+			? input.ref
 			: undefined;
 	const refless = REFLESS_TOOLS.has(parsed.tool);
 	const ok =

@@ -78,7 +78,7 @@ function labelClaim(f: ReplayFixture, c: PostedClaim): ClaimLabel {
 			r.user === f.author &&
 			REJECTING_REACTIONS.has(r.content),
 	);
-	if (signals.length) {
+	if (signals.length > 0) {
 		return make(
 			"rejected",
 			"low",

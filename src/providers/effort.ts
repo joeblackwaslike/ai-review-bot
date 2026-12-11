@@ -9,7 +9,7 @@ export const GOOGLE_THINKING_BUDGETS = {
 	none: 0,
 	low: 1024,
 	medium: 8192,
-	high: 24576,
+	high: 24_576,
 } as const;
 
 const GOOGLE_LEVELS = {

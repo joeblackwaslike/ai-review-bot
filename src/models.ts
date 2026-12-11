@@ -182,7 +182,8 @@ export function createAIModel(
 			});
 			return provider.responses(selection.model);
 		}
-		case "google":
+		case "google": {
 			return fromRegistry(selection);
+		}
 	}
 }

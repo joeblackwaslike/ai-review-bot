@@ -275,7 +275,7 @@ export interface DedupeResult<T> {
 	 * in particular — have to move it: collapsing deliberately spans different
 	 * nearby lines, so the survivor's key is not the collapsed finding's key and
 	 * whatever was filed under the latter is otherwise orphaned. */
-	merges: Array<{ from: T; into: T }>;
+	merges: { from: T; into: T }[];
 }
 
 /** Collapse restatements, keeping input order of the survivors.
@@ -310,7 +310,7 @@ export function dedupeClaims<T extends ClaimLike & { body?: string }>(
 		kept[index] = preferred(current, finding);
 	}
 
-	const merges: Array<{ from: T; into: T }> = [];
+	const merges: { from: T; into: T }[] = [];
 	const survivors = kept.map((rep, index) => {
 		const absorbed = (members[index] ?? []).filter((m) => m !== rep);
 		const into = withAbsorbedLink(rep, absorbed);

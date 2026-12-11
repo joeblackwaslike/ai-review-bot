@@ -30,7 +30,7 @@ export function parseNameStatus(raw: string): DiffFile[] {
 		if (status === "") throw malformed();
 		const pathCount = status === "R" ? 2 : 1;
 		const paths = fields.slice(i + 1, i + 1 + pathCount);
-		if (paths.length < pathCount || paths.some((p) => p === "")) {
+		if (paths.length < pathCount || paths.includes("")) {
 			throw malformed();
 		}
 		files.push(

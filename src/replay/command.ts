@@ -991,7 +991,7 @@ export async function runReplay(
 		const paths = gate.split(",");
 		if (
 			paths.length !== 2 ||
-			paths.some((x) => x === "") ||
+			paths.includes("") ||
 			Object.values(others).some((v) => v !== undefined && v !== false)
 		) {
 			out(

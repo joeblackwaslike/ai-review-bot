@@ -97,7 +97,10 @@ export const SeedOperation = z
 	})
 	.strict()
 	.superRefine((op, ctx) => {
-		if (op.type !== "mechanical" && (!op.from.length || !op.to.length)) {
+		if (
+			op.type !== "mechanical" &&
+			(op.from.length === 0 || op.to.length === 0)
+		) {
 			ctx.addIssue({
 				code: "custom",
 				message: `${op.type} needs from and to spans`,

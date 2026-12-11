@@ -68,7 +68,7 @@ const MIN_VALUE_OVERLAP = 0.5;
 const OPERATOR_STARTS = "?:,=^%&|*+-.";
 const LISTED_STARTS = "?:,+";
 const CLOSING_BRACKETS = ")]}";
-const OPERATOR_ENDS = "=+*%&|^?:\\([-";
+const OPERATOR_ENDS = String.raw`=+*%&|^?:\([-`;
 const STATEMENT_ENDS = ";})]";
 const MOST_SITES = 50;
 const CONTROL_WORDS =
@@ -91,7 +91,7 @@ function declaredNameOf(line: string): string | undefined {
 function declaredValue(line: string, name: string): string {
 	const text = line.trim();
 	const at = text.indexOf("=");
-	return at >= 0
+	return at !== -1
 		? text.slice(at + 1)
 		: text.slice(text.indexOf(name) + name.length);
 }
@@ -523,7 +523,7 @@ function wholeCommentLines(side: Side): boolean[] {
 		const line = raw.trim();
 		if (open) {
 			const end = line.indexOf("*/");
-			if (end < 0) return true;
+			if (end === -1) return true;
 			open = false;
 			return line.slice(end + 2).trim() === "";
 		}
@@ -531,7 +531,7 @@ function wholeCommentLines(side: Side): boolean[] {
 		if (lineSlashes && line.startsWith("//")) return true;
 		if (!blockSlashes || !line.startsWith("/*")) return false;
 		const end = line.indexOf("*/", 2);
-		if (end < 0) {
+		if (end === -1) {
 			open = true;
 			return true;
 		}
@@ -904,7 +904,7 @@ function lineDiffers(
 	if (span.side !== want || span.filename !== side.filename) return null;
 	if (span.startLine !== span.endLine) return null;
 	const at = side.positions.indexOf(span.startLine);
-	return at < 0 ? null : at;
+	return at === -1 ? null : at;
 }
 
 function signatureCovered(

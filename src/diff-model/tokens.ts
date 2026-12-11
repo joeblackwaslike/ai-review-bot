@@ -98,9 +98,9 @@ const BREAK_KEYWORDS = new Set([
 	"using",
 ]);
 const ODD_BREAK =
-	/[\r\v\f\u0085\u2028\u2029\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\ufeff]/;
+	/[\r\v\f\u0085\u2028\u2029\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000\uFEFF]/;
 const HTML_COMMENT = /<!--|-->/;
-const IDENTIFIER = /[\p{ID_Start}_$][\p{ID_Continue}$\u200c\u200d]*/uy;
+const IDENTIFIER = /[\p{ID_Start}_$][\p{ID_Continue}$\u200C\u200D]*/uy;
 const NUMBER = /0[xXoObB]\w*|\d[\d_]*(?:\.(?!\.)[\d_]*)?(?:[eE][+-]?\d+)?\w*/y;
 /** Bracket tokens that open a group. */
 export const OPENERS: ReadonlySet<string> = new Set(["(", "[", "{"]);
@@ -132,7 +132,7 @@ const KEEP_SEMICOLON_AFTER = new Set(["else", ":", "=>"]);
 
 function extension(filename: string): string {
 	const dot = filename.lastIndexOf(".");
-	return dot < 0 ? "" : filename.slice(dot + 1).toLowerCase();
+	return dot === -1 ? "" : filename.slice(dot + 1).toLowerCase();
 }
 
 /**
@@ -226,7 +226,7 @@ function scanLine(line: string, filename: string): string[] {
 		if (slash && line.startsWith("//", i)) break;
 		if (slash && line.startsWith("/*", i)) {
 			const close = line.indexOf("*/", i + 2);
-			if (close < 0) break;
+			if (close === -1) break;
 			i = close + 2;
 			continue;
 		}

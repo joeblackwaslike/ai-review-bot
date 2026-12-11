@@ -61,7 +61,7 @@ function incrChecked(ops: FakeScriptOps, key: string, ttlSeconds: number) {
 function repairGeneration(ops: FakeScriptOps, key: string) {
 	const stored = ops.get(key);
 	if (stored !== null && !/^(0|[1-9]\d{0,9})$/.test(stored))
-		ops.set(key, "0", 604800);
+		ops.set(key, "0", 604_800);
 }
 
 /** Interprets the scripts in `kv-scripts.ts` in JS, so tests exercise the same
@@ -84,13 +84,15 @@ export function runFakeScript(
 			if (!claimOwnedBy(current, args[0] ?? "")) return 0;
 			return ops.expire(key, Number(args[2]));
 		}
-		case CLAIM_RELEASE:
+		case CLAIM_RELEASE: {
 			return claimOwnedBy(ops.get(key), args[0] ?? "") ? ops.del(key) : 0;
-		case CLAIM_RENEW:
+		}
+		case CLAIM_RENEW: {
 			assertScriptTtl(args[1]);
 			return claimOwnedBy(ops.get(key), args[0] ?? "")
 				? ops.expire(key, Number(args[1]))
 				: 0;
+		}
 		case DEL_RECORD_IF_HELD: {
 			if (ops.get(key) !== args[0]) return 0;
 			const generation = keys[4] ?? "";
@@ -98,17 +100,20 @@ export function runFakeScript(
 			ops.del(keys[1] ?? "");
 			ops.del(keys[2] ?? "");
 			ops.zrem(keys[3] ?? "", args[1] ?? "");
-			incrChecked(ops, generation, 604800);
+			incrChecked(ops, generation, 604_800);
 			return 1;
 		}
-		case ZREM_IF_HELD:
+		case ZREM_IF_HELD: {
 			return ops.get(key) === args[0]
 				? ops.zrem(keys[1] ?? "", args[1] ?? "")
 				: 0;
-		case DEL_IF_EQ:
+		}
+		case DEL_IF_EQ: {
 			return ops.get(key) === args[0] ? ops.del(key) : 0;
-		case EXPIRE_IF_EQ:
+		}
+		case EXPIRE_IF_EQ: {
 			return ops.get(key) === args[0] ? ops.expire(key, Number(args[1])) : 0;
+		}
 		case ZREM_IF_STALE: {
 			const score = ops.zscore(key, args[0] ?? "");
 			return score !== null && score < Number(args[1])
@@ -117,7 +122,7 @@ export function runFakeScript(
 		}
 		case INCR_WITH_TTL: {
 			assertScriptTtl(args[0]);
-			if (Number(args[0]) > 4294967295) throw new Error("ERR invalid TTL");
+			if (Number(args[0]) > 4_294_967_295) throw new Error("ERR invalid TTL");
 			return incrChecked(ops, key, Number(args[0]));
 		}
 		case SEM_ACQUIRE: {
@@ -135,12 +140,14 @@ export function runFakeScript(
 			ops.zadd(key, expiry, holder);
 			return held ? 2 : 1;
 		}
-		case SET_IF_HELD:
+		case SET_IF_HELD: {
 			if (ops.get(key) !== args[0]) return 0;
 			ops.set(target, args[1] ?? "", Number(args[2]));
 			return 1;
-		default:
+		}
+		default: {
 			throw new Error("fake kv: unknown script");
+		}
 	}
 }
 
@@ -206,7 +213,7 @@ export function createFakeKv(): FakeKv {
 		zcard: (key) => zsets.get(key)?.size ?? 0,
 		zremrangebyscoreUpTo(key, max) {
 			let removed = 0;
-			for (const [member, score] of [...(zsets.get(key) ?? [])])
+			for (const [member, score] of zsets.get(key) ?? [])
 				if (score <= max) {
 					zsets.get(key)?.delete(member);
 					removed++;
@@ -268,7 +275,7 @@ export function createFakeKv(): FakeKv {
 			const z = zsets.get(key);
 			if (!z) return 0;
 			let n = 0;
-			for (const [m, s] of [...z.entries()]) {
+			for (const [m, s] of z.entries()) {
 				if (inRange(s, min, max)) {
 					z.delete(m);
 					n++;

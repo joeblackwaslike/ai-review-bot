@@ -5,8 +5,8 @@ import { type RenderedDiffModel, renderDiffModel } from "./render.js";
 import type { DiffModel, Shown, Span } from "./types.js";
 
 interface ShownRanges {
-	base: Array<[number, number]>;
-	head: Array<[number, number]>;
+	base: [number, number][];
+	head: [number, number][];
 }
 
 /** Old-side and new-side line ranges the shown lines of a packed patch cover. */
@@ -41,7 +41,7 @@ export function shownRanges(patch: string | undefined): ShownRanges {
 	return ranges;
 }
 
-function coverage(span: Span, ranges: Array<[number, number]>): Shown {
+function coverage(span: Span, ranges: [number, number][]): Shown {
 	const total = span.endLine - span.startLine + 1;
 	let covered = 0;
 	for (let n = span.startLine; n <= span.endLine; n++)

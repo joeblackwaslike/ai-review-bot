@@ -56,7 +56,7 @@ function safeToken(value: unknown): string {
 		.slice(0, 120);
 }
 
-function fieldPath(path: ReadonlyArray<PropertyKey>): string {
+function fieldPath(path: readonly PropertyKey[]): string {
 	const joined = path.map(safeToken).join("/") || "(root)";
 	return joined.slice(0, 120);
 }

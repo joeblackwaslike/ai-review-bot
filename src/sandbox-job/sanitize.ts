@@ -16,7 +16,7 @@ const SUGGESTION_FENCE = new RegExp(
 const REFERENCE_IMAGE = /!(?=\[)/g;
 const MENTION = /@(?=[\w-])/g;
 const CONTROLS = /[^\P{Cc}\n\t]/gu;
-const INVISIBLES = /[\u3164\u2800\u115f\u1160\u17b4\u17b5\uffa0]/g;
+const INVISIBLES = /[\u3164\u2800\u115F\u1160\u17B4\u17B5\uFFA0]/g;
 const BRACKET_RUN = /(\\*)([[\]])/g;
 const ISSUE_NUMBER = /#(?=\d)/g;
 const GH_REFERENCE = /\bgh-(?=\d)/gi;
@@ -101,11 +101,11 @@ export function sanitizeText(text: string): string {
 	);
 	return defangSuggestionFences(
 		unfenced
-			.replaceAll(MENTION, "@\u200b")
-			.replaceAll(ISSUE_NUMBER, "#\u200b")
-			.replaceAll(GH_REFERENCE, (m) => `${m}\u200b`)
-			.replaceAll(HEX_SHA, (m) => m.replaceAll(/.{6}/g, "$&\u200b"))
-			.replaceAll(REFERENCE_IMAGE, "!\u200b")
+			.replaceAll(MENTION, "@\u200B")
+			.replaceAll(ISSUE_NUMBER, "#\u200B")
+			.replaceAll(GH_REFERENCE, (m) => `${m}\u200B`)
+			.replaceAll(HEX_SHA, (m) => m.replaceAll(/.{6}/g, "$&\u200B"))
+			.replaceAll(REFERENCE_IMAGE, "!\u200B")
 			.replaceAll(
 				BRACKET_RUN,
 				(_, slashes: string, bracket: string) =>

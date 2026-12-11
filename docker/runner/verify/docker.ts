@@ -84,7 +84,7 @@ async function removeContainer(name: string): Promise<string> {
 			return "";
 		return ` Cleanup failed, remove it with: docker rm -f ${name} (${removal.stderr.trim()})`;
 	} catch (cleanupError) {
-		if (/ENOENT/.test(String(cleanupError))) return "";
+		if (String(cleanupError).includes("ENOENT")) return "";
 		return ` Cleanup failed, remove it with: docker rm -f ${name} (${String(cleanupError)})`;
 	}
 }

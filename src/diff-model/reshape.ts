@@ -69,15 +69,15 @@ const DECORATOR = /^\s*@[\w.$]+/;
 const MAX_RECEIVER_LINE = 2000;
 const NOT_PLAIN = new RegExp(
 	[
-		"[^\\p{ASCII}]",
+		String.raw`[^\p{ASCII}]`,
 		"`",
 		'"{3}',
 		"'{3}",
 		"<<",
 		"<!--",
 		"-->",
-		"[\\r\\v\\f]",
-		"\\b[rR]?[fF][rR]?[\"']",
+		String.raw`[\r\v\f]`,
+		String.raw`\b[rR]?[fF][rR]?["']`,
 	].join("|"),
 	"u",
 );

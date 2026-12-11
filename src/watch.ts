@@ -115,14 +115,18 @@ function isNoNewReview(outcome: SubmitReviewOutcome): boolean {
  * log line. */
 function outcomeSkipReason(outcome: SubmitReviewOutcome): string {
 	switch (outcome.status) {
-		case "skipped":
+		case "skipped": {
 			return outcome.reason;
-		case "rate_limited":
+		}
+		case "rate_limited": {
 			return "rate limited";
-		case "quota_exhausted":
+		}
+		case "quota_exhausted": {
 			return "quota exhausted";
-		default:
+		}
+		default: {
 			return outcome.status;
+		}
 	}
 }
 

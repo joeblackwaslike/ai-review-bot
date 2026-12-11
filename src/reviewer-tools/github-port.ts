@@ -57,7 +57,7 @@ interface RawIssue {
 	number: number;
 	title: string;
 	body?: string | null;
-	labels?: Array<string | RawLabel>;
+	labels?: (string | RawLabel)[];
 	pull_request?: unknown;
 }
 
@@ -72,13 +72,13 @@ export interface OctokitLike {
 			}): Promise<{
 				data: {
 					total_count: number;
-					check_runs: Array<{
+					check_runs: {
 						id: number;
 						name: string;
 						status: string;
 						conclusion: string | null;
 						output?: { summary?: string | null };
-					}>;
+					}[];
 				};
 			}>;
 			listAnnotations(args: {
@@ -87,12 +87,12 @@ export interface OctokitLike {
 				check_run_id: number;
 				per_page: number;
 			}): Promise<{
-				data: Array<{
+				data: {
 					path: string;
 					start_line: number;
 					annotation_level?: string | null;
 					message?: string | null;
-				}>;
+				}[];
 			}>;
 		};
 		issues: {
@@ -120,13 +120,13 @@ interface ClosingIssuesResponse {
 		pullRequest: {
 			closingIssuesReferences: {
 				pageInfo?: { hasNextPage?: boolean };
-				nodes: Array<{
+				nodes: {
 					number: number;
 					title: string;
 					body?: string | null;
 					labels?: { nodes: RawLabel[] };
 					repository?: { nameWithOwner?: string };
-				}>;
+				}[];
 			};
 		};
 	};
@@ -150,7 +150,7 @@ function annotationLevel(value: string | null | undefined): AnnotationLevel {
 	return value === "failure" || value === "warning" ? value : "notice";
 }
 
-function labelNames(labels: Array<string | RawLabel> | undefined): string[] {
+function labelNames(labels: (string | RawLabel)[] | undefined): string[] {
 	return (labels ?? []).flatMap((l) => {
 		const name = typeof l === "string" ? l : l.name;
 		return name ? [name] : [];

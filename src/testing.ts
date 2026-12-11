@@ -113,7 +113,7 @@ export function buildInlineComment(
 
 export interface ModelReviewFixture {
 	event: "COMMENT" | "REQUEST_CHANGES";
-	general_findings: Array<{
+	general_findings: {
 		title: string;
 		body: string;
 		severity: Severity;
@@ -121,7 +121,7 @@ export interface ModelReviewFixture {
 		confidence: number;
 		evidence: string;
 		suppressible: boolean;
-	}>;
+	}[];
 	inline_comments: InlineCommentFixture[];
 }
 
@@ -246,7 +246,7 @@ export function buildPullRequestPayload(
 // ---------------------------------------------------------------------------
 
 /** Returns the shape expected from GET .../pulls/{n}/reviews */
-export function reviewsResponse(reviews: Array<{ body: string }> = []) {
+export function reviewsResponse(reviews: { body: string }[] = []) {
 	return { data: reviews };
 }
 

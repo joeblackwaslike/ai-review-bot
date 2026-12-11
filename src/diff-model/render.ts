@@ -250,7 +250,7 @@ function shownDivergences(op: Operation): ShownDivergences {
 }
 
 function moreReceivers(n: number): string {
-	return `${plural(n, "more receiver line")}`;
+	return plural(n, "more receiver line");
 }
 
 function detailBlock(op: Operation, number: number, brief: boolean): string {
@@ -456,7 +456,7 @@ function intentBody(
 				: "The description says";
 	const says = `${speaker} ${phrases.join(" and ")}.`;
 	const codeIndex = ranked.findIndex(hasCodeDivergence);
-	if (codeIndex >= 0) {
+	if (codeIndex !== -1) {
 		const d = ranked[codeIndex]?.divergences.find(isCodeLike);
 		const at = d ? divergenceSpan(d) : undefined;
 		const where = at ? ` at ${untrusted(at.filename)} ${spanRange(at)}` : "";
