@@ -42,6 +42,7 @@ FROM apt-base AS runner
 ARG RIPGREP_VERSION
 ARG COREUTILS_VERSION
 ARG PNPM_VERSION
+ARG PROCPS_VERSION
 ARG PYTHON_3_11
 ARG PYTHON_3_12
 ARG PYTHON_3_13
@@ -49,9 +50,9 @@ RUN ! getent passwd 1000 && ! getent group 1000 \
  && echo 'vercel-sandbox:x:1000:1000::/home/vercel-sandbox:/bin/bash' >> /etc/passwd \
  && echo 'vercel-sandbox:x:1000:' >> /etc/group \
  && install -d -m 0700 -o vercel-sandbox -g vercel-sandbox /home/vercel-sandbox
-RUN : "${RIPGREP_VERSION:?RIPGREP_VERSION is required}" "${COREUTILS_VERSION:?COREUTILS_VERSION is required}" \
+RUN : "${RIPGREP_VERSION:?RIPGREP_VERSION is required}" "${COREUTILS_VERSION:?COREUTILS_VERSION is required}" "${PROCPS_VERSION:?PROCPS_VERSION is required}" \
  && apt-get update \
- && apt-get install -y --no-install-recommends "ripgrep=${RIPGREP_VERSION}" "coreutils=${COREUTILS_VERSION}" ca-certificates libcurl4t64 libatomic1 \
+ && apt-get install -y --no-install-recommends "ripgrep=${RIPGREP_VERSION}" "coreutils=${COREUTILS_VERSION}" "procps=${PROCPS_VERSION}" ca-certificates libcurl4t64 libatomic1 \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=git-build --chown=root:root /out/usr/local/ /usr/local/
 COPY --from=fetch --chown=root:root /out/node/ /usr/local/

@@ -12,6 +12,7 @@ export function runnerBuildArgs(
 		GIT_SHA256: versions.git.sha256,
 		RIPGREP_VERSION: versions.ripgrep,
 		COREUTILS_VERSION: versions.coreutils,
+		PROCPS_VERSION: versions.procps,
 		UV_VERSION: versions.uv,
 		UV_SHA256: versions.uvSha256,
 		NODE_VERSION: versions.node,

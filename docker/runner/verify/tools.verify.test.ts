@@ -39,6 +39,12 @@ describe("runner image tools", () => {
 		);
 	});
 
+	it("lists processes with the ps command the sandbox backend runs", async () => {
+		const result = await bash("ps -eo pid=,pgid=,lstart=,args=");
+		expect(result.exitCode, result.stderr).toBe(0);
+		expect(result.stdout).toMatch(/^\s*\d+\s+\d+\s+\w{3} \w{3}/m);
+	});
+
 	it.each(
 		Object.entries(TOOL_VERSIONS.python),
 	)("provides CPython %s at %s under the opt tree", async (minor, patch) => {
