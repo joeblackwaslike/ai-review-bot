@@ -1,3 +1,4 @@
+import path from "node:path";
 import { createTypeScriptImportResolver } from "eslint-import-resolver-typescript";
 import importX from "eslint-plugin-import-x";
 import noSecrets from "eslint-plugin-no-secrets";
@@ -17,7 +18,9 @@ export default tseslint.config(
 	{
 		settings: {
 			"import-x/resolver-next": [
-				createTypeScriptImportResolver({ project: "./tsconfig.json" }),
+				createTypeScriptImportResolver({
+					project: path.join(import.meta.dirname, "tsconfig.eslint.json"),
+				}),
 			],
 		},
 	},
@@ -29,7 +32,7 @@ export default tseslint.config(
 
 		languageOptions: {
 			parserOptions: {
-				project: true,
+				project: "./tsconfig.eslint.json",
 				tsconfigRootDir: import.meta.dirname,
 			},
 		},
@@ -97,7 +100,7 @@ export default tseslint.config(
 			"unicorn/catch-error-name": "error",
 			"unicorn/custom-error-definition": "error",
 
-			"import-x/no-relative-parent-imports": "error",
+			"import-x/no-relative-parent-imports": "off",
 			"import-x/no-cycle": ["error", { maxDepth: 10 }],
 			"import-x/order": "off",
 			"import-x/no-duplicates": "off",
@@ -161,6 +164,10 @@ export default tseslint.config(
 			".vitepress/**",
 			"docs/**",
 			"dashboard/**",
+			"docker/runner/fixtures/**",
+			"docker/runner/sample/**",
+			"docker/runner/hostile-seed/**",
+			"eslint.config.mjs",
 			"coverage/**",
 			"**/*.test.ts",
 			"src/**/__snapshots__/**",

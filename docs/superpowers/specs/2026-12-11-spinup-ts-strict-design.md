@@ -25,11 +25,14 @@ Joe chose 2.
 - Plugin versions follow spinup-ts (unicorn 56, sonarjs 3, import-x 4, no-secrets 1) because unicorn 80 and sonarjs 4 fail to load under ESLint 9.
 - `eslint-import-resolver-typescript` resolves NodeNext `.js` specifiers to `.ts` files. Without it, 806 imports were reported as unresolved.
 - Test files (`*.test.ts`) are outside typed ESLint, as in the template. Biome still lints and formats them. They held 12,543 of the 18,031 first-run violations.
+- `import-x/no-relative-parent-imports` is off. The repo uses `../` imports under NodeNext with no bundler (437 hits), and path aliases would break `tsc` output at runtime. This is the one template rule not carried over.
+- ESLint parses scripts, config files and `docker/runner` through `tsconfig.eslint.json`, which extends `tsconfig.json`. `tsc` itself still uses `tsconfig.json`. Fixture and sample directories are ignored.
+- `typescript` (5.9, used by the editor and ESLint) and `typescript7` (used by `tsc`) both ship a `tsc` bin; always use the `pnpm typecheck` and `pnpm build` scripts, not a bare `tsc`.
 - Biome keeps this repo's settings (tabs, 2.4 schema); `.editorconfig` uses tabs to match.
 - lint-staged runs Biome only until the code is clean. The ESLint step joins it, and the CI and pre-push gate flips, in the final PR.
 
 ## Measurement (production code, after the resolver and test scoping)
-5,119 violations: 4,331 errors, 788 warnings, 1,726 auto-fixable. Largest: magic numbers, abbreviations, explicit return types, cognitive complexity, unnecessary conditions and assertions.
+4,714 violations: 3,922 errors, 792 warnings, 1,732 auto-fixable, no fatal parse errors. Largest: magic numbers, abbreviations, explicit return types, cognitive complexity, unnecessary conditions and assertions.
 
 ## Rollout
 Stacked PRs: tooling, tsconfig flags and type fixes, ESLint fixes by rule group, then the CI and hook gate flip.

@@ -52,7 +52,7 @@
 		"docs:build": "vitepress build docs",
 		"docs:preview": "vitepress preview docs",
 		"lint:eslint": "eslint . --max-warnings=0",
-		"lint:fix": "biome check --write . && eslint --fix .",
+		"lint:fix": "biome check --write .",
 		"format": "biome format --write .",
 		"commit": "cz"
 	},
