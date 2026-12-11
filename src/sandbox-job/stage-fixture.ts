@@ -34,6 +34,12 @@ export const stageSource: AgentStageSource = {
 		ignoredKeys: [],
 		repoMinSeverity: undefined,
 		command: undefined,
+		reviewRules: {
+			files: [
+				{ path: "REVIEW.md", dir: "", text: "Skip nits.", truncated: false },
+			],
+			notes: ["a note"],
+		},
 	},
 	files,
 	scopedFiles: files,

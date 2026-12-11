@@ -24,6 +24,10 @@ import {
 	type RepoConfigOctokit,
 } from "./repo-config/fetch.js";
 import { mergeRepoConfig, type RepoOverrides } from "./repo-config/merge.js";
+import {
+	fetchReviewRules,
+	type ReviewRules,
+} from "./repo-config/review-rules.js";
 import { resolveStaleThreads } from "./resolve-threads.js";
 import type { ReviewContext, ReviewDecision } from "./review.js";
 import { buildReview } from "./review.js";
@@ -494,8 +498,17 @@ async function loadRepoOverrides(args: {
 	owner: string;
 	repo: string;
 	reviewer: ReviewerId;
+	changedPaths?: readonly string[];
+	withRules?: boolean;
 }): Promise<{ overrides?: RepoOverrides; note?: string }> {
-	const { octokit, owner, repo, reviewer } = args;
+	const {
+		octokit,
+		owner,
+		repo,
+		reviewer,
+		changedPaths,
+		withRules = true,
+	} = args;
 	const deployment = getConfigTree();
 	if (
 		!Object.hasOwn(deployment.reviewers, reviewer) ||
@@ -508,13 +521,31 @@ async function loadRepoOverrides(args: {
 	} catch (err) {
 		console.warn("repo config fetch failed; using deployment config", err);
 	}
+	let reviewRules: ReviewRules | undefined;
+	if (withRules) {
+		try {
+			const rules = await fetchReviewRules({
+				octokit,
+				owner,
+				repo,
+				kv: getKv(),
+				changedPaths,
+			});
+			if (rules.files.length > 0 || rules.notes.length > 0) reviewRules = rules;
+		} catch (err) {
+			console.warn("review rules fetch failed; reviewing without them", err);
+		}
+	}
 	return {
-		overrides: mergeRepoConfig({
-			deployment,
-			sources: getLoadedConfig().sources,
-			reviewerId: reviewer,
-			repo: fetched.config,
-		}),
+		overrides: {
+			...mergeRepoConfig({
+				deployment,
+				sources: getLoadedConfig().sources,
+				reviewerId: reviewer,
+				repo: fetched.config,
+			}),
+			...(reviewRules && { reviewRules }),
+		},
 		note: fetched.note,
 	};
 }
@@ -1365,6 +1396,7 @@ function registerHandlers(app: App, configFn: () => Promise<AppConfig>) {
 					owner,
 					repo,
 					reviewer: config.reviewer,
+					withRules: false,
 				});
 				if (overrides?.command) {
 					commandName = overrides.command;

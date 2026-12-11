@@ -262,6 +262,37 @@ describe("fetchRepoConfig", () => {
 		expect(r.note?.length).toBeLessThanOrEqual(200);
 	});
 
+	it("returns a cached config with its note sanitized", async () => {
+		const kv = fakeKv();
+		kv.store.set(
+			`repo-config:o/r@${SHA}:.ai-review.yaml`,
+			JSON.stringify({
+				config: { version: 1 },
+				note: `<img src=x>\n@someone ${"y".repeat(300)}`,
+			}),
+		);
+		const { octokit, getContent } = fakeOctokit(async () =>
+			file("version: 1\n"),
+		);
+		const r = await run(octokit, kv);
+		expect(r.config).toEqual({ version: 1 });
+		expect(r.note).not.toMatch(/[<>@\n]/);
+		expect(r.note?.length).toBeLessThanOrEqual(200);
+		expect(getContent).not.toHaveBeenCalled();
+	});
+
+	it("keeps the unknown-keys note across a cache round trip", async () => {
+		const kv = fakeKv();
+		const { octokit, getContent } = fakeOctokit(async () =>
+			file("version: 1\nmystery: 1\n"),
+		);
+		const first = await run(octokit, kv);
+		const second = await run(octokit, kv);
+		expect(first.note).toMatch(/no schema defines: mystery/);
+		expect(second).toEqual(first);
+		expect(getContent).toHaveBeenCalledTimes(1);
+	});
+
 	it("names an unknown key without echoing markup or mentions", async () => {
 		const { octokit } = fakeOctokit(async () =>
 			file('version: 1\n"<img src=x>": 1\n"@someone": 2\n'),

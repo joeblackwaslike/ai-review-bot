@@ -1,6 +1,7 @@
 import type { ValueSource } from "../config/env.js";
 import type { Config } from "../config/schema.js";
 import { SKILL_NAMES } from "../skill-names.js";
+import type { ReviewRules } from "./review-rules.js";
 import type { RepoConfig } from "./schema.js";
 
 type Tier = NonNullable<Config["reviewers"][string]["runOn"]>[number];
@@ -17,6 +18,7 @@ export interface RepoOverrides {
 	ignoredKeys: string[];
 	customPrompt?: string;
 	command?: string;
+	reviewRules?: ReviewRules;
 }
 
 const SEVERITY_ORDER: readonly MinSeverity[] = ["P3", "P2", "P1"];
@@ -135,4 +137,9 @@ export function repoIgnoredNotice(keys: readonly string[]): string | null {
 	if (keys.length === 0) return null;
 	const many = keys.length > 1;
 	return `Repository setting${many ? "s" : ""} ${keys.join(", ")} ignored: the deployment environment sets ${many ? "them" : "it"}.`;
+}
+
+/** One fixed-text line for the review body from the notes `fetchReviewRules` built. They name a path and a reason, never file content. */
+export function repoRulesNotice(notes: readonly string[]): string | null {
+	return notes.length === 0 ? null : `Repository rules: ${notes.join("; ")}.`;
 }

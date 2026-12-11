@@ -97,6 +97,7 @@ import {
 	type RepoOverrides,
 	repoCoverageNotice,
 	repoIgnoredNotice,
+	repoRulesNotice,
 } from "./repo-config/merge.js";
 import type { ResolvedFindingRef } from "./resolve-threads.js";
 import { candidateFamilies, dropRetractions } from "./retraction.js";
@@ -3315,7 +3316,12 @@ async function runStage(
 			customPrompt,
 			{
 				auth: context.auth,
-				prompt: { strictEvidenceRules: tuning.strictEvidenceRules },
+				prompt: {
+					strictEvidenceRules: tuning.strictEvidenceRules,
+					...(repoOverrides?.reviewRules && {
+						reviewRules: repoOverrides.reviewRules,
+					}),
+				},
 				abortSignal: AbortSignal.timeout(Math.max(1, deadline - Date.now())),
 				...(toolSession
 					? { tools: toolSession.env, deadline: { atMs: deadline } }
@@ -4313,6 +4319,7 @@ export function renderDecision(input: RenderInput): ReviewDecision {
 				repoDisabledSkills: repoOverrides?.repoDisabledSkills ?? new Set(),
 				repoMinSeverity: repoOverrides?.repoMinSeverity,
 			}),
+			repoRulesNotice(repoOverrides?.reviewRules?.notes ?? []),
 		]
 			.filter(Boolean)
 			.join("\n\n"),

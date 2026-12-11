@@ -13140,6 +13140,38 @@ describe("per-repo overrides", () => {
 			expect(call[1]).toBe("Only check billing.");
 	});
 
+	it("the repo review rules reach every agent prompt and their notes reach the body", async () => {
+		runAgents();
+		const reviewRules = {
+			files: [
+				{ path: "REVIEW.md", dir: "", text: "Skip nits.", truncated: false },
+			],
+			notes: ["services/REVIEW.md is larger than 8000 bytes"],
+		};
+		const review = await buildReview({
+			octokit: buildOctokit(),
+			...baseContext,
+			repoOverrides: { ...noOverrides, reviewRules },
+		});
+		expect(mockBuildAgentSystemPrompt).toHaveBeenCalled();
+		for (const call of mockBuildAgentSystemPrompt.mock.calls)
+			expect(call[2]).toMatchObject({ reviewRules });
+		expect(review?.body).toContain(
+			"Repository rules: services/REVIEW.md is larger than 8000 bytes.",
+		);
+	});
+
+	it("passes no review rules when the repo has none", async () => {
+		runAgents();
+		await buildReview({
+			octokit: buildOctokit(),
+			...baseContext,
+			repoOverrides: noOverrides,
+		});
+		for (const call of mockBuildAgentSystemPrompt.mock.calls)
+			expect(call[2]).not.toHaveProperty("reviewRules");
+	});
+
 	it("floor-dropped findings are recorded as ADAPTIVE_LIMIT discards", async () => {
 		runAgents([finding("Keep me", "P2"), finding("Below the floor", "P3")]);
 		const recordDiscards = vi.fn(async (_d: Discard[]) => {});

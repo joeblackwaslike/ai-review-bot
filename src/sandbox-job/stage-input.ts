@@ -178,6 +178,18 @@ const LoadedLedgerSchema = z.object({
 	reviewIds: z.array(num),
 });
 
+const ReviewRulesSchema = z.object({
+	files: z.array(
+		z.object({
+			path: text,
+			dir: text,
+			text,
+			truncated: z.boolean(),
+		}),
+	),
+	notes: strings,
+});
+
 const WireRepoOverridesSchema = z.object({
 	reviewerDisabled: z.boolean(),
 	runOn: z.array(z.enum(TIERS)).optional(),
@@ -189,6 +201,7 @@ const WireRepoOverridesSchema = z.object({
 	ignoredKeys: strings,
 	customPrompt: text.optional(),
 	command: text.optional(),
+	reviewRules: ReviewRulesSchema.optional(),
 });
 
 const PriceSchema = z.object({

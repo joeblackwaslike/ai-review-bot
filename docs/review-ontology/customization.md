@@ -117,6 +117,9 @@ strictness dial (Greptile, CodeRabbit), and opting a rule out of review specific
 
 ## ai-review-bot today
 
-A repo can commit a root `.ai-review.yaml` that narrows its own review (see [repo-config.md](../repo-config.md)); it replaces the earlier `.github/ai-review.yml`. There is also one global `CUSTOM_REVIEW_PROMPT`. No instruction-file loading, no path
-scoping, no org layer. The `.ai-review/` directory with `config.json` and `rules.md` described above is superseded by root `.ai-review.yaml` and `REVIEW.md`. Building the rest is follow-up work under its own spec ("Repo and org
-review customization", bead ai-review-bot-t0c.47), which supersedes the Phase 3 section of the parity roadmap.
+A repo can commit a root `.ai-review.yaml` that narrows its own review (see [repo-config.md](../repo-config.md)); it replaces the earlier `.github/ai-review.yml`. There is also one global
+`CUSTOM_REVIEW_PROMPT`. No instruction-file loading, no path scoping, no org layer. The
+`.ai-review/` directory with `config.json` and `rules.md` described above is superseded by
+root `.ai-review.yaml` and `REVIEW.md`. Building the rest is follow-up work under its own
+spec ("Repo and org review customization", bead ai-review-bot-t0c.47), which supersedes the
+Phase 3 section of the parity roadmap.

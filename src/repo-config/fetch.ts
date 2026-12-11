@@ -37,7 +37,7 @@ export interface RepoConfigOctokit {
 	};
 }
 
-type RepoConfigKv = Pick<KvClient, "get" | "set">;
+export type RepoConfigKv = Pick<KvClient, "get" | "set">;
 
 const NOTE_LIMIT = 200;
 const SHA_PATTERN = /^[0-9a-f]{7,40}$/;
@@ -47,7 +47,7 @@ const note = (text: string): RepoConfigResult => ({
 });
 
 function cleanNote(text: string): string {
-	return text.replace(/[^\w .,()/-]/g, "?").slice(0, NOTE_LIMIT);
+	return text.replace(/[^\w .,:()/-]/g, "?").slice(0, NOTE_LIMIT);
 }
 
 function safeToken(value: unknown): string {
@@ -61,7 +61,7 @@ function fieldPath(path: ReadonlyArray<PropertyKey>): string {
 	return joined.slice(0, 120);
 }
 
-function decode(content: string): string | null {
+export function decodeBase64Utf8(content: string): string | null {
 	if (!/^[A-Za-z0-9+/=\s]*$/.test(content)) return null;
 	try {
 		return new TextDecoder("utf-8", { fatal: true }).decode(
@@ -86,7 +86,7 @@ function interpret(data: unknown): RepoConfigResult {
 	if (typeof size === "number" && size > MAX_BYTES) {
 		return note(`${REPO_CONFIG_PATH} is larger than ${MAX_BYTES} bytes`);
 	}
-	const text = decode(content);
+	const text = decodeBase64Utf8(content);
 	if (text === null) return note(`${REPO_CONFIG_PATH} is not valid UTF-8`);
 	if (Buffer.byteLength(text) > MAX_BYTES) {
 		return note(`${REPO_CONFIG_PATH} is larger than ${MAX_BYTES} bytes`);
@@ -164,6 +164,23 @@ async function writeThrough(
 	}
 }
 
+export async function resolveDefaultBranchHead(
+	octokit: RepoConfigOctokit,
+	owner: string,
+	repo: string,
+): Promise<{ branch: string; sha: string }> {
+	const { data: repoData } = await octokit.rest.repos.get({ owner, repo });
+	const branch = repoData.default_branch;
+	const { data: branchData } = await octokit.rest.repos.getBranch({
+		owner,
+		repo,
+		branch,
+	});
+	return { branch, sha: branchData.commit.sha };
+}
+
+export const isValidSha = (sha: string): boolean => SHA_PATTERN.test(sha);
+
 export async function fetchRepoConfig(args: {
 	octokit: RepoConfigOctokit;
 	owner: string;
@@ -172,15 +189,12 @@ export async function fetchRepoConfig(args: {
 }): Promise<RepoConfigResult> {
 	const { octokit, owner, repo, kv } = args;
 	try {
-		const { data: repoData } = await octokit.rest.repos.get({ owner, repo });
-		const branch = repoData.default_branch;
-		const { data: branchData } = await octokit.rest.repos.getBranch({
+		const { branch, sha } = await resolveDefaultBranchHead(
+			octokit,
 			owner,
 			repo,
-			branch,
-		});
-		const sha = branchData.commit.sha;
-		const validSha = SHA_PATTERN.test(sha);
+		);
+		const validSha = isValidSha(sha);
 		const key = validSha
 			? `repo-config:${owner}/${repo}@${sha}:${REPO_CONFIG_PATH}`
 			: null;

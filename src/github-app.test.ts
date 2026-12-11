@@ -54,6 +54,17 @@ vi.mock("./config/load.js", async (importOriginal) => {
 vi.mock("./repo-config/fetch.js", () => ({
 	fetchRepoConfig: mockFetchRepoConfig,
 }));
+const mockFetchReviewRules = vi.hoisted(() =>
+	vi.fn(
+		async (): Promise<{ files: unknown[]; notes: string[] }> => ({
+			files: [],
+			notes: [],
+		}),
+	),
+);
+vi.mock("./repo-config/review-rules.js", () => ({
+	fetchReviewRules: mockFetchReviewRules,
+}));
 
 vi.mock("./config.js", async (importOriginal) => ({
 	...(await importOriginal<typeof import("./config.js")>()),
@@ -243,6 +254,26 @@ describe("maybeSubmitReview", () => {
 			expect(args.repoNote).toBe("a note");
 			expect(args.repoOverrides.minSeverity).toBe("P2");
 			expect([...args.repoOverrides.disabledSkills]).toEqual(["security-sast"]);
+		});
+
+		it("passes the repository REVIEW.md rules into buildReview", async () => {
+			const rules = {
+				files: [
+					{ path: "REVIEW.md", dir: "", text: "Skip nits.", truncated: false },
+				],
+				notes: [],
+			};
+			mockFetchReviewRules.mockResolvedValueOnce(rules);
+			const { app } = buildMockApp();
+
+			await maybeSubmitReview({ app, ...baseArgs });
+
+			expect(
+				mockBuildReview.mock.calls[0]?.[0].repoOverrides.reviewRules,
+			).toEqual(rules);
+			expect(mockFetchReviewRules).toHaveBeenCalledWith(
+				expect.objectContaining({ owner: "owner", repo: "repo" }),
+			);
 		});
 
 		it("passes deployment review.disabledSkills into buildReview as disabled, not as repo-sourced", async () => {
@@ -2283,6 +2314,27 @@ describe("runScheduledReview", () => {
 			expect(result).toEqual({ status: "reviewed" });
 			expect(sandboxMocks.run).toHaveBeenCalledTimes(1);
 			expect(octokit.request).not.toHaveBeenCalled();
+		});
+
+		it("gives the sandbox path overrides that carry the REVIEW.md rules", async () => {
+			const rules = {
+				files: [
+					{ path: "REVIEW.md", dir: "", text: "Skip nits.", truncated: false },
+				],
+				notes: [],
+			};
+			await runScheduledReview(
+				{ ...message, headSha: SAME },
+				appOf(pullOctokit()),
+				config,
+			);
+			const { loadOverrides } = sandboxMocks.buildDeps.mock.calls[0]?.[0] as {
+				loadOverrides: () => Promise<{
+					overrides?: { reviewRules?: unknown };
+				}>;
+			};
+			mockFetchReviewRules.mockResolvedValueOnce(rules);
+			expect((await loadOverrides()).overrides?.reviewRules).toEqual(rules);
 		});
 
 		it("reports a superseded sandbox run as superseded", async () => {
