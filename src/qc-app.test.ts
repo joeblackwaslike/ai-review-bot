@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { QcAppConfig } from "./config.js";
 import { runPrQc } from "./qc-app.js";
@@ -214,7 +215,9 @@ describe("runPrQc judge context", () => {
 	it("judges against the posted comment body and its diff hunk", async () => {
 		await run(stubOctokit());
 
-		const [finding, hunk] = judgeFinding.mock.calls[0];
+		const judgeCall = judgeFinding.mock.calls[0];
+		assert(judgeCall);
+		const [finding, hunk] = judgeCall;
 		expect(finding.body).toBe("the real explanation");
 		expect(finding.body).not.toBe(finding.title);
 		expect(hunk).toBe("@@ -1 +1 @@\n-old\n+new");
@@ -291,6 +294,6 @@ describe("runPrQc judge context", () => {
 
 		await run(octokit);
 
-		expect(judgeFinding.mock.calls[0][0].body).toBe("free-form text");
+		expect(judgeFinding.mock.calls[0]?.[0]?.body).toBe("free-form text");
 	});
 });

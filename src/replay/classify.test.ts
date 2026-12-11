@@ -14,9 +14,27 @@ import { claim, makeFixture, makeLabel, makeLabels } from "./testkit.js";
 import type {
 	CommitMeta,
 	LabelFile,
+	PostedClaim,
 	ReplayFixture,
+	Round,
 	ThreadEvidence,
 } from "./types.js";
+
+const roundAt = (f: ReplayFixture, index: number): Round => {
+	const round = f.rounds[index];
+	if (!round) {
+		throw new Error(`fixture has no round ${index}`);
+	}
+	return round;
+};
+
+const claimAt = (f: ReplayFixture, index: number): PostedClaim => {
+	const first = roundAt(f, index).claims[0];
+	if (!first) {
+		throw new Error(`round ${index} has no claims`);
+	}
+	return first;
+};
 
 const commit = (sha: string, path = "a.ts", ranges: [number, number][] = []) =>
 	({
@@ -81,20 +99,16 @@ describe("isFillerText", () => {
 describe("ruleClass", () => {
 	it("does not call a claim stale from the recorded isOutdated flag", () => {
 		const f = makeFixture([["a"], ["b"]]);
-		f.rounds[0].claims[0].commentId = 1;
+		claimAt(f, 0).commentId = 1;
 		f.threads = [thread(1, { isOutdated: true })];
-		expect(
-			ruleClass(f, f.rounds[1].claims[0], makeLabel("b", "rejected")),
-		).toBe(null);
-		expect(
-			ruleClass(f, f.rounds[0].claims[0], makeLabel("a", "rejected")),
-		).toBe(null);
+		expect(ruleClass(f, claimAt(f, 1), makeLabel("b", "rejected"))).toBe(null);
+		expect(ruleClass(f, claimAt(f, 0), makeLabel("a", "rejected"))).toBe(null);
 	});
 
 	it("returns stale when an author reply cites a sha from an earlier round", () => {
 		const f = makeFixture([["a"], ["b"], ["c"]]);
-		f.rounds[1].commitsSince = [commit("abcdef1234567890")];
-		const c = f.rounds[2].claims[0];
+		roundAt(f, 1).commitsSince = [commit("abcdef1234567890")];
+		const c = claimAt(f, 2);
 		c.commentId = 5;
 		f.threads = [
 			thread(5, {
@@ -114,8 +128,8 @@ describe("ruleClass", () => {
 
 	it("returns stale for a plain fixed in sha reply", () => {
 		const f = makeFixture([["a"], ["b"], ["c"]]);
-		f.rounds[1].commitsSince = [commit("abcdef1234567890")];
-		const c = f.rounds[2].claims[0];
+		roundAt(f, 1).commitsSince = [commit("abcdef1234567890")];
+		const c = claimAt(f, 2);
 		c.commentId = 5;
 		f.threads = [
 			thread(5, {
@@ -143,8 +157,8 @@ describe("ruleClass", () => {
 		"This behavior was intentionally introduced in abcdef1; leave it unchanged",
 	])("does not call a sha citation stale without fix wording: %s", (body) => {
 		const f = makeFixture([["a"], ["b"], ["c"]]);
-		f.rounds[1].commitsSince = [commit("abcdef1234567890")];
-		const c = f.rounds[2].claims[0];
+		roundAt(f, 1).commitsSince = [commit("abcdef1234567890")];
+		const c = claimAt(f, 2);
 		c.commentId = 5;
 		f.threads = [
 			thread(5, {
@@ -164,10 +178,10 @@ describe("ruleClass", () => {
 
 	it("returns null when only a hunk in the claim's own round delta touches the anchor", () => {
 		const f = makeFixture([["a"], ["b"]]);
-		const c = f.rounds[0].claims[0];
+		const c = claimAt(f, 0);
 		c.commentId = 7;
-		f.rounds[0].commitsSince = [commit("abcdef1234567890", "a.ts", [[1, 5]])];
-		f.rounds[1].commitsSince = [commit("1111111222222233", "a.ts", [[1, 5]])];
+		roundAt(f, 0).commitsSince = [commit("abcdef1234567890", "a.ts", [[1, 5]])];
+		roundAt(f, 1).commitsSince = [commit("1111111222222233", "a.ts", [[1, 5]])];
 		f.threads = [
 			thread(7, {
 				replies: [
@@ -186,7 +200,7 @@ describe("ruleClass", () => {
 
 	it("returns filler for filler text and tolerates empty text and no thread", () => {
 		const f = makeFixture([["a"]]);
-		const c = { ...f.rounds[0].claims[0], title: "No new findings", text: "" };
+		const c = { ...claimAt(f, 0), title: "No new findings", text: "" };
 		expect(ruleClass(f, c, makeLabel("a", "rejected"))).toBe("filler");
 		const plain = { ...claim("p", 0), title: "Real", text: "" };
 		expect(ruleClass(f, plain, makeLabel("p", "rejected"))).toBe(null);
@@ -194,7 +208,7 @@ describe("ruleClass", () => {
 
 	it("never classifies a fixed claim", () => {
 		const f = makeFixture([["a"]]);
-		const c = { ...f.rounds[0].claims[0], title: "No new findings", text: "" };
+		const c = { ...claimAt(f, 0), title: "No new findings", text: "" };
 		expect(ruleClass(f, c, makeLabel("a", "fixed"))).toBe(null);
 	});
 });

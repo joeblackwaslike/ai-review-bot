@@ -85,8 +85,8 @@ describe("detectDuplicateClusters", () => {
 			buildReviewTitles.map((title) => outcome({ title, pr: 18 })),
 		);
 		expect(clusters).toHaveLength(1);
-		expect(clusters[0].identifier).toBe("buildReview");
-		expect(clusters[0].findingIds).toHaveLength(4);
+		expect(clusters[0]?.identifier).toBe("buildReview");
+		expect(clusters[0]?.findingIds).toHaveLength(4);
 	});
 
 	it("does not group distinct findings that merely name the same symbol", () => {
@@ -145,7 +145,7 @@ describe("detectDuplicateClusters", () => {
 			),
 		]);
 		expect(clusters).toHaveLength(1);
-		expect(clusters[0].findingIds).toHaveLength(4);
+		expect(clusters[0]?.findingIds).toHaveLength(4);
 	});
 
 	it("does not cluster when negatives fall below the minimum after filtering", () => {
@@ -177,9 +177,9 @@ describe("computeSeverityReliability", () => {
 			outcome({ severity: "P2", intent: "upvote" }),
 			outcome({ severity: "P2", intent: "upvote" }),
 		]);
-		expect(result[0].severity).toBe("P1");
-		expect(result[0].usefulRatio).toBe(0);
-		expect(result[1].usefulRatio).toBe(1);
+		expect(result[0]?.severity).toBe("P1");
+		expect(result[0]?.usefulRatio).toBe(0);
+		expect(result[1]?.usefulRatio).toBe(1);
 	});
 
 	it("separates wrong from merely low-value", () => {
@@ -192,7 +192,7 @@ describe("computeSeverityReliability", () => {
 
 	it("buckets an unlabelled severity rather than dropping it", () => {
 		expect(
-			computeSeverityReliability([outcome({ severity: null })])[0].severity,
+			computeSeverityReliability([outcome({ severity: null })])[0]?.severity,
 		).toBe("none");
 	});
 
@@ -201,7 +201,7 @@ describe("computeSeverityReliability", () => {
 			computeSeverityReliability([
 				outcome({ severity: "P3", intent: "upvote" }),
 				outcome({ severity: "P3", intent: "noise" }),
-			])[0].sampleSize,
+			])[0]?.sampleSize,
 		).toBe(1);
 	});
 });
@@ -230,8 +230,8 @@ describe("computeSkillSignals", () => {
 			),
 		];
 		const result = computeSkillSignals(rows, 3);
-		expect(result[0].skill).toBe("bad.md");
-		expect(result[0].negativeRatio).toBe(1);
+		expect(result[0]?.skill).toBe("bad.md");
+		expect(result[0]?.negativeRatio).toBe(1);
 	});
 
 	it("suppresses a skill below the minimum sample", () => {

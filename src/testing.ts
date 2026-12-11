@@ -10,6 +10,14 @@
 import { formatAgentsMarker } from "./agent-log.js";
 import type { Category, Severity } from "./review.js";
 
+export const at = <T>(items: T[], index: number): T => {
+	const item = items[index];
+	if (item === undefined) {
+		throw new Error(`no element at index ${index}`);
+	}
+	return item;
+};
+
 // ---------------------------------------------------------------------------
 // Patch fixtures
 // ---------------------------------------------------------------------------

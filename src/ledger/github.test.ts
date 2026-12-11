@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -52,6 +53,7 @@ describe("buildLedger", () => {
 				replies: [reply({ author: "bob", authorAssociation: "COLLABORATOR" })],
 			}),
 		]);
+		assert(e);
 		expect(e.status).toBe("rejected");
 		expect(e.reason).toBe("this is intentional");
 		expect(e.decidedBy).toBe("author");
@@ -98,7 +100,7 @@ describe("buildLedger", () => {
 
 	it("settles on the PR author's reply", () => {
 		expect(
-			build([thread({ replies: [reply({ author: "joe" })] })])[0].status,
+			build([thread({ replies: [reply({ author: "joe" })] })])[0]?.status,
 		).toBe("rejected");
 	});
 
@@ -108,6 +110,7 @@ describe("buildLedger", () => {
 				replies: [reply({ author: "x", authorAssociation: "NONE" })],
 			}),
 		]);
+		assert(e);
 		expect(e.status).toBe("open");
 	});
 
@@ -119,6 +122,7 @@ describe("buildLedger", () => {
 				],
 			}),
 		]);
+		assert(e);
 		expect(e.status).toBe("open");
 	});
 
@@ -126,7 +130,7 @@ describe("buildLedger", () => {
 		const ack = reply({ author: "joe", body: "Good catch, will fix." });
 
 		it("stays acknowledged while the thread is open", () => {
-			expect(build([thread({ replies: [ack] })])[0].status).toBe(
+			expect(build([thread({ replies: [ack] })])[0]?.status).toBe(
 				"acknowledged",
 			);
 		});
@@ -135,6 +139,7 @@ describe("buildLedger", () => {
 			const [e] = build([
 				thread({ isResolved: true, resolvedBy: "joe", replies: [ack] }),
 			]);
+			assert(e);
 			expect(e.status).toBe("resolved");
 			expect(e.decidedBy).toBe("author");
 		});
@@ -143,6 +148,7 @@ describe("buildLedger", () => {
 			const [e] = build([
 				thread({ isResolved: true, resolvedBy: "rando", replies: [ack] }),
 			]);
+			assert(e);
 			expect(e.status).toBe("acknowledged");
 		});
 
@@ -154,6 +160,7 @@ describe("buildLedger", () => {
 					replies: [ack, reply({ author: "joe", body: "fixed in abc1234" })],
 				}),
 			]);
+			assert(e);
 			expect(e.status).toBe("fixed");
 		});
 	});
@@ -166,6 +173,7 @@ describe("buildLedger", () => {
 				replies: [reply({ author: "joe", body: "Done" })],
 			}),
 		]);
+		assert(e);
 		expect(e.status).toBe("resolved");
 		expect(e.bare).toBeUndefined();
 	});
@@ -178,12 +186,14 @@ describe("buildLedger", () => {
 				replies: [reply({ author: "joe", body: "Done" })],
 			}),
 		]);
+		assert(e);
 		expect(e.status).toBe("fixed");
 		expect(e.bare).toBe(true);
 	});
 
 	it("resolves an author-resolved thread without a reply", () => {
 		const [e] = build([thread({ isResolved: true, resolvedBy: "joe" })]);
+		assert(e);
 		expect(e.status).toBe("resolved");
 		expect(e.reason).toBeNull();
 		expect(e.decidedBy).toBe("author");
@@ -199,11 +209,13 @@ describe("buildLedger", () => {
 				],
 			}),
 		]);
+		assert(e);
 		expect(e.status).toBe("resolved");
 	});
 
 	it("keeps a thread resolved by a non-decider open", () => {
 		const [e] = build([thread({ isResolved: true, resolvedBy: "rando" })]);
+		assert(e);
 		expect(e.status).toBe("open");
 		expect(e.decidedBy).toBeNull();
 	});
@@ -215,6 +227,7 @@ describe("buildLedger", () => {
 			claims: [claim(10)],
 			threads: [thread({ replies: [reply({ author: "" })] })],
 		});
+		assert(e);
 		expect(e.status).toBe("open");
 	});
 
@@ -228,6 +241,7 @@ describe("buildLedger", () => {
 				],
 			}),
 		]);
+		assert(e);
 		expect(e.status).toBe("open");
 	});
 
@@ -235,13 +249,14 @@ describe("buildLedger", () => {
 		const text =
 			"**t**\n\nbody\n\n<!-- ai-review:fp=bug|a.ts|abc.0 -->\n<!-- ai-review:sfp=def -->";
 		const [e] = build([], [{ ...claim(10), text }]);
+		assert(e);
 		expect(e.fp).toBe("bug|a.ts|abc.0");
 		expect(e.sfp).toBe("def");
 		expect(e.body).toBe("**t**\n\nbody");
 	});
 
 	it("leaves a claim with no thread open", () => {
-		expect(build([])[0].status).toBe("open");
+		expect(build([])[0]?.status).toBe("open");
 	});
 });
 
@@ -411,6 +426,7 @@ describe("ledger rebuild titles", () => {
 				"r0:c3802679098:0",
 			);
 			const [entry] = await rebuild(high.text);
+			assert(entry);
 			const repeat = {
 				path: entry.path,
 				line: entry.line,
@@ -456,7 +472,7 @@ describe("fetchLedgerEvidence", () => {
 			),
 		]);
 		const ev = await fetchLedgerEvidence(octokit, opts);
-		expect(ev.threads[0].replies[0]).toMatchObject({
+		expect(ev.threads[0]?.replies[0]).toMatchObject({
 			author: "gh",
 			authorAssociation: "OWNER",
 			isBot: true,
@@ -791,6 +807,7 @@ describe("ledger reactions", () => {
 				reaction("CONFUSED", "kim", "2026-01-02T00:00:00Z"),
 			],
 		});
+		assert(e);
 		expect([...(e.reactions ?? [])].sort()).toEqual(["confused", "down", "up"]);
 	});
 
@@ -803,11 +820,13 @@ describe("ledger reactions", () => {
 				reaction("THUMBS_UP", null, "2026-01-03T00:00:00Z"),
 			],
 		});
+		assert(e);
 		expect(e.reactions).toEqual(["down"]);
 	});
 
 	it("reads no reactions when the response carries none", async () => {
 		const [e] = await reactedBuild(undefined);
+		assert(e);
 		expect(e.reactions ?? []).toEqual([]);
 	});
 
@@ -826,6 +845,7 @@ describe("ledger reactions", () => {
 			pageInfo: { hasNextPage: true },
 			nodes: [reaction("THUMBS_DOWN", "joe", "2026-01-02T00:00:00Z")],
 		});
+		assert(e);
 		expect(e.reactions ?? []).toEqual([]);
 		expect(warn).toHaveBeenCalledTimes(1);
 		warn.mockRestore();
@@ -836,6 +856,7 @@ describe("ledger reactions", () => {
 			pageInfo: { hasNextPage: false },
 			nodes: [reaction("THUMBS_DOWN", "joe", "2026-01-02T00:00:00Z")],
 		});
+		assert(e);
 		expect(e.reactions).toEqual(["down"]);
 	});
 

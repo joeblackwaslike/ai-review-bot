@@ -243,6 +243,6 @@ describe("diffReactions route selection", () => {
 			{ ...base, surface: "carrier" },
 			1,
 		);
-		expect(events[0].surface).toBe("carrier");
+		expect(events[0]?.surface).toBe("carrier");
 	});
 });

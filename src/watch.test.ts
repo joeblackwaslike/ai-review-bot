@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { Config } from "./config/schema.js";
 import type { AppConfig } from "./config.js";
 import type { SubmitReviewOutcome } from "./github-app.js";
+import { at } from "./testing.js";
 import { reviewerAuthProvider, subscriptionAuthFor, watchPr } from "./watch.js";
 
 function buildTarget(reviewer: string) {
@@ -524,7 +525,7 @@ describe("watchPr", () => {
 		});
 
 		expect(submitReview).toHaveBeenCalledTimes(1);
-		expect(submitReview.mock.calls[0][0]).toEqual(
+		expect(at(submitReview.mock.calls, 0)[0]).toEqual(
 			expect.objectContaining({ force: false }),
 		);
 		expect(log).not.toHaveBeenCalledWith(
@@ -558,7 +559,7 @@ describe("watchPr", () => {
 		});
 
 		expect(request).toHaveBeenCalledTimes(2);
-		expect(request.mock.calls[1][0]).toBe(PR_ROUTE);
+		expect(at(request.mock.calls, 1)[0]).toBe(PR_ROUTE);
 		const calls = submitReview.mock.calls as unknown as Array<
 			[{ config: { reviewer: string }; pullRequest: { head: { sha: string } } }]
 		>;

@@ -17,6 +17,7 @@ import {
 	scheduleReview,
 	verifyQStashSignature,
 } from "./scheduler.js";
+import { at } from "./testing.js";
 
 beforeEach(() => {
 	vi.clearAllMocks();
@@ -60,7 +61,7 @@ describe("scheduleReview", () => {
 		for (const zero of [0, 0.4, -5, Number.NaN]) {
 			publishJSON.mockClear();
 			await scheduleReview(cfg, msg, zero);
-			const arg = publishJSON.mock.calls[0][0];
+			const arg = at(publishJSON.mock.calls, 0)[0];
 			expect(arg).not.toHaveProperty("delay");
 			expect(arg.url).toBe("https://example.test/api/github/review-run");
 		}
@@ -82,7 +83,7 @@ describe("scheduleReview", () => {
 			},
 			300,
 		);
-		const dedupId = publishJSON.mock.calls[0][0].deduplicationId as string;
+		const dedupId = at(publishJSON.mock.calls, 0)[0].deduplicationId as string;
 		expect(dedupId).toMatch(/^[A-Za-z0-9_-]+$/);
 		expect(dedupId).not.toContain(":");
 		expect(dedupId).toBe("claude-joeblackwaslike-ai-review-bot-28-f7633ba");
@@ -173,7 +174,7 @@ describe("scheduleReview message body", () => {
 	it("publishes both fields for claude, derived from the reviewer", async () => {
 		publishJSON.mockResolvedValueOnce({ messageId: "m" });
 		await scheduleReview(cfg, { ...msg, provider: undefined }, 0);
-		expect(publishJSON.mock.calls[0][0].body).toMatchObject({
+		expect(at(publishJSON.mock.calls, 0)[0].body).toMatchObject({
 			reviewer: "claude",
 			provider: "anthropic",
 		});
@@ -181,7 +182,7 @@ describe("scheduleReview message body", () => {
 	it("publishes provider equal to the id for a non-legacy reviewer", async () => {
 		publishJSON.mockResolvedValueOnce({ messageId: "m" });
 		await scheduleReview(cfg, { ...msg, reviewer: "gemini" }, 0);
-		expect(publishJSON.mock.calls[0][0].body).toMatchObject({
+		expect(at(publishJSON.mock.calls, 0)[0].body).toMatchObject({
 			reviewer: "gemini",
 			provider: "gemini",
 		});

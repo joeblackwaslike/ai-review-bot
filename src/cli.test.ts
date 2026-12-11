@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("./config.js", async (orig) => {
@@ -603,7 +604,8 @@ describe("cmdWatch", () => {
 		await cmdWatch(["--pr", "5", "--repo", "o/r"]);
 
 		expect(watchPr).toHaveBeenCalledTimes(1);
-		const call = vi.mocked(watchPr).mock.calls[0][0];
+		const call = vi.mocked(watchPr).mock.calls[0]?.[0];
+		assert(call);
 		expect(call.owner).toBe("o");
 		expect(call.repo).toBe("r");
 		expect(call.pullNumber).toBe(5);
@@ -626,7 +628,8 @@ describe("cmdWatch", () => {
 	it("wires the subscription-only auth resolver, not the api-key-first one", async () => {
 		await cmdWatch(["--pr", "5", "--repo", "o/r"]);
 
-		const call = vi.mocked(watchPr).mock.calls[0][0];
+		const call = vi.mocked(watchPr).mock.calls[0]?.[0];
+		assert(call);
 		await call.resolveAuthFor("claude");
 		expect(resolveSubscriptionAuth).toHaveBeenCalledWith("anthropic");
 	});
@@ -634,7 +637,8 @@ describe("cmdWatch", () => {
 	it("--provider anthropic is an alias for --reviewer claude", async () => {
 		await cmdWatch(["--pr", "5", "--repo", "o/r", "--provider", "anthropic"]);
 
-		const call = vi.mocked(watchPr).mock.calls[0][0];
+		const call = vi.mocked(watchPr).mock.calls[0]?.[0];
+		assert(call);
 		expect(call.targets.map((t) => t.reviewer)).toEqual(["claude"]);
 		expect(getReviewerAppConfig).toHaveBeenCalledTimes(1);
 	});
@@ -651,7 +655,8 @@ describe("cmdWatch", () => {
 			"claude",
 		]);
 
-		const call = vi.mocked(watchPr).mock.calls[0][0];
+		const call = vi.mocked(watchPr).mock.calls[0]?.[0];
+		assert(call);
 		expect(call.targets.map((t) => t.reviewer)).toEqual(["codex", "claude"]);
 	});
 
@@ -683,14 +688,16 @@ describe("cmdWatch", () => {
 	it("--interval converts seconds to milliseconds", async () => {
 		await cmdWatch(["--pr", "5", "--repo", "o/r", "--interval", "15"]);
 
-		const call = vi.mocked(watchPr).mock.calls[0][0];
+		const call = vi.mocked(watchPr).mock.calls[0]?.[0];
+		assert(call);
 		expect(call.intervalMs).toBe(15_000);
 	});
 
 	it("leaves the circuit breaker on watch.ts's own default by default", async () => {
 		await cmdWatch(["--pr", "5", "--repo", "o/r"]);
 
-		const call = vi.mocked(watchPr).mock.calls[0][0];
+		const call = vi.mocked(watchPr).mock.calls[0]?.[0];
+		assert(call);
 		expect(call.circuitBreaker).toBeUndefined();
 	});
 
@@ -701,7 +708,8 @@ describe("cmdWatch", () => {
 	it("--no-circuit-breaker disables the circuit breaker", async () => {
 		await cmdWatch(["--pr", "5", "--repo", "o/r", "--no-circuit-breaker"]);
 
-		const call = vi.mocked(watchPr).mock.calls[0][0];
+		const call = vi.mocked(watchPr).mock.calls[0]?.[0];
+		assert(call);
 		expect(call.circuitBreaker).toBe(false);
 	});
 });

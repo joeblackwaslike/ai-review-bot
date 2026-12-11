@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ModelInlineComment, PullFile } from "../review.js";
 import { buildReviewComments } from "../review.js";
+import { at } from "../testing.js";
 import { checkEvidence } from "./evidence.js";
 import { createCallLedger } from "./ledger.js";
 
@@ -23,7 +24,7 @@ const comment = (evidence: string): ModelInlineComment =>
 	}) as unknown as ModelInlineComment;
 
 const render = (evidence: string) =>
-	buildReviewComments([file], [comment(evidence)])[0].body;
+	at(buildReviewComments([file], [comment(evidence)]), 0).body;
 
 const evidenceLineOf = (body: string) =>
 	body.split("\n").find((l) => /^\*(?!\*)/.test(l)) ?? "";
@@ -83,7 +84,7 @@ describe("evidence line sanitizing", () => {
 			...comment("unverified: @team"),
 			evidenceChecked: undefined,
 		};
-		expect(buildReviewComments([file], [unchecked])[0].body).not.toContain(
+		expect(at(buildReviewComments([file], [unchecked]), 0).body).not.toContain(
 			"unverified",
 		);
 	});

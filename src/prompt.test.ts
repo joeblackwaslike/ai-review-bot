@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { formatPackedDiff, isGeneratedFile, packDiff } from "./diff-pack.js";
@@ -193,6 +194,7 @@ describe("prior own findings", () => {
 	});
 
 	it("lists each prior finding under its short id and explains relations", () => {
+		assert(findings[0]);
 		const message = buildUserMessage({
 			...promptBase,
 			priorOwnFindings: [{ ...findings[0], shortId: "a1b2c3" }],
@@ -512,6 +514,7 @@ describe("wholePrInputComplete", () => {
 				.filter(() => rand(3) > 0)
 				.map((filename) => {
 					const status = statuses[rand(statuses.length)];
+					assert(status);
 					if (filename === "logo.png")
 						return { filename, status, additions: 0, deletions: 0 };
 					const adds = filename === "gone.ts" ? 0 : 1 + rand(30);

@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { describe, expect, it, vi } from "vitest";
 import {
 	type AuthIO,
@@ -80,8 +81,8 @@ describe("withClaudeCodeIdentity", () => {
 		const out = withClaudeCodeIdentity([{ type: "text", text: "x" }]) as Array<{
 			text: string;
 		}>;
-		expect(out[0].text).toBe(CLAUDE_IDENTITY);
-		expect(out[1].text).toBe("x");
+		expect(out[0]?.text).toBe(CLAUDE_IDENTITY);
+		expect(out[1]?.text).toBe("x");
 	});
 	it("is idempotent when identity is already first", () => {
 		const sys = [
@@ -609,6 +610,7 @@ describe("resolveOpenAIAuth", () => {
 		if (auth.mode === "oauth") expect(jwtExpMs(auth.token)).toBe(future * 1000);
 		// rotated refresh token persisted
 		expect(writes).toHaveLength(1);
+		assert(writes[0]);
 		expect(JSON.parse(writes[0]).tokens.refresh_token).toBe("rt-NEW");
 	});
 
@@ -782,6 +784,7 @@ describe("resolveAnthropicAuth", () => {
 			},
 		});
 		if (auth.mode === "oauth") expect(auth.token).toBe("at-NEW");
+		assert(writes[0]);
 		expect(JSON.parse(writes[0]).claudeAiOauth.refreshToken).toBe("rt-NEW");
 		expect(JSON.parse(writes[0]).claudeAiOauth.expiresAt).toBe(
 			1_000_000 + 3_600_000,

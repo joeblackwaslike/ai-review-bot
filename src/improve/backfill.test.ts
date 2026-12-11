@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { describe, expect, it, vi } from "vitest";
 import { getConfigTree } from "../config/load.js";
 import {
@@ -516,9 +517,11 @@ describe("botLoginsToReviewer", () => {
 
 	it("omits a reviewer with no appSlug", () => {
 		const reviewers = getConfigTree().reviewers;
+		const { gemini } = reviewers;
+		assert(gemini);
 		const logins = botLoginsToReviewer({
 			...reviewers,
-			gemini: { ...reviewers.gemini, appSlug: undefined },
+			gemini: { ...gemini, appSlug: undefined },
 		});
 		expect(Object.values(logins)).not.toContain("gemini");
 	});

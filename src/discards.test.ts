@@ -49,12 +49,12 @@ describe("logDiscards", () => {
 			pullNumber: 7,
 		});
 		expect(log).toHaveBeenCalledTimes(2);
-		expect(log.mock.calls[0][0]).toBe("finding discarded");
-		expect(log.mock.calls[0][1]).toMatchObject({
+		expect(log.mock.calls[0]?.[0]).toBe("finding discarded");
+		expect(log.mock.calls[0]?.[1]).toMatchObject({
 			reason: "CAP",
 			pullNumber: 7,
 		});
-		expect(log.mock.calls[1][1]).toMatchObject({
+		expect(log.mock.calls[1]?.[1]).toMatchObject({
 			reason: "OFF_DIFF",
 			code: "BAD_RANGE",
 		});

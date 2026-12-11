@@ -32,7 +32,6 @@ import {
 	jobProcesses,
 	jobsKey,
 	keepLockAlive,
-	LOCK_TTL_SECONDS,
 	liveJobs,
 	lockKey,
 	readSbx,

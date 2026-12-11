@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { sql } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Discard } from "./discards.js";
@@ -658,14 +659,18 @@ describe("maybeSubmitReview", () => {
 		const outcome = await maybeSubmitReview({ app, ...baseArgs });
 		expect(outcome).toEqual({ status: "posted", event: "REQUEST_CHANGES" });
 
-		const [route, params] = octokit.request.mock.calls[0];
+		const postCall = octokit.request.mock.calls[0];
+		assert(postCall);
+		const [route, params] = postCall;
 		expect(route).toBe(
 			"POST /repos/{owner}/{repo}/pulls/{pull_number}/reviews",
 		);
 		expect(params.comments).toEqual(review.comments);
 		expect(params.event).toBe("REQUEST_CHANGES");
 
-		const [checkRoute] = octokit.request.mock.calls[1];
+		const checkCall = octokit.request.mock.calls[1];
+		assert(checkCall);
+		const [checkRoute] = checkCall;
 		expect(checkRoute).toBe("POST /repos/{owner}/{repo}/check-runs");
 	});
 
@@ -1645,11 +1650,11 @@ describe("maybeSubmitReview", () => {
 				r.route === "POST /repos/{owner}/{repo}/issues/{issue_number}/comments",
 		);
 		expect(posts).toHaveLength(1);
-		expect(posts[0].params.body).toContain("2026-06-09T07:21:30Z");
+		expect(posts[0]?.params.body).toContain("2026-06-09T07:21:30Z");
 		// anthropicreviewbot (PRRT_kwDOSM5cU86Z_qo_): a bug that posted a comment
 		// containing BOTH the old and new reset times would still pass the
 		// `.toContain` assertion above — assert the stale timestamp is gone too.
-		expect(posts[0].params.body).not.toContain("2026-06-09T05:00:00Z");
+		expect(posts[0]?.params.body).not.toContain("2026-06-09T05:00:00Z");
 	});
 
 	// rg4: when the Anthropic API returns retryAfterSeconds instead of
@@ -2628,7 +2633,7 @@ describe("runScheduledReview", () => {
 		// Only the GET pulls call happened — no review work was attempted.
 		expect(mockBuildReview).not.toHaveBeenCalled();
 		expect(octokit.request).toHaveBeenCalledTimes(1);
-		expect(octokit.request.mock.calls[0][0]).toBe(
+		expect(octokit.request.mock.calls[0]?.[0]).toBe(
 			"GET /repos/{owner}/{repo}/pulls/{pull_number}",
 		);
 	});
@@ -3003,7 +3008,11 @@ describe("discard recording wiring", () => {
 
 		await maybeSubmitReview({ app, ...baseArgs });
 
-		expect(mockBuildReview.mock.calls[0][0].recordDiscards).toBeUndefined();
+		const buildCall = mockBuildReview.mock.calls[0];
+		assert(buildCall);
+		const buildArgs = buildCall[0];
+		assert(buildArgs);
+		expect(buildArgs.recordDiscards).toBeUndefined();
 	});
 
 	it("records a settled-repeat discard in the corpus when it is on", async () => {
@@ -3115,7 +3124,9 @@ describe("carrier comment wiring", () => {
 		const request = await submitWithRealCarrierConfig();
 
 		expect(mockCapturePostedReview).toHaveBeenCalledTimes(1);
-		expect(mockCapturePostedReview.mock.calls[0][0].postCarrier).toBe(false);
+		const captureCall = mockCapturePostedReview.mock.calls[0];
+		assert(captureCall);
+		expect(captureCall[0]?.postCarrier).toBe(false);
 		const issueCommentPosts = request.mock.calls.filter(
 			([route]) =>
 				route === "POST /repos/{owner}/{repo}/issues/{issue_number}/comments",
@@ -3127,7 +3138,7 @@ describe("carrier comment wiring", () => {
 		process.env.IMPROVE_CARRIER_ENABLED = "true";
 		await submitWithRealCarrierConfig();
 
-		const arg = mockCapturePostedReview.mock.calls[0][0];
+		const arg = mockCapturePostedReview.mock.calls[0]?.[0];
 		expect(arg.postCarrier).toBe(true);
 		expect(arg.onCarrier).toBeTypeOf("function");
 	});
@@ -3200,7 +3211,7 @@ describe("issue_comment review commands with a repo command", () => {
 
 	it("passes requestStartedAtMs from the issue_comment handler to buildReview", async () => {
 		await sendComment("/ai-review");
-		const arg = mockBuildReview.mock.calls[0][0] as {
+		const arg = mockBuildReview.mock.calls[0]?.[0] as {
 			requestStartedAtMs: number;
 		};
 		expect(typeof arg.requestStartedAtMs).toBe("number");
@@ -3231,7 +3242,7 @@ describe("issue_comment review commands with a repo command", () => {
 			await vi.advanceTimersByTimeAsync(2_000);
 			await received;
 			expect(mockBuildReview).toHaveBeenCalledTimes(1);
-			const arg = mockBuildReview.mock.calls[0][0] as {
+			const arg = mockBuildReview.mock.calls[0]?.[0] as {
 				requestStartedAtMs: number;
 			};
 			expect(arg.requestStartedAtMs).toBe(pinned.getTime());

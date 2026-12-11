@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { at } from "../testing.js";
 import { type GhClient, GhHttpError } from "./gh.js";
 import { recordPr } from "./record.js";
 
@@ -54,15 +55,16 @@ function fake(w: Partial<World> = {}): GhClient {
 			if (route.endsWith("/pulls/1/comments")) return world.comments as never;
 			const rx = route.match(/comments\/(\d+)\/reactions$/);
 			if (rx) return (world.reactions[Number(rx[1])] ?? []) as never;
-			const cmp = route.match(/compare\/(.+)$/);
-			if (cmp) {
-				const r = world.compares[cmp[1]];
+			const range = route.match(/compare\/(.+)$/)?.[1];
+			if (range) {
+				const r = world.compares[range];
 				if (!r || r instanceof Error)
 					throw r ?? new GhHttpError(404, "not found");
 				return r as never;
 			}
-			const cm = route.match(/commits\/(\w+)$/);
-			if (cm && world.commits[cm[1]]) return world.commits[cm[1]] as never;
+			const sha = route.match(/commits\/(\w+)$/)?.[1];
+			const commit = sha ? world.commits[sha] : undefined;
+			if (commit) return commit as never;
 			throw new Error(`unexpected ${route}`);
 		},
 		async graphql() {
@@ -100,7 +102,7 @@ describe("recordPr", () => {
 		const fx = await recordPr(fake({ reviews: twoReviews }), opts);
 		expect(fx.rounds.map((r) => r.index)).toEqual([0, 1]);
 		expect(fx.rounds.map((r) => r.headSha)).toEqual(["aaa1111", "bbb2222"]);
-		expect(fx.rounds[1].baseSha).toBe("aaa1111");
+		expect(at(fx.rounds, 1).baseSha).toBe("aaa1111");
 		expect(fx.author).toBe(AUTHOR);
 	});
 
@@ -116,7 +118,7 @@ describe("recordPr", () => {
 			opts,
 		);
 		expect(fx.rounds).toHaveLength(1);
-		expect(fx.rounds[0].claims).toHaveLength(1);
+		expect(at(fx.rounds, 0).claims).toHaveLength(1);
 	});
 
 	it("splits a three-claim inline comment into three claims with one commentId", async () => {
@@ -125,7 +127,7 @@ describe("recordPr", () => {
 			fake({ reviews: twoReviews, comments: [comment(10, 1, body)] }),
 			opts,
 		);
-		const claims = fx.rounds[0].claims.filter((c) => c.source === "inline");
+		const claims = at(fx.rounds, 0).claims.filter((c) => c.source === "inline");
 		expect(claims.map((c) => c.title)).toEqual(["A", "B", "C"]);
 		expect(new Set(claims.map((c) => c.commentId))).toEqual(new Set([10]));
 		expect(new Set(claims.map((c) => c.id)).size).toBe(3);
@@ -213,9 +215,9 @@ describe("recordPr", () => {
 			}),
 			opts,
 		);
-		expect(fx.rounds[0].approximate).toBe(true);
-		expect(fx.rounds[0].triggerAt).toBeNull();
-		expect(fx.rounds[1].approximate).toBe(true);
+		expect(at(fx.rounds, 0).approximate).toBe(true);
+		expect(at(fx.rounds, 0).triggerAt).toBeNull();
+		expect(at(fx.rounds, 1).approximate).toBe(true);
 	});
 
 	it("propagates compare errors other than 404 or 422", async () => {
@@ -261,11 +263,11 @@ describe("recordPr", () => {
 			}),
 			opts,
 		);
-		const round = fx.rounds[1];
+		const round = at(fx.rounds, 1);
 		expect(round.approximate).toBe(false);
 		expect(round.mergeBase).toBe("mb");
 		expect(round.triggerAt).toBe("2026-10-01T23:00:00Z");
-		expect(round.commitsSince[0].files).toEqual([
+		expect(at(round.commitsSince, 0).files).toEqual([
 			{
 				path: "a.ts",
 				ranges: [
@@ -297,7 +299,7 @@ describe("recordPr", () => {
 			}),
 			opts,
 		);
-		expect(fx.threads[0].replies[0]).toMatchObject({
+		expect(at(at(fx.threads, 0).replies, 0)).toMatchObject({
 			id: 99,
 			createdAt: "2026-10-01T00:00:00Z",
 			editedAt: "2026-10-03T00:00:00Z",

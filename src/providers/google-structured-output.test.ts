@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { generateObject } from "ai";
 import { describe, expect, it } from "vitest";
 import { ModelReviewSchema } from "../review.js";
@@ -79,7 +80,9 @@ describe("Gemini structured output", () => {
 		});
 
 		expect(requests).toHaveLength(1);
-		const { url, body } = requests[0];
+		const [request] = requests;
+		assert(request);
+		const { url, body } = request;
 		expect(url).toContain("models/gemini-3.1-flash-lite:generateContent");
 		expect(body.generationConfig.responseMimeType).toBe("application/json");
 		expect(body.generationConfig.responseSchema).toBeDefined();
