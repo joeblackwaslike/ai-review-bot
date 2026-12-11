@@ -54,6 +54,8 @@ RUN ! getent passwd 1000 && ! getent group 1000 \
 RUN : "${RIPGREP_VERSION:?RIPGREP_VERSION is required}" "${COREUTILS_VERSION:?COREUTILS_VERSION is required}" "${PROCPS_VERSION:?PROCPS_VERSION is required}" "${UTIL_LINUX_VERSION:?UTIL_LINUX_VERSION is required}" \
  && apt-get update \
  && apt-get install -y --no-install-recommends "ripgrep=${RIPGREP_VERSION}" "coreutils=${COREUTILS_VERSION}" "procps=${PROCPS_VERSION}" "util-linux=${UTIL_LINUX_VERSION}" ca-certificates libcurl4t64 libatomic1 \
+ && rm -f /usr/bin/su /usr/sbin/runuser /usr/bin/nsenter /usr/bin/unshare /usr/bin/setpriv /usr/sbin/agetty /usr/sbin/sulogin /usr/sbin/sysctl \
+ && rm -rf /etc/pam.d \
  && find / -xdev -perm /6000 -type f -exec chmod a-s {} + \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=git-build --chown=root:root /out/usr/local/ /usr/local/

@@ -45,6 +45,14 @@ describe("runner image tools", () => {
 		expect(result.stdout).toMatch(/^\s*\d+\s+\d+\s+\w{3} \w{3}/m);
 	});
 
+	it("reports the pinned procps version", async () => {
+		const result = await bash("ps --version");
+		expect(result.exitCode, result.stderr).toBe(0);
+		expect(result.stdout).toContain(
+			`procps-ng ${upstream(TOOL_VERSIONS.procps.replace(/^\d+:/, ""))}`,
+		);
+	});
+
 	it("provides the util-linux commands the launch wrapper needs", async () => {
 		const result = await bash(
 			"flock --version | head -1; setsid --version | head -1",
@@ -116,6 +124,22 @@ describe("runner image tools", () => {
 	it("the default user can write nothing outside its home, /tmp and /var/tmp", async () => {
 		const result = await bash(
 			"find /opt /usr /etc /bin /sbin /lib /var -xdev -path /var/tmp -prune -o ! -type l -writable -print 2>/dev/null; find / -xdev -perm /6000 -type f -print 2>/dev/null; true",
+		);
+		expect(result.exitCode, result.stderr).toBe(0);
+		expect(result.stdout.trim()).toBe("");
+	});
+
+	it("has no setuid or setgid files", async () => {
+		const result = await bash(
+			"find / -xdev -perm /6000 -type f -print 2>/dev/null; true",
+		);
+		expect(result.exitCode, result.stderr).toBe(0);
+		expect(result.stdout.trim()).toBe("");
+	});
+
+	it("ships none of the privilege tools that util-linux and procps bring along", async () => {
+		const result = await bash(
+			"for c in su runuser nsenter unshare setpriv agetty sulogin sysctl; do command -v $c; done; test ! -e /etc/pam.d; true",
 		);
 		expect(result.exitCode, result.stderr).toBe(0);
 		expect(result.stdout.trim()).toBe("");
