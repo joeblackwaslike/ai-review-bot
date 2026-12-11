@@ -52,11 +52,11 @@ export function mistakesRoot(): string {
 }
 
 export function fileStamp(at: Date): string {
-	return at.toISOString().replace(/[:.]/g, "-");
+	return at.toISOString().replaceAll(/[:.]/g, "-");
 }
 
 export function safeSegment(value: string): string {
-	const cleaned = value.replace(/[^A-Za-z0-9._-]/g, "_");
+	const cleaned = value.replaceAll(/[^A-Za-z0-9._-]/g, "_");
 	return cleaned === "" || cleaned === "." || cleaned === ".." ? "_" : cleaned;
 }
 

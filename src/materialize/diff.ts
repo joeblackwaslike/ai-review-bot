@@ -141,9 +141,9 @@ export async function computeDiff(
 	try {
 		await writeFile(tmpPath, patch, { flag: "wx", mode: 0o600 });
 		await rename(tmpPath, patchPath);
-	} catch (err) {
+	} catch (error) {
 		await rm(tmpPath, { force: true });
-		throw err;
+		throw error;
 	}
 	return { files, patchPath };
 }

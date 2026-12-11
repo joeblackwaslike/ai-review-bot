@@ -73,9 +73,9 @@ async function exists(path: string): Promise<boolean> {
 	try {
 		await stat(path);
 		return true;
-	} catch (err) {
-		if (isErrno(err, "ENOENT")) return false;
-		throw err;
+	} catch (error) {
+		if (isErrno(error, "ENOENT")) return false;
+		throw error;
 	}
 }
 
@@ -83,8 +83,8 @@ async function touch(path: string): Promise<void> {
 	const now = new Date();
 	try {
 		await utimes(path, now, now);
-	} catch (err) {
-		if (!isErrno(err, "ENOENT")) throw err;
+	} catch (error) {
+		if (!isErrno(error, "ENOENT")) throw error;
 		await writeFile(path, "");
 	}
 }
@@ -163,7 +163,7 @@ function compileDependenciesAreSafe(pyproject: string): boolean {
 }
 
 function escapeSparse(path: string): string {
-	return path.replace(/[\\*?[\]]/g, "\\$&");
+	return path.replaceAll(/[\\*?[\]]/g, "\\$&");
 }
 
 function envkeyOf(parts: (string | Buffer)[]): string {
@@ -267,20 +267,20 @@ export async function ensurePythonEnv(
 	assertRunId(ctx, a.runId);
 	try {
 		return await ensureUnguarded(ctx, a);
-	} catch (err) {
-		if (err instanceof GitError) {
-			return skipped(null, `git-failed: ${lastErrorLine(err.stderr, err)}`);
+	} catch (error) {
+		if (error instanceof GitError) {
+			return skipped(null, `git-failed: ${lastErrorLine(error.stderr, error)}`);
 		}
-		if (err instanceof LockTimeoutError) {
-			return skipped(null, `lock-timeout: ${err.message}`);
+		if (error instanceof LockTimeoutError) {
+			return skipped(null, `lock-timeout: ${error.message}`);
 		}
-		if (err instanceof ToolError) {
-			return skipped(null, toolFailureReason(err, "uv-failed"));
+		if (error instanceof ToolError) {
+			return skipped(null, toolFailureReason(error, "uv-failed"));
 		}
-		if (isFsError(err)) {
-			return skipped(null, `fs-failed: ${err.code} ${err.message}`);
+		if (isFsError(error)) {
+			return skipped(null, `fs-failed: ${error.code} ${error.message}`);
 		}
-		throw err;
+		throw error;
 	}
 }
 
@@ -500,10 +500,10 @@ async function readDegraded(envDir: string): Promise<string[]> {
 		return Array.isArray(parsed) && parsed.every((v) => typeof v === "string")
 			? parsed
 			: [DEGRADED_UNREADABLE];
-	} catch (err) {
-		if (isErrno(err, "ENOENT")) return [];
-		if (err instanceof SyntaxError) return [DEGRADED_UNREADABLE];
-		throw err;
+	} catch (error) {
+		if (isErrno(error, "ENOENT")) return [];
+		if (error instanceof SyntaxError) return [DEGRADED_UNREADABLE];
+		throw error;
 	}
 }
 
@@ -516,8 +516,8 @@ async function removeStage(
 	const attempt = async (fn: () => Promise<unknown>) => {
 		try {
 			await fn();
-		} catch (err) {
-			problems.push(err instanceof Error ? err.message : String(err));
+		} catch (error) {
+			problems.push(error instanceof Error ? error.message : String(error));
 		}
 	};
 	const gitDir = ctx.layout.cacheDir(ctx.repoId);
@@ -557,11 +557,11 @@ async function buildPythonEnv(
 	try {
 		if (selection.format === "uv") return await buildUv(ctx, selection, b);
 		return await buildPip(ctx, selection, b);
-	} catch (err) {
-		if (err instanceof ToolError) {
-			return { ok: false, reason: toolFailureReason(err, "uv-failed") };
+	} catch (error) {
+		if (error instanceof ToolError) {
+			return { ok: false, reason: toolFailureReason(error, "uv-failed") };
 		}
-		throw err;
+		throw error;
 	}
 }
 
@@ -621,15 +621,18 @@ async function buildUv(
 					...(allExtras ? [] : ["all-extras-dropped"]),
 				],
 			};
-		} catch (err) {
-			if (!(err instanceof ToolError)) throw err;
-			if (allExtras && CONFLICT_RE.test(err.stderr)) {
+		} catch (error) {
+			if (!(error instanceof ToolError)) throw error;
+			if (allExtras && CONFLICT_RE.test(error.stderr)) {
 				allExtras = false;
 				continue;
 			}
-			const pkg = MISSING_WHEEL_RE.exec(err.stderr)?.[1];
+			const pkg = MISSING_WHEEL_RE.exec(error.stderr)?.[1];
 			if (pkg === undefined) {
-				return { ok: false, reason: toolFailureReason(err, "uv-sync-failed") };
+				return {
+					ok: false,
+					reason: toolFailureReason(error, "uv-sync-failed"),
+				};
 			}
 			if (skip.includes(pkg) || skip.length >= MAX_SKIPPED_PACKAGES) {
 				return { ok: false, reason: "no-wheel" };
@@ -674,9 +677,9 @@ async function buildPip(
 				],
 				{ cwd: b.stage, env: b.env },
 			);
-		} catch (err) {
-			if (!(err instanceof ToolError)) throw err;
-			return { ok: false, reason: toolFailureReason(err, "compile-failed") };
+		} catch (error) {
+			if (!(error instanceof ToolError)) throw error;
+			return { ok: false, reason: toolFailureReason(error, "compile-failed") };
 		}
 		requirements = ["requirements.txt"];
 	} else {
@@ -704,11 +707,11 @@ async function buildPip(
 			],
 			{ cwd: b.stage, env: b.env },
 		);
-	} catch (err) {
-		if (!(err instanceof ToolError)) throw err;
+	} catch (error) {
+		if (!(error instanceof ToolError)) throw error;
 		return {
 			ok: false,
-			reason: toolFailureReason(err, "requirements-install-failed"),
+			reason: toolFailureReason(error, "requirements-install-failed"),
 		};
 	}
 	return { ok: true, degraded: [] };

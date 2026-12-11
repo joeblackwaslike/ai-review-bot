@@ -63,8 +63,8 @@ async function isGitlink(
 			signal,
 		);
 		return out.toString().startsWith("160000 commit ");
-	} catch (err) {
-		rethrowIfCancelled(err, signal);
+	} catch (error) {
+		rethrowIfCancelled(error, signal);
 		return false;
 	}
 }
@@ -90,12 +90,12 @@ async function pathIsAbsent(
 		let type: string;
 		try {
 			type = await objectType(dir, `${sha}:${prefix}`, signal);
-		} catch (err) {
-			if (isAbsentPath(err)) return true;
-			if (isGitlinkMiss(err) && (await isGitlink(dir, sha, prefix, signal))) {
+		} catch (error) {
+			if (isAbsentPath(error)) return true;
+			if (isGitlinkMiss(error) && (await isGitlink(dir, sha, prefix, signal))) {
 				return true;
 			}
-			throw err;
+			throw error;
 		}
 		if (type !== "tree") return true;
 	}
@@ -131,14 +131,17 @@ export function gitShowReader(
 			let type: string;
 			try {
 				type = await objectType(dir, rev, signal);
-			} catch (err) {
-				if (isGitlinkMiss(err) && (await isGitlink(dir, sha, path, signal))) {
+			} catch (error) {
+				if (isGitlinkMiss(error) && (await isGitlink(dir, sha, path, signal))) {
 					return { kind: "submodule" };
 				}
-				if (isAbsentPath(err) && (await pathIsAbsent(dir, sha, path, signal))) {
+				if (
+					isAbsentPath(error) &&
+					(await pathIsAbsent(dir, sha, path, signal))
+				) {
 					return { kind: "missing" };
 				}
-				throw err;
+				throw error;
 			}
 			if (type === "tree") return { kind: "directory" };
 			if (type === "commit") return { kind: "submodule" };

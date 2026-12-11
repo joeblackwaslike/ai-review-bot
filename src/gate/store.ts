@@ -118,8 +118,8 @@ export async function loadStore(
 	let parsed: unknown;
 	try {
 		parsed = JSON.parse(await readFile(path, "utf8"));
-	} catch (err) {
-		if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") {
 			return { store: emptyStore(), warning: null };
 		}
 		parsed = undefined;
@@ -202,9 +202,9 @@ export async function saveStore(
 	try {
 		await writeFile(tmp, `${JSON.stringify(next, null, 2)}\n`);
 		await rename(tmp, path);
-	} catch (err) {
+	} catch (error) {
 		await unlink(tmp).catch(() => undefined);
-		throw err;
+		throw error;
 	}
 	return { merged };
 }

@@ -5,7 +5,8 @@ const MAX_GLOB_WILDCARDS = 16;
 const MAX_BRACE_DEPTH = 4;
 const MAX_BRACE_GROUPS = 8;
 
-const withoutEscapes = (glob: string): string => glob.replace(/\\[\s\S]/g, "");
+const withoutEscapes = (glob: string): string =>
+	glob.replaceAll(/\\[\s\S]/g, "");
 
 function braceShape(glob: string): { depth: number; groups: number } {
 	let current = 0;
@@ -75,7 +76,9 @@ export function safeGlob(
 			message: `glob is longer than ${MAX_GLOB_CHARS} characters`,
 		};
 	}
-	if (withoutEscapes(glob).replace(/[^*?]/g, "").length > MAX_GLOB_WILDCARDS) {
+	if (
+		withoutEscapes(glob).replaceAll(/[^*?]/g, "").length > MAX_GLOB_WILDCARDS
+	) {
 		return {
 			error: "bad_args",
 			message: `glob has more than ${MAX_GLOB_WILDCARDS} wildcards`,
@@ -90,6 +93,8 @@ export function safeGlob(
 
 /** Escape glob metacharacters so a literal repo path matches only itself as a ripgrep glob; a slashless path is anchored with a leading slash because ripgrep matches it at any depth otherwise. */
 export function escapeGlobPath(path: string): string {
-	const escaped = path.replace(/[\\*?[\]{}]/g, "\\$&").replace(/^[!#]/, "\\$&");
+	const escaped = path
+		.replaceAll(/[\\*?[\]{}]/g, "\\$&")
+		.replace(/^[!#]/, "\\$&");
 	return escaped.includes("/") ? escaped : `/${escaped}`;
 }

@@ -73,9 +73,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 			rawBody,
 			signature,
 		);
-	} catch (err) {
+	} catch (error) {
 		console.error("review-run: could not verify the QStash signature", {
-			error: err instanceof Error ? err.message : String(err),
+			error: error instanceof Error ? error.message : String(error),
 		});
 		res.status(503).json({ error: "Signature verification unavailable" });
 		return;

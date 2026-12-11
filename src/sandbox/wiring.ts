@@ -94,7 +94,11 @@ export function buildSandboxReviewDeps(
 	if (!found) return null;
 	const { config, message, kv, octokit } = wiring;
 	const { owner, repo, pullNumber, runId } = message;
-	const emit = wiring.emit ?? ((event) => console.log("sandbox event", event));
+	const emit =
+		wiring.emit ??
+		((event) => {
+			console.log("sandbox event", event);
+		});
 	const backendDeps: BackendDeps = {
 		kv,
 		client: wiring.client ?? createVercelSandboxClient(),

@@ -288,7 +288,9 @@ export async function postWithState(
 		await store.put(runId, next, lease);
 		current = next;
 	};
-	const emit = (event: PostEvent) => safeEmit(deps, event);
+	const emit = (event: PostEvent) => {
+		safeEmit(deps, event);
+	};
 	const marked = async () =>
 		(await deps.listReviewsWithMarker(submission.headSha, runMarker(runId)))
 			.map((review) => review.id)

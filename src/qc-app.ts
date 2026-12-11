@@ -190,11 +190,11 @@ export async function runPrQc(deps: {
 			findingsJudged: report.judged,
 			falsePositives: report.falsePositives,
 			prCommentId: comment.id,
-		}).catch((finalizeErr) => {
+		}).catch((error) => {
 			console.error("qc: report posted but counts were not recorded", {
 				dedupKey,
 				prCommentId: comment.id,
-				finalizeErr,
+				finalizeErr: error,
 			});
 		});
 
@@ -206,18 +206,18 @@ export async function runPrQc(deps: {
 			falsePositives: report.falsePositives,
 		});
 		return { judged: report.judged, posted: true };
-	} catch (err) {
+	} catch (error) {
 		// The claim is taken up front so two concurrent /qc runs cannot both spend
 		// model budget on the same head. Holding it after a failure would turn one
 		// transient error into a permanent lockout: every later /qc on this head
 		// returns "already-reported" and no report is ever posted.
-		await releaseQcRun(db, dedupKey).catch((releaseErr) => {
+		await releaseQcRun(db, dedupKey).catch((error_) => {
 			console.error("qc: failed to release claim after error", {
 				dedupKey,
-				releaseErr,
+				releaseErr: error_,
 			});
 		});
-		throw err;
+		throw error;
 	}
 }
 
@@ -263,15 +263,15 @@ async function loadFindingContext(
 			body: parsed ? parsed.body : data.body,
 			hunk: data.diff_hunk ?? "",
 		};
-	} catch (err) {
-		if (!isCommentGone(err)) throw err;
+	} catch (error) {
+		if (!isCommentGone(error)) throw error;
 		console.error("qc: finding comment is gone; judging without it", {
 			owner,
 			repo,
 			pr,
 			findingId: row.id,
 			commentId: row.commentId,
-			err,
+			err: error,
 		});
 		return { body: "", hunk: "" };
 	}

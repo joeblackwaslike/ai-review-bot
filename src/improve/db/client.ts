@@ -17,12 +17,12 @@ export function getDb(): Db {
 		throw new Error("DATABASE_URL is required for the improvement-loop corpus");
 	}
 	pool = new Pool({ connectionString: url });
-	pool.on("error", (err: Error & { code?: string }) =>
+	pool.on("error", (err: Error & { code?: string }) => {
 		console.error("db pool idle client error", {
 			message: err.message,
 			code: err.code,
-		}),
-	);
+		});
+	});
 	db = drizzle(pool, { schema });
 	return db;
 }
@@ -30,7 +30,9 @@ export function getDb(): Db {
 /** Drop the cached client (call after a transient connection error so the next
  * call rebuilds it, and to isolate tests). */
 export function resetDbSingleton(): void {
-	pool?.end().catch((err) => console.error("db pool drain error:", err));
+	pool?.end().catch((error) => {
+		console.error("db pool drain error:", error);
+	});
 	pool = null;
 	db = null;
 }

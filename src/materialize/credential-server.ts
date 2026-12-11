@@ -61,9 +61,15 @@ function isServed(socketPath: string): Promise<boolean> {
 			probe.destroy();
 			resolve(served);
 		};
-		probe.setTimeout(PROBE_TIMEOUT_MS, () => settle(true));
-		probe.once("connect", () => settle(true));
-		probe.once("error", () => settle(false));
+		probe.setTimeout(PROBE_TIMEOUT_MS, () => {
+			settle(true);
+		});
+		probe.once("connect", () => {
+			settle(true);
+		});
+		probe.once("error", () => {
+			settle(false);
+		});
 	});
 }
 
@@ -79,9 +85,9 @@ function boundedMint(
 			reject(new Error(`minting a token took over ${timeoutMs}ms`));
 		}, timeoutMs);
 	});
-	return Promise.race([mintToken(controller.signal), timedOut]).finally(() =>
-		clearTimeout(timer),
-	);
+	return Promise.race([mintToken(controller.signal), timedOut]).finally(() => {
+		clearTimeout(timer);
+	});
 }
 
 function nonceMatches(given: string | undefined, expected: string): boolean {
@@ -185,10 +191,10 @@ export async function startCredentialServer(opts: {
 		try {
 			const token = await currentToken();
 			socket.end(`username=x-access-token\npassword=${token}\n\n`);
-		} catch (err) {
+		} catch (error) {
 			console.error("git credential request failed", {
 				repo: `${owner}/${repo}`,
-				reason: err instanceof Error ? err.message : String(err),
+				reason: error instanceof Error ? error.message : String(error),
 			});
 			socket.end();
 		}
@@ -236,7 +242,9 @@ export async function startCredentialServer(opts: {
 			for (const socket of open) socket.destroy();
 			try {
 				await new Promise<void>((resolve, reject) => {
-					server.close((err) => (err ? reject(err) : resolve()));
+					server.close((err) => {
+						err ? reject(err) : resolve();
+					});
 				});
 			} finally {
 				await rm(socketPath, { force: true });
@@ -246,9 +254,9 @@ export async function startCredentialServer(opts: {
 	};
 	try {
 		await chmod(socketPath, 0o600);
-	} catch (err) {
+	} catch (error) {
 		await close().catch(() => undefined);
-		throw err;
+		throw error;
 	}
 
 	return { socketPath, close };

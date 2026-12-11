@@ -380,7 +380,7 @@ function mayHideString(lines: string[]): boolean {
 		while (slashes < text.length && text[text.length - 1 - slashes] === "\\")
 			slashes++;
 		if (slashes % 2 === 1) return true;
-		if (count(line.replace(/\\[\s\S]/g, ""), /"/g) % 2 === 1) return true;
+		if (count(line.replaceAll(/\\[\s\S]/g, ""), /"/g) % 2 === 1) return true;
 	}
 	return ticks > 2;
 }
@@ -468,7 +468,7 @@ export function unclaimed(sides: Side[], spent: Set<string>): Entry[] {
 
 function interior(line: string): string {
 	const text = line.trim();
-	return /["'`/]/.test(text) ? text : text.replace(/\s+/g, " ");
+	return /["'`/]/.test(text) ? text : text.replaceAll(/\s+/g, " ");
 }
 
 function pairsUp(base: Entry, head: Entry): boolean {
@@ -1022,16 +1022,16 @@ function shapeVerified(
 }
 
 export function squeezed(line: string): string {
-	return line.trim().replace(/\s+/g, " ");
+	return line.trim().replaceAll(/\s+/g, " ");
 }
 
 export function information(line: string): number {
 	const text = line.trim();
 	if (text === "" || IMPORT_LINE.test(text)) return 0;
-	const rest = text.replace(LITERALS, " ");
+	const rest = text.replaceAll(LITERALS, " ");
 	const named = (rest.match(WORDS) ?? []).some((w) => !FILLER_WORDS.has(w));
 	const literalOnly = text !== rest && /[^\s,;:()[\]{}]/.test(rest);
-	return named || literalOnly ? text.replace(/\s/g, "").length : 0;
+	return named || literalOnly ? text.replaceAll(/\s/g, "").length : 0;
 }
 
 export function isDefinition(
@@ -1139,7 +1139,7 @@ function bracketsBalance(side: Side): boolean {
 	);
 	let depth = 0;
 	for (const [at, line] of side.lines.entries()) {
-		let code = uncommented(line, side.filename).replace(LITERALS, "");
+		let code = uncommented(line, side.filename).replaceAll(LITERALS, "");
 		if (signature && at === lastAt) code = code.replace(/\{\s*$/, "");
 		for (const ch of code) {
 			if ("([{".includes(ch)) depth++;
@@ -1246,7 +1246,7 @@ function smallClaimHolds(
 	if (sides.some(unfinished)) return false;
 	if (sides.some(mayContinue)) return false;
 	if (sides.some(beginsMid)) return false;
-	const chars = present.join("").replace(/\s/g, "").length;
+	const chars = present.join("").replaceAll(/\s/g, "").length;
 	const total = lines.reduce((sum, l) => sum + information(l), 0);
 	const sameFile = base.every((side) =>
 		head.some((other) => other.filename === side.filename),

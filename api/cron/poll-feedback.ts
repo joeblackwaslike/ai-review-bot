@@ -46,10 +46,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 				db: getDb(),
 			});
 			console.log("improve: drained KV events", drained);
-		} catch (err) {
+		} catch (error) {
 			console.error("improve: drain failed", {
 				error:
-					err instanceof Error ? `${err.name}: ${err.message}` : String(err),
+					error instanceof Error
+						? `${error.name}: ${error.message}`
+						: String(error),
 			});
 		}
 	}

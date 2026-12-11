@@ -119,9 +119,9 @@ async function specItem(
 			}),
 			side,
 		};
-	} catch (err) {
-		if (signal?.aborted) throw err;
-		report?.(describePortError(err));
+	} catch (error) {
+		if (signal?.aborted) throw error;
+		report?.(describePortError(error));
 		return { path: normalized.path, reason: "unreadable" };
 	}
 }
@@ -161,9 +161,9 @@ export async function runLinkedWorkItem(
 		for (const issue of closing.issues) push(toWorkItem(issue));
 		closingOmitted = closing.omitted;
 		if (closing.truncated) overflow = true;
-	} catch (err) {
+	} catch (error) {
 		githubFailed = true;
-		report?.(describePortError(err));
+		report?.(describePortError(error));
 	}
 
 	const wanted = unique(
@@ -182,12 +182,12 @@ export async function runLinkedWorkItem(
 		try {
 			const issue = await github.issue(ref);
 			if (issue) push(toWorkItem(issue));
-		} catch (err) {
-			if (isMissing(err)) {
+		} catch (error) {
+			if (isMissing(error)) {
 				if (!notes.includes("ref_not_found")) notes.push("ref_not_found");
 			} else {
 				githubFailed = true;
-				report?.(describePortError(err));
+				report?.(describePortError(error));
 			}
 		}
 	}

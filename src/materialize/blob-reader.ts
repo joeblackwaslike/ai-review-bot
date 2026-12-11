@@ -211,14 +211,14 @@ class Worker {
 		for (let attempt = 0; ; attempt++) {
 			try {
 				return await this.attempt(rev, path);
-			} catch (err) {
+			} catch (error) {
 				this.discard();
-				if (!(err instanceof PipeClosedError)) throw err;
+				if (!(error instanceof PipeClosedError)) throw error;
 				if (attempt > 0) {
-					err.cause = first;
-					throw err;
+					error.cause = first;
+					throw error;
 				}
-				first = err;
+				first = error;
 			}
 		}
 	}
@@ -270,7 +270,9 @@ class Worker {
 				reader.end();
 				resolve();
 			});
-			proc.once("error", () => resolve());
+			proc.once("error", () => {
+				resolve();
+			});
 		});
 		const child: Child = { proc, reader, exited };
 		this.live.add(child);
@@ -429,8 +431,8 @@ export function createGitBlobReader(opts: {
 			if (closed) return Promise.reject(new Error("BlobReader is closed"));
 			try {
 				assertSha("rev", rev);
-			} catch (err) {
-				return Promise.reject(err);
+			} catch (error) {
+				return Promise.reject(error);
 			}
 			if (!isSafePath(path)) return Promise.resolve(null);
 			const pending = run(rev, path);

@@ -67,7 +67,7 @@ async function projectFiles(
 	repoName: string,
 	warnings: string[],
 ): Promise<string[]> {
-	const needle = repoName.replace(/[^a-zA-Z0-9]/g, "-");
+	const needle = repoName.replaceAll(/[^a-zA-Z0-9]/g, "-");
 	const projects = (await listDir(dir, warnings)).filter(
 		(name) =>
 			name.endsWith(`-${needle}`) || name.includes(`-${needle}--worktrees-`),

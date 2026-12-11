@@ -62,8 +62,8 @@ async function loadAll(opts: SeedRunOptions): Promise<Seed[] | null> {
 	let seeds: Seed[];
 	try {
 		seeds = await listSeeds(opts.root);
-	} catch (err) {
-		opts.out(`seed load failed: ${message(err)}`);
+	} catch (error) {
+		opts.out(`seed load failed: ${message(error)}`);
 		return null;
 	}
 	if (seeds.length === 0) {
@@ -84,9 +84,9 @@ export async function checkSeeds(opts: SeedRunOptions): Promise<number> {
 				if (!truthInDiff(seed, input.files))
 					throw new Error("defect range is not on lines the diff shows");
 			});
-		} catch (err) {
+		} catch (error) {
 			failed++;
-			opts.out(`FAIL ${seed.id}: ${message(err)}`);
+			opts.out(`FAIL ${seed.id}: ${message(error)}`);
 		}
 	}
 	const clean = seeds.filter((s) => s.truth.clean).length;
@@ -115,8 +115,8 @@ export async function planSeeds(
 				),
 			);
 		}
-	} catch (err) {
-		opts.out(`seed plan failed: ${message(err)}`);
+	} catch (error) {
+		opts.out(`seed plan failed: ${message(error)}`);
 		return 1;
 	}
 	opts.out(
@@ -168,8 +168,8 @@ export async function runSeedsWithStrategy(
 			opts.out(
 				`${seed.id.padEnd(16)} ${outcome.outcome.padEnd(15)} extra findings: ${outcome.extraFindings}`,
 			);
-		} catch (err) {
-			opts.out(`seed run failed for ${seed.id}: ${message(err)}`);
+		} catch (error) {
+			opts.out(`seed run failed for ${seed.id}: ${message(error)}`);
 			return 1;
 		}
 	}

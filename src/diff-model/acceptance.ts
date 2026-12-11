@@ -47,7 +47,7 @@ interface LineSite {
 const firstLineIndexes = new WeakMap<Run[], Map<string, LineSite[]>>();
 
 function nonSpace(text: string): number {
-	return text.replace(/\s/g, "").length;
+	return text.replaceAll(/\s/g, "").length;
 }
 
 function indentOf(line: string): number {
@@ -135,7 +135,7 @@ function isOpenSingleLine(c: Candidate, lines: string[]): boolean {
 	if (present.length !== 1) return false;
 	const only = present[0] as string;
 	if (c.from.indentSensitive && only.trimEnd().endsWith(":")) return true;
-	const code = only.replace(LITERAL, "");
+	const code = only.replaceAll(LITERAL, "");
 	const opened = (code.match(/[([{]/g) ?? []).length;
 	const closed = (code.match(/[)\]}]/g) ?? []).length;
 	return opened > closed;
@@ -203,7 +203,7 @@ function bracketsBalance(run: Run, start: number, end: number): boolean {
 	let depth = 0;
 	for (const [k, row] of rows.entries()) {
 		if (row.length > MAX_ANALYZED_LINE) return false;
-		let code = stripComment(row, run).replace(LITERAL, "");
+		let code = stripComment(row, run).replaceAll(LITERAL, "");
 		if (signature && k === lastAt) code = code.replace(/\{\s*$/, "");
 		for (const ch of code) {
 			if (ch === "(" || ch === "[" || ch === "{") depth++;

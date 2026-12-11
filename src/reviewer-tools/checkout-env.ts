@@ -54,9 +54,9 @@ async function addBaseWorktree(checkout: Checkout): Promise<string> {
 			timeout: BASE_WORKTREE_TIMEOUT_MS,
 			killSignal: "SIGKILL",
 		});
-	} catch (err) {
+	} catch (error) {
 		await rm(dir, { recursive: true, force: true });
-		throw err;
+		throw error;
 	}
 	return dir;
 }
@@ -88,15 +88,17 @@ export function toolEnvForCheckout(
 				f.previous_filename ? [f.filename, f.previous_filename] : [f.filename],
 			),
 		),
-		onToolError: (info) => console.log("tool_error", info),
+		onToolError: (info) => {
+			console.log("tool_error", info);
+		},
 		...extras,
 		...(signal ? { signal } : {}),
 		ws: {
 			headRoot: checkout.path,
 			baseRoot: () => {
-				base ??= addBaseWorktree(checkout).catch((err) => {
+				base ??= addBaseWorktree(checkout).catch((error) => {
 					base = undefined;
-					throw err;
+					throw error;
 				});
 				return base;
 			},

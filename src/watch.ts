@@ -220,9 +220,9 @@ export async function watchPr(opts: WatchPrOptions): Promise<WatchResult> {
 				{ owner, repo, pull_number: pullNumber },
 			);
 			pr = response.data;
-		} catch (err) {
+		} catch (error) {
 			log(
-				`ai-review watch: poll failed, retrying next interval: ${errMsg(err)}`,
+				`ai-review watch: poll failed, retrying next interval: ${errMsg(error)}`,
 			);
 			await sleep(intervalMs);
 			continue;
@@ -296,9 +296,9 @@ export async function watchPr(opts: WatchPrOptions): Promise<WatchResult> {
 								{ owner, repo, pull_number: pullNumber },
 							);
 							pr = refreshed.data;
-						} catch (pollErr) {
+						} catch (error) {
 							log(
-								`ai-review watch: re-poll after ${target.reviewer} post failed; the next provider will review the previous snapshot: ${errMsg(pollErr)}`,
+								`ai-review watch: re-poll after ${target.reviewer} post failed; the next provider will review the previous snapshot: ${errMsg(error)}`,
 							);
 						}
 					}
@@ -315,9 +315,9 @@ export async function watchPr(opts: WatchPrOptions): Promise<WatchResult> {
 						`ai-review watch: ${target.reviewer} review skipped for ${pr.head.sha}: ${outcomeSkipReason(outcome)}`,
 					);
 				}
-			} catch (err) {
+			} catch (error) {
 				log(
-					`ai-review watch: ${target.reviewer} review failed, continuing: ${errMsg(err)}`,
+					`ai-review watch: ${target.reviewer} review failed, continuing: ${errMsg(error)}`,
 				);
 			}
 		}

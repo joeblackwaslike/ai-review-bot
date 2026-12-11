@@ -203,7 +203,7 @@ function parseMovedPieces(output: string): Piece[] {
 
 	for (const raw of output.split("\n")) {
 		const code = LEADING_SGR.exec(raw)?.[1] ?? "";
-		const line = raw.replace(SGR, "");
+		const line = raw.replaceAll(SGR, "");
 		if (line.startsWith("diff --git ")) {
 			oldPath = undefined;
 			newPath = undefined;
@@ -241,7 +241,7 @@ function parseMovedPieces(output: string): Piece[] {
 
 const normalizedHash = (piece: Piece): string =>
 	createHash("sha256")
-		.update(piece.lines.map((l) => l.replace(/\s+/g, "")).join("\n"))
+		.update(piece.lines.map((l) => l.replaceAll(/\s+/g, "")).join("\n"))
 		.digest("hex");
 
 const rangeOf = (piece: Piece): Range => ({
@@ -412,11 +412,11 @@ export async function runMovedCode(
 						callOptions,
 					)
 					.then(cut)
-					.catch((err: unknown) => {
-						if (signal?.aborted) throw err;
-						const detail = describePortError(err);
+					.catch((error: unknown) => {
+						if (signal?.aborted) throw error;
+						const detail = describePortError(error);
 						report?.(detail);
-						return { failed: explainBlameFailure(err) };
+						return { failed: explainBlameFailure(error) };
 					})
 			: undefined,
 	]);

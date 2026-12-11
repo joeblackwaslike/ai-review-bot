@@ -38,8 +38,8 @@ export function slugify(input: string): string {
 	return (
 		input
 			.toLowerCase()
-			.replace(/[^a-z0-9]+/g, "-")
-			.replace(/^-+|-+$/g, "")
+			.replaceAll(/[^a-z0-9]+/g, "-")
+			.replaceAll(/^-+|-+$/g, "")
 			.slice(0, 60) || "review"
 	);
 }
@@ -48,9 +48,9 @@ export function slugify(input: string): string {
 function anchor(title: string): string {
 	return title
 		.toLowerCase()
-		.replace(/[^\w\s-]/g, "")
+		.replaceAll(/[^\w\s-]/g, "")
 		.trim()
-		.replace(/\s+/g, "-");
+		.replaceAll(/\s+/g, "-");
 }
 
 /**
@@ -83,7 +83,7 @@ export async function allocateReportPath(opts: {
 }
 
 function escapeRe(s: string): string {
-	return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+	return s.replaceAll(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 function countSeverities(merged: ModelReview): {
@@ -189,7 +189,7 @@ export function formatReviewReport(opts: {
 			"|------|------|---------|",
 		);
 		for (const c2 of merged.inline_comments) {
-			const text = c2.body.replace(/[|\n]/g, " ").trim();
+			const text = c2.body.replaceAll(/[|\n]/g, " ").trim();
 			body.push(`| \`${c2.path}\` | ${c2.line} | **${c2.title}**: ${text} |`);
 		}
 	}

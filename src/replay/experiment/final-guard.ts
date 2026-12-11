@@ -33,12 +33,12 @@ export function writeFinalMarker(
 		writeFileSync(join(dir, MARKER), `${JSON.stringify(marker)}\n`, {
 			flag: "wx",
 		});
-	} catch (err) {
-		if ((err as NodeJS.ErrnoException).code === "EEXIST")
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "EEXIST")
 			throw new FinalAlreadyScoredError(
 				`plan ${planHash} already had its final scoring; revise the plan with fresh test PRs`,
 			);
-		throw err;
+		throw error;
 	}
 }
 

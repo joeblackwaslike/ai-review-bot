@@ -105,7 +105,11 @@ export async function runChains(
 	deps: RunnerDeps,
 	planHashValue = "",
 ): Promise<GridReport> {
-	const out = deps.out ?? ((s: string) => console.log(s));
+	const out =
+		deps.out ??
+		((s: string) => {
+			console.log(s);
+		});
 	const strategies = resolveStrategies(plan, deps);
 	const builder = new InputBuilder(deps);
 	const checkoutFor = deps.withCheckout ?? realWithCheckout;
@@ -273,13 +277,13 @@ export async function runChains(
 					deps.store.append(done.record);
 					history.push({ roundIndex, posted: done.result.posted });
 					report.ran++;
-				} catch (err) {
+				} catch (error) {
 					spentUsd[provider] += estimate;
 					stoppedStrategies.add(s.name);
 					report.failed.push({
 						...cell,
 						reservedUsd: estimate,
-						error: err instanceof Error ? err.message : String(err),
+						error: error instanceof Error ? error.message : String(error),
 					});
 				}
 			}

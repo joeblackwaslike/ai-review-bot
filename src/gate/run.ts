@@ -245,9 +245,9 @@ export async function runGate(opts: GateOptions): Promise<GateResult> {
 				before: store.entries,
 				after: result.store.entries,
 			});
-		} catch (err) {
+		} catch (error) {
 			console.error(
-				`mistake log write failed: ${err instanceof Error ? err.message : String(err)}`,
+				`mistake log write failed: ${error instanceof Error ? error.message : String(error)}`,
 			);
 		}
 	};
@@ -284,9 +284,9 @@ export async function runGate(opts: GateOptions): Promise<GateResult> {
 				}
 				return true;
 			},
-			(err: unknown) => {
+			(error: unknown) => {
 				console.error(
-					`Could not save gate history to ${storePath}: ${err instanceof Error ? err.message : String(err)}`,
+					`Could not save gate history to ${storePath}: ${error instanceof Error ? error.message : String(error)}`,
 				);
 				return false;
 			},

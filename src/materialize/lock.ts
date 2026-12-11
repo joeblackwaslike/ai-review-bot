@@ -46,8 +46,8 @@ function isAlive(pid: number): boolean {
 	try {
 		process.kill(pid, 0);
 		return true;
-	} catch (err) {
-		return isErrno(err, "EPERM");
+	} catch (error) {
+		return isErrno(error, "EPERM");
 	}
 }
 
@@ -70,9 +70,9 @@ function newOwner(): string {
 async function readOwner(path: string): Promise<string | null> {
 	try {
 		return await readFile(path, "utf8");
-	} catch (err) {
-		if (isErrno(err, "ENOENT")) return null;
-		throw err;
+	} catch (error) {
+		if (isErrno(error, "ENOENT")) return null;
+		throw error;
 	}
 }
 
@@ -115,9 +115,9 @@ export async function releaseOrRetire(handle: LockHandle): Promise<void> {
 	} catch {
 		try {
 			await handle.release();
-		} catch (err) {
+		} catch (error) {
 			handle.retire();
-			throw err;
+			throw error;
 		}
 	}
 }
@@ -128,9 +128,9 @@ async function createExclusive(path: string, owner: string): Promise<boolean> {
 		await writeFile(tmp, owner);
 		await link(tmp, path);
 		return true;
-	} catch (err) {
-		if (isErrno(err, "EEXIST")) return false;
-		throw err;
+	} catch (error) {
+		if (isErrno(error, "EEXIST")) return false;
+		throw error;
 	} finally {
 		await rm(tmp, { force: true });
 	}
@@ -150,8 +150,8 @@ async function dropStaleGuard(guard: string): Promise<void> {
 		}
 		const { mtimeMs } = await stat(guard);
 		if (Date.now() - mtimeMs > STALE_GUARD_MS) await rm(guard, { force: true });
-	} catch (err) {
-		if (!isErrno(err, "ENOENT")) throw err;
+	} catch (error) {
+		if (!isErrno(error, "ENOENT")) throw error;
 	}
 }
 
@@ -162,8 +162,8 @@ async function takeOver(path: string, owner: string): Promise<Takeover> {
 	let guardFile: FileHandle;
 	try {
 		guardFile = await open(guard, "wx");
-	} catch (err) {
-		if (!isErrno(err, "EEXIST")) throw err;
+	} catch (error) {
+		if (!isErrno(error, "EEXIST")) throw error;
 		await dropStaleGuard(guard);
 		return "held";
 	}
@@ -180,9 +180,9 @@ async function takeOver(path: string, owner: string): Promise<Takeover> {
 		try {
 			await writeFile(tmp, owner);
 			await rename(tmp, path);
-		} catch (err) {
+		} catch (error) {
 			await rm(tmp, { force: true });
-			throw err;
+			throw error;
 		}
 		return "taken";
 	} finally {
@@ -245,15 +245,15 @@ export async function clearLockDir(
 	const keepTmp = keep.map(
 		(k) =>
 			new RegExp(
-				`^${k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\.lock\\.[0-9a-f]+\\.tmp$`,
+				`^${k.replaceAll(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\.lock\\.[0-9a-f]+\\.tmp$`,
 			),
 	);
 	let entries: string[];
 	try {
 		entries = await readdir(lockDir);
-	} catch (err) {
-		if (isErrno(err, "ENOENT")) return;
-		throw err;
+	} catch (error) {
+		if (isErrno(error, "ENOENT")) return;
+		throw error;
 	}
 	await Promise.all(
 		entries
@@ -294,9 +294,9 @@ export async function withLock<T>(
 	let result: T;
 	try {
 		result = await fn();
-	} catch (err) {
+	} catch (error) {
 		await releaseOrRetire(handle).catch(() => {});
-		throw err;
+		throw error;
 	}
 	await releaseOrRetire(handle);
 	return result;

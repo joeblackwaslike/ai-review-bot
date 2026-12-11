@@ -283,7 +283,7 @@ export async function runAuditPass(opts: {
 const PATH_LIST_CAP = 50;
 
 function cleanPath(p: string): string {
-	return p.replace(/[`\p{Cc}]/gu, "");
+	return p.replaceAll(/[`\p{Cc}]/gu, "");
 }
 
 function listPaths(paths: string[]): string {
@@ -358,7 +358,7 @@ export async function auditRepo({
 					return {
 						path,
 						content: Buffer.from(
-							file.content.replace(/\n/g, ""),
+							file.content.replaceAll("\n", ""),
 							"base64",
 						).toString("utf-8"),
 					};
@@ -509,7 +509,7 @@ function formatAuditIssue({
 			"|------|------|---------|",
 		);
 		for (const c of merged.inline_comments) {
-			const truncated = c.body.slice(0, 120).replace(/[|\n]/g, " ");
+			const truncated = c.body.slice(0, 120).replaceAll(/[|\n]/g, " ");
 			lines.push(
 				`| \`${c.path}\` | ${c.line} | **${c.title}**: ${truncated} |`,
 			);
@@ -732,8 +732,8 @@ export async function runLocalAudit(opts: {
 		number = opened.number;
 		url = opened.url;
 		headSha = await headShaFor(ctx.octokit, ctx.owner, ctx.repo, head);
-	} catch (err) {
-		if ((err as { status?: number }).status === 403) {
+	} catch (error) {
+		if ((error as { status?: number }).status === 403) {
 			console.warn(
 				"contents:write not granted — PR path skipped; writing artifacts + issue fallback.",
 			);
@@ -744,14 +744,14 @@ export async function runLocalAudit(opts: {
 					repo: ctx.repo,
 					body: markdown,
 				});
-			} catch (issueErr) {
+			} catch (error_) {
 				console.warn(
-					`Issue fallback failed for ${ctx.owner}/${ctx.repo} (artifacts in ${opts.outDir}): ${issueErr instanceof Error ? issueErr.message : String(issueErr)}`,
+					`Issue fallback failed for ${ctx.owner}/${ctx.repo} (artifacts in ${opts.outDir}): ${error_ instanceof Error ? error_.message : String(error_)}`,
 				);
 			}
 			return { providers, artifacts };
 		}
-		throw err;
+		throw error;
 	}
 
 	const pullFiles = files.map((f) => ({
@@ -864,9 +864,9 @@ export async function runReviewPasses(opts: {
 		let auth: ResolvedAuth;
 		try {
 			auth = await resolveAuthFor(provider);
-		} catch (err) {
+		} catch (error) {
 			console.error(
-				`Skipping ${provider}: ${err instanceof Error ? err.message : String(err)}`,
+				`Skipping ${provider}: ${error instanceof Error ? error.message : String(error)}`,
 			);
 			continue;
 		}

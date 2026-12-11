@@ -114,7 +114,7 @@ function looksLikeFile(target: string): boolean {
 }
 
 function importTargets(text: string): string[] {
-	const stripped = text.replace(FENCE, "").replace(CODE_SPAN, "");
+	const stripped = text.replaceAll(FENCE, "").replaceAll(CODE_SPAN, "");
 	const targets: string[] = [];
 	for (const match of stripped.matchAll(IMPORT)) {
 		const target = (match[1] ?? "").replace(/[.,;:!?]+$/, "");
@@ -202,9 +202,9 @@ function createResolver(
 					.filter((p) => p !== "")
 					.sort();
 			})
-			.catch((err: unknown) => {
-				if (signal?.aborted) throw err;
-				report?.(describePortError(err));
+			.catch((error: unknown) => {
+				if (signal?.aborted) throw error;
+				report?.(describePortError(error));
 				for (const dir of FAMILY_DIRS) {
 					skip(dir, "directory listing failed");
 				}

@@ -22,7 +22,7 @@ export function buildAnnotations(review: ReviewDecision): Annotation[] {
 		start_line: comment.start_line ?? comment.line,
 		end_line: comment.line,
 		annotation_level: review.event === "REQUEST_CHANGES" ? "warning" : "notice",
-		message: comment.body.replace(/\*\*/g, "").slice(0, 500),
+		message: comment.body.replaceAll("**", "").slice(0, 500),
 		title: comment.body.match(/\*\*(.+?)\*\*/)?.[1] ?? "Review finding",
 	}));
 }

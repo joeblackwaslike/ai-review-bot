@@ -827,19 +827,19 @@ export async function runAgent(
 			rateLimit: readRateLimitHeaders(headers),
 			...(agentRun && { agentRun }),
 		};
-	} catch (err) {
+	} catch (error) {
 		if (abortSignal?.aborted) {
 			console.warn("agent aborted: review time budget exhausted", {
 				skillPath,
 			});
-			const spent = usageFromError(err);
+			const spent = usageFromError(error);
 			if (spent) {
 				console.warn("aborted agent used tokens", { skillPath, ...spent });
 			}
 			return { status: "skipped", skillPath, ...(spent && { usage: spent }) };
 		}
-		const usage = usageFromError(err);
-		const refusal = classifyRefusal(err);
+		const usage = usageFromError(error);
+		const refusal = classifyRefusal(error);
 		if (refusal === "quota_exhausted") {
 			console.error("agent refused: provider balance exhausted", {
 				skillPath,
@@ -852,19 +852,19 @@ export async function runAgent(
 			};
 		}
 		if (refusal === "rate_limit") {
-			const rl = extractRateLimit(err) ?? {};
+			const rl = extractRateLimit(error) ?? {};
 			console.warn("agent rate-limited", { skillPath, ...rl });
 			return { status: "rate_limited", rateLimit: rl, ...(usage && { usage }) };
 		}
-		const failure = classifyAgentError(err);
-		const stack = failure.class === "unknown" ? stackFrames(err) : undefined;
+		const failure = classifyAgentError(error);
+		const stack = failure.class === "unknown" ? stackFrames(error) : undefined;
 		return {
 			status: "error",
 			failure,
 			...(usage && { usage }),
 			...(stack && { stack }),
 			durationMs: Date.now() - startedAt,
-			message: err instanceof Error ? err.message : String(err),
+			message: error instanceof Error ? error.message : String(error),
 		};
 	}
 }
@@ -1199,9 +1199,9 @@ const MAX_ADVISORY_NOTE_CHARS = 300;
  * a badge row or a quoted bullet the baseline reads back, and capped. */
 function advisoryNoteLine(body: string): string {
 	const text = body
-		.replace(/<!--[\s\S]*?-->/g, "")
-		.replace(/<!--/g, "")
-		.replace(/\s+/g, " ")
+		.replaceAll(/<!--[\s\S]*?-->/g, "")
+		.replaceAll("<!--", "")
+		.replaceAll(/\s+/g, " ")
 		.trim();
 	if (!text) return "";
 	const capped =
@@ -1227,7 +1227,7 @@ export function formatFindings(findings: ModelFinding[]): string {
 		.join("\n");
 	const detailBlocks = findings.map((f) => {
 		const evidence = neutralizeModelText(f.evidence)
-			.replace(/\s+/g, " ")
+			.replaceAll(/\s+/g, " ")
 			.slice(0, GENERAL_FINDING_BODY_CHARS);
 		const fence = fenceFor(evidence);
 		return [
@@ -1677,14 +1677,16 @@ function evidenceLine(comment: ModelInlineComment): string {
 			? MAX_UNVERIFIED_CODE_POINTS
 			: MAX_EVIDENCE_CODE_POINTS;
 	const flat = neutralizeEvidenceMarkup(
-		stripForgedMarkers(evidence).replace(/\s+/g, " ").trim(),
+		stripForgedMarkers(evidence).replaceAll(/\s+/g, " ").trim(),
 	);
 	const points = Array.from(flat);
 	const capped =
 		points.length > limit
 			? `${points.slice(0, limit).join("").trimEnd()}…`
 			: flat;
-	const escaped = capped.replace(/[\\*`[\]]/g, "\\$&").replace(/@/g, "@\u200b");
+	const escaped = capped
+		.replaceAll(/[\\*`[\]]/g, "\\$&")
+		.replaceAll("@", "@\u200b");
 	return escaped ? `\n\n*${escaped}*` : "";
 }
 
@@ -2014,8 +2016,8 @@ async function fetchOutstandingChecks(
 					: `${run.name} (failed)`,
 			);
 		return { checks, fetchFailed: false };
-	} catch (err) {
-		console.warn("failed to fetch outstanding checks", { headSha, err });
+	} catch (error) {
+		console.warn("failed to fetch outstanding checks", { headSha, err: error });
 		return { checks: [], fetchFailed: true };
 	}
 }
@@ -2069,8 +2071,8 @@ async function restampCheckRun(
 				summary: `${context.commentPrefix}: the new commit doesn't change the review outcome; carrying forward the previous verdict.`,
 			},
 		} as unknown as Record<string, string | number>);
-	} catch (err) {
-		console.error("failed to re-stamp check-run on SKIP", { err });
+	} catch (error) {
+		console.error("failed to re-stamp check-run on SKIP", { err: error });
 	}
 }
 
@@ -2239,20 +2241,19 @@ async function flushDiscards(
 		const outcome = await Promise.race([
 			recording.then(() => "recorded" as const),
 			new Promise<"timed out">((resolve) => {
-				timer = setTimeout(
-					() => resolve("timed out"),
-					DISCARD_RECORD_TIMEOUT_MS,
-				);
+				timer = setTimeout(() => {
+					resolve("timed out");
+				}, DISCARD_RECORD_TIMEOUT_MS);
 			}),
 		]);
 		if (outcome === "timed out") {
 			console.warn("discard recording timed out", pr);
-			recording.catch((error: unknown) =>
+			recording.catch((error: unknown) => {
 				console.warn("discard recording failed after timing out", {
 					...pr,
 					error,
-				}),
-			);
+				});
+			});
 		}
 	} catch (error) {
 		console.warn("discard recording failed", { ...pr, error });
@@ -2273,8 +2274,8 @@ export async function buildReview(
 	} finally {
 		await Promise.all(
 			toolSessions.map((session) =>
-				session.dispose().catch((err) => {
-					console.error("reviewer tool session cleanup failed", err);
+				session.dispose().catch((error) => {
+					console.error("reviewer tool session cleanup failed", error);
 				}),
 			),
 		);
@@ -2305,7 +2306,9 @@ async function openToolSession(
 	);
 	let timer: NodeJS.Timeout | undefined;
 	const timedOut = new Promise<"timeout">((resolve) => {
-		timer = setTimeout(() => resolve("timeout"), budgetMs);
+		timer = setTimeout(() => {
+			resolve("timeout");
+		}, budgetMs);
 	});
 	try {
 		const opened = await Promise.race([opening, timedOut]);
@@ -2319,15 +2322,15 @@ async function openToolSession(
 			);
 			opening
 				.then((late) => late?.dispose())
-				.catch((err) => {
-					console.error("late reviewer tool session cleanup failed", err);
+				.catch((error) => {
+					console.error("late reviewer tool session cleanup failed", error);
 				});
 			return undefined;
 		}
 		if (opened) sessions.push(opened);
 		return opened ?? undefined;
-	} catch (err) {
-		console.error("reviewer tools unavailable; reviewing from the diff", err);
+	} catch (error) {
+		console.error("reviewer tools unavailable; reviewing from the diff", error);
 		return undefined;
 	} finally {
 		clearTimeout(timer);
@@ -2558,10 +2561,10 @@ async function buildReviewInner(
 					});
 				}
 			}
-		} catch (err) {
+		} catch (error) {
 			console.warn(
 				"failed to fetch raw PR diff; inline comments for large files may be dropped",
-				err,
+				error,
 			);
 		}
 	}

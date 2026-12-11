@@ -145,8 +145,8 @@ function scanFile(
 		const full = join(cwd, path);
 		if (statSync(full).size > MAX_SCAN_BYTES) verdict = "large";
 		else verdict = bytesHoldSecret(readFileSync(full)) ? "secret" : "clean";
-	} catch (err) {
-		const code = (err as NodeJS.ErrnoException).code ?? "UNKNOWN";
+	} catch (error) {
+		const code = (error as NodeJS.ErrnoException).code ?? "UNKNOWN";
 		verdict = code === "ENOENT" ? "clean" : { failed: code };
 	}
 	cache.set(path, verdict);
@@ -295,12 +295,12 @@ export async function searchAll(
 	let root: string | "warming_up";
 	try {
 		root = input.ref === "head" ? env.ws.headRoot : await env.ws.baseRoot();
-	} catch (err) {
-		if (env.signal?.aborted) throw err;
+	} catch (error) {
+		if (env.signal?.aborted) throw error;
 		return {
 			error: "tool_failed",
 			message: "could not prepare the base checkout",
-			detail: err instanceof Error ? err.message : String(err),
+			detail: error instanceof Error ? error.message : String(error),
 		};
 	}
 	if (root === "warming_up") {
@@ -339,9 +339,9 @@ export async function searchAll(
 				? timeout
 				: AbortSignal.any([timeout, env.signal]);
 		outcome = await runRipgrep(args, root, signal, env.signal, env.ws.excluded);
-	} catch (err) {
-		if (env.signal?.aborted) throw err;
-		return toolFailed("could not run ripgrep", (err as Error).message);
+	} catch (error) {
+		if (env.signal?.aborted) throw error;
+		return toolFailed("could not run ripgrep", (error as Error).message);
 	}
 	if (outcome.aborted) {
 		return { error: "timeout", message: "search timed out" };

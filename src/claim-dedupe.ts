@@ -96,7 +96,7 @@ function stem(word: string): string {
 export function claimTokens(title: string): Set<string> {
 	const tokens = title
 		.toLowerCase()
-		.replace(/`[^`]*`/g, " ")
+		.replaceAll(/`[^`]*`/g, " ")
 		.split(/[^a-z0-9]+/)
 		.filter((word) => word.length > 2 && !STOPWORDS.has(word))
 		.map(stem);

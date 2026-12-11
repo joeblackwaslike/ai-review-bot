@@ -121,15 +121,15 @@ export async function triage(
 			abortSignal: input.signal,
 			prompt: `${skillText}\n${operations}\n\nDiff:\n${input.diff}`,
 		});
-	} catch (err) {
-		if (isProgrammingError(err) || input.signal.aborted) throw err;
+	} catch (error) {
+		if (isProgrammingError(error) || input.signal.aborted) throw error;
 		console.error("f1: triage call failed", {
 			fixture: fixtureId,
-			err,
+			err: error,
 		});
 		const spent =
-			NoObjectGeneratedError.isInstance(err) && err.usage
-				? priced(err.usage)
+			NoObjectGeneratedError.isInstance(error) && error.usage
+				? priced(error.usage)
 				: undefined;
 		return {
 			ids: [],

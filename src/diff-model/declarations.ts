@@ -105,7 +105,7 @@ function sameDeclaration(name: string, base: Site, head: Site): boolean {
 	if (family(base.run.filename) !== family(head.run.filename)) return false;
 	const baseText = (base.run.raw[base.at] as string).trim();
 	const headText = (head.run.raw[head.at] as string).trim();
-	if (baseText.replace(/\s+/g, " ") === headText.replace(/\s+/g, " "))
+	if (baseText.replaceAll(/\s+/g, " ") === headText.replaceAll(/\s+/g, " "))
 		return true;
 	return (
 		similarity(value(baseText, name), value(headText, name)) >=

@@ -6,7 +6,7 @@ const MESSAGE_STDERR_LIMIT = 4096;
 
 /** Masks `://user:pass@` credentials in `text`. */
 export function redact(text: string): string {
-	return text.replace(/:\/\/[^\s/]*@/g, "://***@");
+	return text.replaceAll(/:\/\/[^\s/]*@/g, "://***@");
 }
 
 /**
@@ -121,26 +121,29 @@ export function runGit(
 			killGroup();
 			if (spawnError) {
 				const e = spawnError as NodeJS.ErrnoException;
-				return reject(
+				reject(
 					new GitError(argv, null, e.message, {
 						signal: null,
 						code: e.code,
 						cause: new Error(redact(e.message)),
 					}),
 				);
+				return;
 			}
 			if (overflow) {
 				const message = `stdout or stderr exceeded maxBuffer (${maxBuffer} bytes)`;
-				return reject(
+				reject(
 					new GitError(argv, null, message, {
 						signal,
 						code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER",
 						cause: new Error(message),
 					}),
 				);
+				return;
 			}
 			if (code === 0 && !timedOut) {
-				return resolve({ stdout: Buffer.concat(out) });
+				resolve({ stdout: Buffer.concat(out) });
+				return;
 			}
 			reject(
 				new GitError(argv, code, Buffer.concat(err).toString("utf8"), {

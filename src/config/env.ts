@@ -80,8 +80,8 @@ export type Env = Readonly<Record<string, string | undefined>>;
 export function envNameForPath(path: readonly string[]): string {
 	const segments = path.map((segment) =>
 		segment
-			.replace(/([a-z0-9])([A-Z])/g, "$1_$2")
-			.replace(/-/g, "_")
+			.replaceAll(/([a-z0-9])([A-Z])/g, "$1_$2")
+			.replaceAll("-", "_")
 			.toUpperCase(),
 	);
 	return ENV_PREFIX + segments.join("__");

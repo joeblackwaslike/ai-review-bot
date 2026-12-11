@@ -113,12 +113,17 @@ function raceAbort<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
 	if (!signal) return work;
 	work.catch(() => undefined);
 	return new Promise<T>((resolve, reject) => {
-		const abort = () => reject(new DOMException("aborted", "AbortError"));
-		if (signal.aborted) return abort();
+		const abort = () => {
+			reject(new DOMException("aborted", "AbortError"));
+		};
+		if (signal.aborted) {
+			abort();
+			return;
+		}
 		signal.addEventListener("abort", abort, { once: true });
-		work
-			.then(resolve, reject)
-			.finally(() => signal.removeEventListener("abort", abort));
+		work.then(resolve, reject).finally(() => {
+			signal.removeEventListener("abort", abort);
+		});
 	});
 }
 
@@ -132,7 +137,10 @@ export function sleepMs(ms: number, signal?: AbortSignal): Promise<void> {
 			signal?.removeEventListener("abort", abort);
 			resolve();
 		}, ms);
-		if (signal?.aborted) return abort();
+		if (signal?.aborted) {
+			abort();
+			return;
+		}
 		signal?.addEventListener("abort", abort, { once: true });
 	});
 }
@@ -381,13 +389,13 @@ export async function runToolAgent(
 		while (result === undefined) {
 			try {
 				result = await raceAbort(runSteps(messages, toolFree), args.signal);
-			} catch (err) {
-				if (args.signal?.aborted) throw err;
-				if (stepTimedOut && !lastStepToolFree && isAbortError(err)) {
+			} catch (error) {
+				if (args.signal?.aborted) throw error;
+				if (stepTimedOut && !lastStepToolFree && isAbortError(error)) {
 					exhausted ??= "deadline";
 					toolFree = true;
 				} else if (
-					retryable(err) &&
+					retryable(error) &&
 					retries === 0 &&
 					deadlineAtMs - now() > FINAL_RESERVE_MS
 				) {
@@ -397,7 +405,7 @@ export async function runToolAgent(
 						args.signal,
 					);
 				} else {
-					throw err;
+					throw error;
 				}
 				messages = [...args.messages, ...accumulated];
 			} finally {
@@ -415,13 +423,13 @@ export async function runToolAgent(
 			providerMetadata: result.providerMetadata,
 			headers: result.response.headers as Record<string, string> | undefined,
 		};
-	} catch (err) {
-		attachFinishedUsage(err, {
+	} catch (error) {
+		attachFinishedUsage(error, {
 			inputTokens: usage.inputTokens,
 			outputTokens: usage.outputTokens,
 			cacheReadTokens: usage.inputTokenDetails?.cacheReadTokens,
 		});
-		throw err;
+		throw error;
 	} finally {
 		closed = true;
 		clearTimeout(timer);

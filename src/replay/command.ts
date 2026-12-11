@@ -309,8 +309,10 @@ async function record(
 	}
 	try {
 		return await writeRecording(m, p, dir, client, out);
-	} catch (err) {
-		out(`record failed: ${err instanceof Error ? err.message : String(err)}`);
+	} catch (error) {
+		out(
+			`record failed: ${error instanceof Error ? error.message : String(error)}`,
+		);
 		return 1;
 	}
 }
@@ -350,9 +352,9 @@ async function writeRecording(
 		let existing: LabelFile;
 		try {
 			existing = JSON.parse(await readFile(labelsPath, "utf8")) as LabelFile;
-		} catch (err) {
+		} catch (error) {
 			throw new Error(
-				`cannot read existing labels ${labelsPath}: ${err instanceof Error ? err.message : String(err)}`,
+				`cannot read existing labels ${labelsPath}: ${error instanceof Error ? error.message : String(error)}`,
 			);
 		}
 		if (hasConfirmed(existing))
@@ -427,8 +429,8 @@ async function investigate(
 				try {
 					const { files } = await diffFor(round);
 					return files.find((f) => f.filename === path)?.patch ?? "";
-				} catch (err) {
-					return `(diff unavailable: ${err instanceof Error ? err.message : String(err)})`;
+				} catch (error) {
+					return `(diff unavailable: ${error instanceof Error ? error.message : String(error)})`;
 				}
 			},
 		});
@@ -437,9 +439,9 @@ async function investigate(
 			`judge: ${family} (${JUDGE_MODELS[family].model}); single-provider judgement, not confirmed by a second model family`,
 		);
 		return 0;
-	} catch (err) {
+	} catch (error) {
 		out(
-			`join investigation failed: ${err instanceof Error ? err.message : String(err)}`,
+			`join investigation failed: ${error instanceof Error ? error.message : String(error)}`,
 		);
 		return 1;
 	}
@@ -600,9 +602,9 @@ async function writeTrace(
 		);
 		await chmod(tmp, (await stat(path)).mode & 0o7777);
 		await rename(tmp, path);
-	} catch (err) {
+	} catch (error) {
 		await rm(tmp, { force: true });
-		throw err;
+		throw error;
 	}
 }
 
@@ -734,27 +736,27 @@ async function liveAll(
 				strategy,
 				...wiring,
 			});
-		} catch (err) {
-			if (err instanceof LiveRunError) {
-				const spent = cap - remaining + err.partial.spentUsd;
+		} catch (error) {
+			if (error instanceof LiveRunError) {
+				const spent = cap - remaining + error.partial.spentUsd;
 				out(
-					`live failed for ${id}: ${err.message} (estimated spend $${spent.toFixed(2)} across fixtures, counting the failed round at its estimate; the real spend can be higher)`,
+					`live failed for ${id}: ${error.message} (estimated spend $${spent.toFixed(2)} across fixtures, counting the failed round at its estimate; the real spend can be higher)`,
 				);
-				keep(id, err.partial.rounds, err.partial.checkoutUnavailable);
-				await persist(false, `live failed for ${id}: ${err.message}`);
+				keep(id, error.partial.rounds, error.partial.checkoutUnavailable);
+				await persist(false, `live failed for ${id}: ${error.message}`);
 				return finish(1, spent, true);
 			}
-			if (!(err instanceof InvalidEstimateError)) {
+			if (!(error instanceof InvalidEstimateError)) {
 				await persist(
 					false,
-					`live failed for ${id}: ${err instanceof Error ? err.message : String(err)}`,
+					`live failed for ${id}: ${error instanceof Error ? error.message : String(error)}`,
 				);
 				finish(1, cap - remaining, estimatedSpend);
-				throw err;
+				throw error;
 			}
-			out(`live failed for ${id}: ${err.message}`);
+			out(`live failed for ${id}: ${error.message}`);
 			keep(id, []);
-			await persist(false, `live failed for ${id}: ${err.message}`);
+			await persist(false, `live failed for ${id}: ${error.message}`);
 			return finish(1, cap - remaining, estimatedSpend);
 		}
 		remaining -= report.spentUsd;
@@ -870,9 +872,9 @@ async function runSeeds(
 	let strategy: ReviewStrategy;
 	try {
 		strategy = getStrategy(p.strategy ?? "a");
-	} catch (err) {
-		if (!(err instanceof UnknownStrategyError)) throw err;
-		out(err.message);
+	} catch (error) {
+		if (!(error instanceof UnknownStrategyError)) throw error;
+		out(error.message);
 		return 2;
 	}
 	if (p.plan) return planSeeds(strategy, opts);
@@ -890,8 +892,9 @@ async function runSeeds(
 						try {
 							writeSeedGate(gateRoot, gatePlan, strategy.name, gate);
 							out(`gate written to ${gateFile}`);
-						} catch (err) {
-							gateError = err instanceof Error ? err.message : String(err);
+						} catch (error) {
+							gateError =
+								error instanceof Error ? error.message : String(error);
 						}
 					},
 	});
@@ -973,7 +976,11 @@ export async function runReplay(
 	args: string[],
 	deps: ReplayDeps = {},
 ): Promise<number> {
-	const out = deps.out ?? ((s: string) => console.log(s));
+	const out =
+		deps.out ??
+		((s: string) => {
+			console.log(s);
+		});
 	const parsed = parseArgs(args);
 	if (!parsed) {
 		out(USAGE);
@@ -1135,9 +1142,9 @@ export async function runReplay(
 		registerBuiltinStrategies();
 		try {
 			strategy = getStrategy(parsed.strategy ?? "a");
-		} catch (err) {
-			if (!(err instanceof UnknownStrategyError)) throw err;
-			out(err.message);
+		} catch (error) {
+			if (!(error instanceof UnknownStrategyError)) throw error;
+			out(error.message);
 			return 2;
 		}
 		if (strategy.needsCheckout && !parsed.allowCheckout) {

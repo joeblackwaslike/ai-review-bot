@@ -95,7 +95,7 @@ export function fenceUntrusted(text: string): string {
 	let safe = text;
 	for (let prev = ""; prev !== safe; ) {
 		prev = safe;
-		safe = safe.replace(/<\s*\/\s*untrusted_pr_text\b[^>]*>/gi, "[removed]");
+		safe = safe.replaceAll(/<\s*\/\s*untrusted_pr_text\b[^>]*>/gi, "[removed]");
 	}
 	return `<untrusted_pr_text>${safe}</untrusted_pr_text>`;
 }
@@ -117,7 +117,7 @@ function neutralizeSetext(text: string): string {
 	return lines
 		.map((line, i) =>
 			i > 0 && (lines[i - 1] ?? "").trim() !== "" && SETEXT_UNDERLINE.test(line)
-				? line.replace(/[=-]/g, "\\$&")
+				? line.replaceAll(/[=-]/g, "\\$&")
 				: line,
 		)
 		.join("\n");
@@ -130,9 +130,9 @@ export function fenceRules(text: string, path: string): string {
 		.join("");
 	for (let prev = ""; prev !== safe; ) {
 		prev = safe;
-		safe = safe.replace(/<\s*\/\s*review_rules\b[^>\n]*(?:>|$)/gim, "");
+		safe = safe.replaceAll(/<\s*\/\s*review_rules\b[^>\n]*(?:>|$)/gim, "");
 	}
-	safe = safe.replace(
+	safe = safe.replaceAll(
 		/^[ \t]*(#+)(.*)$/gm,
 		(match, hashes: string, rest: string) => {
 			if (hashes.length < 2 && rest !== "" && !/^[ \t]/.test(rest))
@@ -166,7 +166,7 @@ function buildRulesSection(rules: ReviewRules | undefined): string[] {
 }
 
 function clipReason(reason: string): string {
-	const oneLine = reason.replace(/\s+/g, " ").trim();
+	const oneLine = reason.replaceAll(/\s+/g, " ").trim();
 	return oneLine.length > MAX_REASON_CHARS
 		? `${oneLine.slice(0, MAX_REASON_CHARS)}…`
 		: oneLine;

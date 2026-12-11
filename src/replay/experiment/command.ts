@@ -87,9 +87,9 @@ export async function runExperiment(
 	let loaded: ReturnType<typeof loadPlan>;
 	try {
 		loaded = loadPlan(args.planFile);
-	} catch (err) {
+	} catch (error) {
 		out(
-			`cannot load plan ${args.planFile}: ${err instanceof Error ? err.message : String(err)}`,
+			`cannot load plan ${args.planFile}: ${error instanceof Error ? error.message : String(error)}`,
 		);
 		return 1;
 	}
@@ -106,8 +106,8 @@ export async function runExperiment(
 	if (args.mode !== "plan" || lockedHash !== null) {
 		try {
 			assertCommittedPlan(plan, lockedHash);
-		} catch (err) {
-			out(err instanceof Error ? err.message : String(err));
+		} catch (error) {
+			out(error instanceof Error ? error.message : String(error));
 			return 1;
 		}
 	}
@@ -197,9 +197,9 @@ export async function runExperiment(
 	if (args.final) {
 		try {
 			seedGates = readSeedGates(deps.root, hash);
-		} catch (err) {
+		} catch (error) {
 			out(
-				`cannot read seed-gates.json: ${err instanceof Error ? err.message : String(err)}`,
+				`cannot read seed-gates.json: ${error instanceof Error ? error.message : String(error)}`,
 			);
 			return 1;
 		}
@@ -255,12 +255,12 @@ export async function runExperiment(
 	if (args.final) {
 		try {
 			writeFinalMarker(deps.root, hash, testIds, deps.now);
-		} catch (err) {
-			if (err instanceof FinalAlreadyScoredError) {
-				out(err.message);
+		} catch (error) {
+			if (error instanceof FinalAlreadyScoredError) {
+				out(error.message);
 				return 1;
 			}
-			throw err;
+			throw error;
 		}
 	}
 	out(report);

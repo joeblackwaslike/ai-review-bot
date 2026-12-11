@@ -170,9 +170,9 @@ export async function loadLedgers(
 		)) {
 			try {
 				loaded = await fetchLedger(f, prefix);
-			} catch (err) {
+			} catch (error) {
 				loaded = undefined;
-				failed.set(key, err instanceof Error ? err.message : String(err));
+				failed.set(key, error instanceof Error ? error.message : String(error));
 				break;
 			}
 			if (loaded.length > 0) break;

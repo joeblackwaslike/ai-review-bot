@@ -67,7 +67,7 @@ const TEST_GAP =
 /** eBay and iPhone read as camelCase to claimIdentifiers; they are names, not code. */
 const withoutProductNames = <T extends ClaimLike>(c: T): T => ({
 	...c,
-	title: c.title.replace(PRODUCT_NAME, (w) => w.toLowerCase()),
+	title: c.title.replaceAll(PRODUCT_NAME, (w) => w.toLowerCase()),
 });
 
 const isTestGap = (c: ClaimLike) => TEST_GAP.test(c.title);
@@ -84,8 +84,8 @@ function codeIdentifiers(text: string): Set<string> {
 
 /** An identifier counts as one word, not one per underscore-separated part. */
 const proseOf = (c: ClaimLike) =>
-	fullText(c).replace(IDENTIFIER, (w) =>
-		CODE_SHAPED.test(w) ? w.replace(/[_$]/g, "") : w,
+	fullText(c).replaceAll(IDENTIFIER, (w) =>
+		CODE_SHAPED.test(w) ? w.replaceAll(/[_$]/g, "") : w,
 	);
 
 const similarity = (f: ClaimLike, e: LedgerEntry) =>

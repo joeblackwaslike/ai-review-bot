@@ -105,12 +105,12 @@ export async function judgeFinding(
 			...reasoningCallOptions(selection),
 		});
 		return object;
-	} catch (err) {
-		if (isProgrammingError(err)) throw err;
+	} catch (error) {
+		if (isProgrammingError(error)) throw error;
 		console.error("qc: judge call failed", {
 			findingId: finding.id,
 			reviewer: finding.reviewer,
-			err,
+			err: error,
 		});
 		return null;
 	}
@@ -207,7 +207,7 @@ export function formatQcComment(prefix: string, report: QcReport): string {
 				: "not worth raising";
 			lines.push(
 				`- **${label}** — \`${location(finding)}\` ${finding.title}`,
-				`  > ${verdict.rationale.replace(/\n+/g, " ").slice(0, 260)}`,
+				`  > ${verdict.rationale.replaceAll(/\n+/g, " ").slice(0, 260)}`,
 			);
 		}
 		if (flagged.length > 10) {

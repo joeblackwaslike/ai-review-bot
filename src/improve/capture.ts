@@ -182,13 +182,15 @@ export async function capturePostedReview(deps: {
 			// finding that was never catalogued has no second chance.
 			try {
 				await deps.onCarrier(carrierCommentId);
-			} catch (err) {
+			} catch (error) {
 				console.error("improve: carrier registration failed", {
 					owner,
 					repo,
 					pr,
 					error:
-						err instanceof Error ? `${err.name}: ${err.message}` : String(err),
+						error instanceof Error
+							? `${error.name}: ${error.message}`
+							: String(error),
 				});
 			}
 		}

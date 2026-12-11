@@ -92,14 +92,14 @@ export function neutralizeEvidenceMarkup(text: string): string {
 	if (text.length > MAX_EVIDENCE_INPUT && last >= 0xd800 && last <= 0xdbff) {
 		bounded = bounded.slice(0, -1);
 	}
-	bounded = bounded.replace(/\p{Cf}/gu, "");
+	bounded = bounded.replaceAll(/\p{Cf}/gu, "");
 	return rewriteMarkdown(
 		rewriteMarkdown(bounded, true, () => "(image removed)"),
 		false,
 		(label) => label,
 	)
-		.replace(BARE_URL, (url) => (isGithub(url) ? url : "(link removed)"))
-		.replace(/&/g, "&amp;")
-		.replace(/</g, "&lt;")
-		.replace(/(?<!&amp;)#(?=\d)/g, "#\u200b");
+		.replaceAll(BARE_URL, (url) => (isGithub(url) ? url : "(link removed)"))
+		.replaceAll("&", "&amp;")
+		.replaceAll("<", "&lt;")
+		.replaceAll(/(?<!&amp;)#(?=\d)/g, "#\u200b");
 }

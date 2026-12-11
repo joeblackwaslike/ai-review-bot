@@ -177,8 +177,8 @@ async function defaultWithLock<T>(
 			await handle.writeFile(String(process.pid));
 			await handle.close();
 			break;
-		} catch (err) {
-			if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
 			// Steal the lock if it is stale; otherwise wait and retry.
 			try {
 				const st = await stat(lockPath);
@@ -202,8 +202,12 @@ async function defaultWithLock<T>(
 		}
 		process.kill(process.pid, signal);
 	};
-	const onSigint = () => releaseOnSignal("SIGINT");
-	const onSigterm = () => releaseOnSignal("SIGTERM");
+	const onSigint = () => {
+		releaseOnSignal("SIGINT");
+	};
+	const onSigterm = () => {
+		releaseOnSignal("SIGTERM");
+	};
 	process.once("SIGINT", onSigint);
 	process.once("SIGTERM", onSigterm);
 	try {
@@ -348,7 +352,7 @@ export function parseCodexSSEResponse(rawSSEText: string): unknown {
 	// The real backend uses LF-only (confirmed live), but SSE permits CRLF or bare CR —
 	// normalize first so a server that does isn't silently misparsed.
 	const blocks = rawSSEText
-		.replace(/\r\n|\r/g, "\n")
+		.replaceAll(/\r\n|\r/g, "\n")
 		.split("\n\n")
 		.filter((b) => b.trim());
 	const outputItems: unknown[] = [];
@@ -428,7 +432,7 @@ export function makeCodexFetch(
 			let parsedResponse: unknown;
 			try {
 				parsedResponse = parseCodexSSEResponse(rawText);
-			} catch (parseErr) {
+			} catch (error) {
 				if (!res.ok) {
 					// An error-status response (e.g. an intermediary's 429/502 HTML
 					// page) that's neither JSON nor SSE — reconstruct it from
@@ -463,9 +467,9 @@ export function makeCodexFetch(
 				// intact for a caller that inspects `err.cause`.
 				throw new Error(
 					`Codex response (status ${res.status}) was neither valid JSON nor a parseable SSE stream: ${
-						parseErr instanceof Error ? parseErr.message : String(parseErr)
+						error instanceof Error ? error.message : String(error)
 					}. Body (first 500 chars): ${rawText.slice(0, 500)}`,
-					{ cause: parseErr },
+					{ cause: error },
 				);
 			}
 			// Only the framing headers change here — content-length/-encoding and

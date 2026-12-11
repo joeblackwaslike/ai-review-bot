@@ -196,7 +196,7 @@ export function continuesString(line: string): boolean {
 	while (slashes < text.length && text[text.length - 1 - slashes] === "\\")
 		slashes++;
 	if (slashes % 2 === 1) return true;
-	return (line.replace(/\\./g, "").match(/"/g) ?? []).length % 2 === 1;
+	return (line.replaceAll(/\\./g, "").match(/"/g) ?? []).length % 2 === 1;
 }
 
 /**

@@ -30,13 +30,9 @@ export async function loadLedger(
 ): Promise<LoadedLedger> {
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const timeout = new Promise<never>((_, reject) => {
-		timer = setTimeout(
-			() =>
-				reject(
-					new Error(`ledger fetch timed out after ${LEDGER_TIMEOUT_MS}ms`),
-				),
-			LEDGER_TIMEOUT_MS,
-		);
+		timer = setTimeout(() => {
+			reject(new Error(`ledger fetch timed out after ${LEDGER_TIMEOUT_MS}ms`));
+		}, LEDGER_TIMEOUT_MS);
 	});
 	try {
 		const evidence = await Promise.race([
@@ -48,12 +44,12 @@ export async function loadLedger(
 			warm: true,
 			reviewIds: evidence.reviewIds,
 		};
-	} catch (err) {
+	} catch (error) {
 		console.warn("ledger unavailable; suppressing nothing this round", {
 			owner: o.owner,
 			repo: o.repo,
 			pull: o.pull,
-			error: err instanceof Error ? err.message : String(err),
+			error: error instanceof Error ? error.message : String(error),
 		});
 		return { ledger: [], warm: false, reviewIds: [] };
 	} finally {

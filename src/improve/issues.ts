@@ -236,12 +236,15 @@ export async function openProposalIssue(deps: {
 
 	try {
 		return await openOrComment(deps, marker);
-	} catch (err) {
+	} catch (error) {
 		// One plan failing must not abandon the others in the same cycle. The
 		// cycle is idempotent, so a failed proposal is simply retried next run.
 		console.error("proposal: could not reach GitHub", {
 			signature: deps.plan.signature,
-			error: err instanceof Error ? `${err.name}: ${err.message}` : String(err),
+			error:
+				error instanceof Error
+					? `${error.name}: ${error.message}`
+					: String(error),
 		});
 		return { action: "failed" };
 	}

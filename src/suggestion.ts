@@ -83,7 +83,7 @@ function leadingWhitespace(text: string): string {
 }
 
 function nonWhitespaceChars(text: string): number {
-	return text.replace(/\s/g, "").length;
+	return text.replaceAll(/\s/g, "").length;
 }
 
 function sameLine(a: string | undefined, b: string | undefined): boolean {

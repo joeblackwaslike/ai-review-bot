@@ -64,9 +64,9 @@ export function createBaseWorktree(opts: BaseWorktreeOptions): BaseWorktree {
 		try {
 			await writeFile(tmp, root);
 			await rename(tmp, opts.markerPath);
-		} catch (err) {
+		} catch (error) {
 			await rm(tmp, { force: true });
-			throw err;
+			throw error;
 		}
 		return root;
 	};
@@ -84,15 +84,17 @@ export function createBaseWorktree(opts: BaseWorktreeOptions): BaseWorktree {
 			if (inflight === null) {
 				const attempt = start();
 				inflight = attempt;
-				attempt.catch((err: unknown) => {
+				attempt.catch((error: unknown) => {
 					if (inflight === attempt) inflight = null;
-					if (waiters === 0) reportBuildError(err);
+					if (waiters === 0) reportBuildError(error);
 				});
 			}
 			waiters++;
 			let timer: NodeJS.Timeout | undefined;
 			const timeout = new Promise<"warming_up">((resolve) => {
-				timer = setTimeout(() => resolve("warming_up"), waitMs);
+				timer = setTimeout(() => {
+					resolve("warming_up");
+				}, waitMs);
 			});
 			try {
 				return await Promise.race([inflight, timeout]);

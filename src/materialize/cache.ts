@@ -55,11 +55,11 @@ async function exists(path: string): Promise<boolean> {
 	try {
 		await stat(path);
 		return true;
-	} catch (err) {
-		if (err instanceof Error && "code" in err && err.code === "ENOENT") {
+	} catch (error) {
+		if (error instanceof Error && "code" in error && error.code === "ENOENT") {
 			return false;
 		}
-		throw err;
+		throw error;
 	}
 }
 
@@ -114,9 +114,9 @@ export async function ensureCache(ctx: CacheContext): Promise<void> {
 			}
 			await mkdir(dirname(cacheDir), { recursive: true });
 			await rename(partial, cacheDir);
-		} catch (err) {
+		} catch (error) {
 			await rm(partial, { recursive: true, force: true }).catch(() => {});
-			throw err;
+			throw error;
 		}
 	});
 }
@@ -177,11 +177,14 @@ export async function fetchPr(
 				{ gitDir, env },
 			);
 			return { status: "ok" } as const;
-		} catch (err) {
-			if (!(err instanceof GitError) || !SHA_UNAVAILABLE_RE.test(err.stderr)) {
-				throw err;
+		} catch (error) {
+			if (
+				!(error instanceof GitError) ||
+				!SHA_UNAVAILABLE_RE.test(error.stderr)
+			) {
+				throw error;
 			}
-			firstError = err;
+			firstError = error;
 		}
 		try {
 			await runGit(
@@ -191,16 +194,16 @@ export async function fetchPr(
 				]),
 				{ gitDir, env },
 			);
-		} catch (err) {
-			if (!(err instanceof GitError)) throw err;
+		} catch (error) {
+			if (!(error instanceof GitError)) throw error;
 			if (
-				/couldn't find remote ref/.test(err.stderr) &&
-				err.stderr.includes(`refs/pull/${pr.number}/head`)
+				/couldn't find remote ref/.test(error.stderr) &&
+				error.stderr.includes(`refs/pull/${pr.number}/head`)
 			) {
 				return stale();
 			}
-			err.message = `${err.message} (first attempt: ${firstError.message})`;
-			throw err;
+			error.message = `${error.message} (first attempt: ${firstError.message})`;
+			throw error;
 		}
 		const { stdout } = await runGit(["rev-parse", head], { gitDir, env });
 		return stdout.toString("utf8").trim() === pr.headSha
@@ -230,14 +233,14 @@ export async function resolveMergeBase(
 			);
 		}
 		return mergeBase;
-	} catch (err) {
+	} catch (error) {
 		if (
-			err instanceof GitError &&
-			err.exitCode === 1 &&
-			err.stderr.trim() === ""
+			error instanceof GitError &&
+			error.exitCode === 1 &&
+			error.stderr.trim() === ""
 		) {
 			return null;
 		}
-		throw err;
+		throw error;
 	}
 }

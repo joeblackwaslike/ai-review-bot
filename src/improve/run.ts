@@ -51,8 +51,8 @@ export async function runImproveCycle(deps: {
 	if (deps.kv) {
 		try {
 			result.drained = await drainKvEvents({ kv: deps.kv, db: deps.db });
-		} catch (err) {
-			console.error("improve cycle: drain failed", { error: String(err) });
+		} catch (error) {
+			console.error("improve cycle: drain failed", { error: String(error) });
 		}
 	}
 
@@ -76,9 +76,9 @@ export async function runImproveCycle(deps: {
 				});
 			}
 		}
-	} catch (err) {
+	} catch (error) {
 		console.error("improve cycle: classification failed", {
-			error: String(err),
+			error: String(error),
 		});
 	}
 
@@ -98,8 +98,8 @@ export async function runImproveCycle(deps: {
 				url: opened.url,
 			});
 		}
-	} catch (err) {
-		console.error("improve cycle: proposals failed", { error: String(err) });
+	} catch (error) {
+		console.error("improve cycle: proposals failed", { error: String(error) });
 	}
 
 	return result;

@@ -30,11 +30,11 @@ async function gh(args: string[]): Promise<string> {
 			maxBuffer: MAX_BUFFER,
 		});
 		return stdout;
-	} catch (err) {
-		const stderr = String((err as { stderr?: string }).stderr ?? "");
+	} catch (error) {
+		const stderr = String((error as { stderr?: string }).stderr ?? "");
 		const status = stderr.match(/HTTP (\d{3})/)?.[1];
 		if (status) throw new GhHttpError(Number(status), stderr.trim());
-		throw err;
+		throw error;
 	}
 }
 

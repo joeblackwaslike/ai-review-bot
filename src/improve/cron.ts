@@ -18,16 +18,16 @@ export async function improveRequest<T>(opts: {
 	}
 	try {
 		return { status: 200, body: await opts.run() };
-	} catch (err) {
+	} catch (error) {
 		// Stage failures are already contained inside runImproveCycle; reaching
 		// here means something systemic (no database, bad credentials). Return the
 		// contract rather than letting the function 500 with a raw stack trace.
-		console.error("improve cron: cycle failed", { err });
+		console.error("improve cron: cycle failed", { err: error });
 		return {
 			status: 500,
 			body: {
 				error: "improve cycle failed",
-				message: err instanceof Error ? err.message : String(err),
+				message: error instanceof Error ? error.message : String(error),
 			},
 		};
 	}

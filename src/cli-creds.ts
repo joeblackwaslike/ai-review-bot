@@ -125,10 +125,10 @@ async function defaultReadKeychain(account: string): Promise<string | null> {
 			"-w",
 		]);
 		return stdout.trim() || null;
-	} catch (err) {
-		if (!isItemNotFoundError(err) && !isKeychainUnavailableError(err)) {
+	} catch (error) {
+		if (!isItemNotFoundError(error) && !isKeychainUnavailableError(error)) {
 			process.stderr.write(
-				`ai-review: Keychain read failed for ${account}: ${errorMessage(err)}\n`,
+				`ai-review: Keychain read failed for ${account}: ${errorMessage(error)}\n`,
 			);
 		}
 		return null;
@@ -163,14 +163,14 @@ async function defaultWriteKeychain(
 			"-w",
 			value,
 		]);
-	} catch (err) {
-		if (isKeychainUnavailableError(err)) {
+	} catch (error) {
+		if (isKeychainUnavailableError(error)) {
 			throw new Error(
 				"macOS Keychain is not available on this platform (the `security` binary was not found). Use ~/.config/ai-review/.env as a fallback instead.",
 			);
 		}
 		throw new Error(
-			`Failed to write "${account}" to the Keychain: ${writeErrorMessage(err)}`,
+			`Failed to write "${account}" to the Keychain: ${writeErrorMessage(error)}`,
 		);
 	}
 }
@@ -184,21 +184,21 @@ async function defaultDeleteKeychain(account: string): Promise<void> {
 			"-a",
 			account,
 		]);
-	} catch (err) {
+	} catch (error) {
 		// Already absent — deleting a credential that isn't there is a no-op,
 		// not a failure. Anything else (locked keychain, permission denial,
 		// binary missing) must not be swallowed — that's what let `creds unset`
 		// previously report "Removed" when nothing was actually removed. The
 		// binary-missing case below is translated into a friendlier message
 		// rather than rethrown as-is; everything else propagates unchanged.
-		if (isItemNotFoundError(err)) return;
-		if (isKeychainUnavailableError(err)) {
+		if (isItemNotFoundError(error)) return;
+		if (isKeychainUnavailableError(error)) {
 			throw new Error(
 				"macOS Keychain is not available on this platform (the `security` binary was not found).",
 			);
 		}
 		throw new Error(
-			`Failed to remove "${account}" from the Keychain: ${errorMessage(err)}`,
+			`Failed to remove "${account}" from the Keychain: ${errorMessage(error)}`,
 		);
 	}
 }
@@ -206,14 +206,14 @@ async function defaultDeleteKeychain(account: string): Promise<void> {
 async function defaultReadXdgFile(): Promise<string | null> {
 	try {
 		return await readFile(XDG_ENV_PATH, "utf-8");
-	} catch (err) {
+	} catch (error) {
 		// ENOENT (no fallback file configured) is the expected, common case.
 		// Anything else — e.g. a permissions error after the docs' recommended
 		// `chmod 600` went wrong — is worth a diagnostic rather than silently
 		// producing the same "nothing here" result.
-		if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
 			process.stderr.write(
-				`ai-review: failed to read ${XDG_ENV_PATH}: ${errorMessage(err)}\n`,
+				`ai-review: failed to read ${XDG_ENV_PATH}: ${errorMessage(error)}\n`,
 			);
 		}
 		return null;
@@ -235,7 +235,7 @@ export async function resolveCliCredentials(
 		let value: string | null = null;
 		try {
 			value = await readKeychain(v);
-		} catch (err) {
+		} catch (error) {
 			// The default reader (defaultReadKeychain) never throws — it already
 			// catches every failure internally and returns null — so this catch
 			// is only ever reached by an *injected* readKeychain that throws
@@ -245,7 +245,7 @@ export async function resolveCliCredentials(
 			// surfaces only as an opaque "GITHUB_APP_ID is required" much later,
 			// out of `getConfig()`, with no link back to the real cause.
 			process.stderr.write(
-				`ai-review: credential resolution failed for ${v}: ${errorMessage(err)}\n`,
+				`ai-review: credential resolution failed for ${v}: ${errorMessage(error)}\n`,
 			);
 			value = null;
 		}
@@ -259,9 +259,9 @@ export async function resolveCliCredentials(
 	let raw: string | null;
 	try {
 		raw = await readXdgFile();
-	} catch (err) {
+	} catch (error) {
 		process.stderr.write(
-			`ai-review: XDG fallback file read failed: ${errorMessage(err)}\n`,
+			`ai-review: XDG fallback file read failed: ${errorMessage(error)}\n`,
 		);
 		raw = null;
 	}
@@ -353,9 +353,9 @@ export async function listCredentialSources(
 			try {
 				const raw = await readXdgFile();
 				xdgParsed = raw ? dotenv.parse(raw) : {};
-			} catch (err) {
+			} catch (error) {
 				process.stderr.write(
-					`ai-review: XDG fallback file read failed: ${errorMessage(err)}\n`,
+					`ai-review: XDG fallback file read failed: ${errorMessage(error)}\n`,
 				);
 				xdgParsed = {};
 			}
@@ -368,14 +368,14 @@ export async function listCredentialSources(
 		let value: string | null = null;
 		try {
 			value = await readKeychain(v);
-		} catch (err) {
+		} catch (error) {
 			// Same reasoning as the resolveCliCredentials loop above: an
 			// injected readKeychain that throws for a reason other than
 			// "item not found"/"Keychain unavailable" is worth a diagnostic —
 			// otherwise a locked Keychain reports as "nothing stored" with no
 			// indication `list` couldn't actually check.
 			process.stderr.write(
-				`ai-review: Keychain read failed for ${v}: ${errorMessage(err)}\n`,
+				`ai-review: Keychain read failed for ${v}: ${errorMessage(error)}\n`,
 			);
 			value = null;
 		}
