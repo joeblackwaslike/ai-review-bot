@@ -1,7 +1,7 @@
 {
 	"slug": "ai-review-bot",
 	"repos": ["joeblackwaslike/ai-review-bot"],
-	"sources": ["github", "beads", "agents", "authored"],
+	"sources": ["github", "beads", "agents", "authored", "memory"],
 	"sections": [
 		{
 			"type": "text",
@@ -38,5 +38,13 @@
 		{ "kind": "branchPrefix", "match": "chore/", "workstream": "Maintenance" },
 		{ "kind": "branchPrefix", "match": "test/", "workstream": "Maintenance" }
 	],
-	"allowlist": []
+	"allowlist": [
+		"summary",
+		"decision",
+		"change",
+		"feature",
+		"bugfix",
+		"refactor",
+		"discovery"
+	]
 }
