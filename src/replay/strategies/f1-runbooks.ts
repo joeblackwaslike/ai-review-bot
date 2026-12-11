@@ -51,7 +51,8 @@ export function parseEntries(markdown: string): Map<string, string> {
 
 const NOT_ENTRIES = new Set(["_template.md", "index.md"]);
 
-const isEntryFile = (file: string): boolean =>
+/** True for a Markdown file in the operations directory that holds operation entries. */
+export const isEntryFile = (file: string): boolean =>
 	file.endsWith(".md") && !NOT_ENTRIES.has(file);
 
 /** Loads every operation entry from the operations directory, skipping the template and the docs index. */
