@@ -3492,7 +3492,9 @@ async function runStage(
 				return undefined;
 			}
 			const t0 = Date.now();
-			const outcome = await dispatch(allSkills[i]?.skillPath ?? "unknown");
+			const target = allSkills[i];
+			if (target === undefined) throw new Error(`no skill at index ${i}`);
+			const outcome = await dispatch(target.skillPath);
 			console.log("agent retry done", {
 				skill,
 				status: outcome.status,
