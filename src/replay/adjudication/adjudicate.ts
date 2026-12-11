@@ -142,13 +142,13 @@ export async function adjudicate(
 				upgraded.status =
 					check.verdict === hit.verdict ? "agreed" : "unresolved";
 				cache.put(snapshot, key, upgraded);
-			} catch (err) {
-				if (err instanceof JudgeUnavailableError) {
-					unavailable = err.message;
+			} catch (error) {
+				if (error instanceof JudgeUnavailableError) {
+					unavailable = error.message;
 					spend[second.family]--;
 					break;
 				}
-				noteError(err);
+				noteError(error);
 				counts.cached++;
 				verdicts.set(key, hit);
 				tally(hit);
@@ -176,13 +176,13 @@ export async function adjudicate(
 		let first: Awaited<ReturnType<Judge>>;
 		try {
 			first = await judges.first.run(input);
-		} catch (err) {
-			if (err instanceof JudgeUnavailableError) {
-				unavailable = err.message;
+		} catch (error) {
+			if (error instanceof JudgeUnavailableError) {
+				unavailable = error.message;
 				spend[judges.first.family]--;
 				break;
 			}
-			noteError(err);
+			noteError(error);
 			continue;
 		}
 
@@ -209,13 +209,13 @@ export async function adjudicate(
 				record.secondVerdict = check.verdict;
 				record.status =
 					check.verdict === first.verdict ? "agreed" : "unresolved";
-			} catch (err) {
-				if (err instanceof JudgeUnavailableError) {
-					unavailable = err.message;
+			} catch (error) {
+				if (error instanceof JudgeUnavailableError) {
+					unavailable = error.message;
 					spend[second.family]--;
 					break;
 				}
-				noteError(err);
+				noteError(error);
 				cache.put(snapshot, key, {
 					...record,
 					second: null,

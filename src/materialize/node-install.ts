@@ -166,24 +166,24 @@ const markerPathOf = (layout: Layout, worktree: string, rootDir: string) =>
 async function readOptional(path: string): Promise<Buffer | null> {
 	try {
 		return await readFile(path);
-	} catch (err) {
-		if (isErrno(err, "ENOENT")) return null;
-		throw err;
+	} catch (error) {
+		if (isErrno(error, "ENOENT")) return null;
+		throw error;
 	}
 }
 
 async function isRealDirectory(path: string): Promise<boolean> {
 	try {
 		return (await lstat(path)).isDirectory();
-	} catch (err) {
-		if (isErrno(err, "ENOENT")) return false;
-		throw err;
+	} catch (error) {
+		if (isErrno(error, "ENOENT")) return false;
+		throw error;
 	}
 }
 
 const UNSAFE_CHARS = /[\p{Cc}\p{Cf}\u2028\u2029`]/gu;
 
-const printable = (text: string): string => text.replace(UNSAFE_CHARS, "");
+const printable = (text: string): string => text.replaceAll(UNSAFE_CHARS, "");
 
 function failureReason(err: ToolError, phase: Phase): string {
 	if (err.code === "ENOENT") return "pnpm-not-found";
@@ -238,8 +238,8 @@ export async function installNodeRoot(
 	const tmpMarker = `${marker}.${randomUUID()}.tmp`;
 	try {
 		return await install(root, a, marker, tmpMarker);
-	} catch (err) {
-		const message = err instanceof Error ? err.message : String(err);
+	} catch (error) {
+		const message = error instanceof Error ? error.message : String(error);
 		return {
 			status: "failed",
 			reason: `install-error: ${printable(message).slice(0, MAX_REASON_TAIL)}`,
@@ -318,16 +318,16 @@ async function install(
 					registry: a.registry,
 				}),
 			);
-		} catch (err) {
-			if (!(err instanceof ToolError)) throw err;
-			return { status: "failed", reason: failureReason(err, phase) };
+		} catch (error) {
+			if (!(error instanceof ToolError)) throw error;
+			return { status: "failed", reason: failureReason(error, phase) };
 		}
 
 		await writeFile(tmpMarker, nodekey);
 		await rename(tmpMarker, marker);
 		return { status: "installed", nodekey };
-	} catch (err) {
+	} catch (error) {
 		await rm(marker, { force: true }).catch(() => undefined);
-		throw err;
+		throw error;
 	}
 }

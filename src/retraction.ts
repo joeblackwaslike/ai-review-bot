@@ -125,17 +125,17 @@ const LIST_MARKER = /^\s*(?:[-*+•]|\d+[.)])\s+/;
 
 function units(s: string): string[] {
 	return s
-		.replace(/```[\s\S]*?```/g, " ")
-		.replace(/`[^`]*`/g, " ")
-		.replace(/"[^"\n]*"/g, " ")
-		.replace(/\u201c[^\u201d\n]*\u201d/g, " ")
-		.replace(/(?<![a-zA-Z])'[^'\n]*'(?![a-zA-Z])/g, " ")
+		.replaceAll(/```[\s\S]*?```/g, " ")
+		.replaceAll(/`[^`]*`/g, " ")
+		.replaceAll(/"[^"\n]*"/g, " ")
+		.replaceAll(/\u201c[^\u201d\n]*\u201d/g, " ")
+		.replaceAll(/(?<![a-zA-Z])'[^'\n]*'(?![a-zA-Z])/g, " ")
 		.split("\n")
 		.map((line) =>
 			line
 				.replace(LIST_MARKER, "")
-				.replace(/[*_]+/g, "")
-				.replace(/\s+/g, " ")
+				.replaceAll(/[*_]+/g, "")
+				.replaceAll(/\s+/g, " ")
 				.trim(),
 		)
 		.filter(Boolean)

@@ -50,8 +50,8 @@ function valueAt(root: unknown, path: readonly string[]): unknown {
 
 function redact(text: string): string {
 	return text
-		.replace(/https?:\/\/\S+/g, "[url]")
-		.replace(/token=\S*/g, "token=[redacted]");
+		.replaceAll(/https?:\/\/\S+/g, "[url]")
+		.replaceAll(/token=\S*/g, "token=[redacted]");
 }
 
 function errorMessage(error: unknown): string {
@@ -147,12 +147,13 @@ function unknownReason(
 function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const timeout = new Promise<never>((_, reject) => {
-		timer = setTimeout(
-			() => reject(new Error(`Edge Config read timed out after ${ms}ms`)),
-			ms,
-		);
+		timer = setTimeout(() => {
+			reject(new Error(`Edge Config read timed out after ${ms}ms`));
+		}, ms);
 	});
-	return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+	return Promise.race([promise, timeout]).finally(() => {
+		clearTimeout(timer);
+	});
 }
 
 let cache: { at: number; seq: number; result: LiveResult } | undefined;

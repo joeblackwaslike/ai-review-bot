@@ -99,18 +99,18 @@ export interface LocalBackend {
 async function listDir(path: string): Promise<string[]> {
 	try {
 		return await readdir(path);
-	} catch (err) {
-		if (isErrno(err, "ENOENT")) return [];
-		throw err;
+	} catch (error) {
+		if (isErrno(error, "ENOENT")) return [];
+		throw error;
 	}
 }
 
 async function listEntries(path: string): Promise<Dirent[]> {
 	try {
 		return await readdir(path, { withFileTypes: true });
-	} catch (err) {
-		if (isErrno(err, "ENOENT")) return [];
-		throw err;
+	} catch (error) {
+		if (isErrno(error, "ENOENT")) return [];
+		throw error;
 	}
 }
 
@@ -120,9 +120,9 @@ class Failures {
 	async attempt(what: string, fn: () => Promise<unknown>): Promise<void> {
 		try {
 			await fn();
-		} catch (err) {
-			const reason = err instanceof Error ? err.message : String(err);
-			this.causes.push(new Error(`${what}: ${reason}`, { cause: err }));
+		} catch (error) {
+			const reason = error instanceof Error ? error.message : String(error);
+			this.causes.push(new Error(`${what}: ${reason}`, { cause: error }));
 		}
 	}
 
@@ -137,9 +137,9 @@ class Failures {
 
 async function emptyDir(path: string, failures: Failures): Promise<void> {
 	await failures.attempt(`unlink symlinked ${path}`, async () => {
-		const stat = await lstat(path).catch((err) => {
-			if (isErrno(err, "ENOENT")) return null;
-			throw err;
+		const stat = await lstat(path).catch((error) => {
+			if (isErrno(error, "ENOENT")) return null;
+			throw error;
 		});
 		if (stat?.isSymbolicLink()) await rm(path, { force: true });
 	});
@@ -252,8 +252,8 @@ async function canonicalize(path: string): Promise<string> {
 	for (;;) {
 		try {
 			return join(await realpath(current), ...rest.reverse());
-		} catch (err) {
-			if (!isErrno(err, "ENOENT") && !isErrno(err, "ENOTDIR")) throw err;
+		} catch (error) {
+			if (!isErrno(error, "ENOENT") && !isErrno(error, "ENOTDIR")) throw error;
 			const parent = dirname(current);
 			if (parent === current) return path;
 			rest.push(basename(current));
@@ -278,9 +278,9 @@ async function writePrivateFile(path: string, content: string): Promise<void> {
 	try {
 		await writeFile(tmp, content, { mode: 0o600 });
 		await rename(tmp, path);
-	} catch (err) {
+	} catch (error) {
 		await rm(tmp, { force: true });
-		throw err;
+		throw error;
 	}
 }
 
@@ -379,18 +379,18 @@ export async function startLocalBackend(opts: {
 		}
 		await resumeCleanup(layout, env);
 		await writeFile(join(root, ".metadata_never_index"), "");
-	} catch (err) {
+	} catch (error) {
 		try {
 			await releaseOrRetire(lock);
-		} catch (releaseErr) {
+		} catch (error_) {
 			const reason = (e: unknown) =>
 				e instanceof Error ? e.message : String(e);
 			throw new AggregateError(
-				[err, releaseErr],
-				`${reason(err)}; releasing the watch lock also failed: ${reason(releaseErr)}; the lock file at ${join(layout.lockDir, "watch.lock")} will be taken over by the next start`,
+				[error, error_],
+				`${reason(error)}; releasing the watch lock also failed: ${reason(error_)}; the lock file at ${join(layout.lockDir, "watch.lock")} will be taken over by the next start`,
 			);
 		}
-		throw err;
+		throw error;
 	}
 	let released = false;
 	let releasing: Promise<void> | null = null;
@@ -406,9 +406,9 @@ export async function startLocalBackend(opts: {
 				() => {
 					released = true;
 				},
-				(err) => {
+				(error) => {
 					releasing = null;
-					throw err;
+					throw error;
 				},
 			);
 			await releasing;

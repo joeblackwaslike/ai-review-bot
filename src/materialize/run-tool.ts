@@ -94,11 +94,11 @@ export function runTool(
 			if (child.pid === undefined) return;
 			try {
 				process.kill(-child.pid, "SIGKILL");
-			} catch (e) {
-				if (isErrno(e, "ESRCH")) return;
+			} catch (error) {
+				if (isErrno(error, "ESRCH")) return;
 				const exited = child.exitCode !== null || child.signalCode !== null;
-				if (isErrno(e, "EPERM") && exited) return;
-				killError = e instanceof Error ? e : new Error(String(e));
+				if (isErrno(error, "EPERM") && exited) return;
+				killError = error instanceof Error ? error : new Error(String(error));
 			}
 		};
 		let size = 0;
@@ -130,27 +130,30 @@ export function runTool(
 				: "";
 			const stderr = Buffer.concat(err).toString("utf8") + killNote;
 			if (spawnError) {
-				return reject(
+				reject(
 					new ToolError(bin, args, null, spawnError.message, {
 						code: spawnError.code,
 						reason: redact(spawnError.message),
 					}),
 				);
+				return;
 			}
 			if (overflow) {
-				return reject(
+				reject(
 					new ToolError(bin, args, null, stderr, {
 						signal,
 						code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER",
 						reason: `stdout or stderr exceeded maxBuffer (${maxBuffer} bytes)`,
 					}),
 				);
+				return;
 			}
 			if (code === 0 && !timedOut) {
-				return resolve({
+				resolve({
 					stdout: Buffer.concat(out).toString("utf8"),
 					stderr,
 				});
+				return;
 			}
 			reject(
 				new ToolError(bin, args, code, stderr, {

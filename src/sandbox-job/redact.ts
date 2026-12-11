@@ -107,16 +107,16 @@ export function redact(text: string): string {
 	const stages: ((previous: string) => string)[] = [
 		(previous) => previous,
 		(previous) => previous.normalize("NFKC"),
-		(previous) => previous.replace(ESCAPE, decodeEscape),
+		(previous) => previous.replaceAll(ESCAPE, decodeEscape),
 		(previous) => previous.normalize("NFKC"),
 	];
 	const masked = stages.reduce(
 		(previous, transform) =>
-			redactOnce(transform(previous).replace(INVISIBLE, "")).slice(
+			redactOnce(transform(previous).replaceAll(INVISIBLE, "")).slice(
 				0,
 				MAX_SCAN_INPUT,
 			),
-		text.slice(0, MAX_SCAN_INPUT).replace(RESERVED, ""),
+		text.slice(0, MAX_SCAN_INPUT).replaceAll(RESERVED, ""),
 	);
 	return masked.replaceAll(MASK, "[redacted]").slice(0, MAX_OUTPUT);
 }

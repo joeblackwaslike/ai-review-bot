@@ -107,7 +107,9 @@ export function watchToolOpener(
 				if (inFlight.size === 0) return;
 				let timer: NodeJS.Timeout | undefined;
 				const timedOut = new Promise<"timeout">((resolve) => {
-					timer = setTimeout(() => resolve("timeout"), timeoutMs);
+					timer = setTimeout(() => {
+						resolve("timeout");
+					}, timeoutMs);
 				});
 				const result = await Promise.race([
 					Promise.allSettled([...inFlight]),

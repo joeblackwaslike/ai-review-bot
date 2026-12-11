@@ -65,7 +65,7 @@ function claimTarget(to: Run, built: Built): void {
 
 function interior(line: string): string {
 	const text = line.trim();
-	return /["'`/]/.test(text) ? text : text.replace(/\s+/g, " ");
+	return /["'`/]/.test(text) ? text : text.replaceAll(/\s+/g, " ");
 }
 
 function sameText(from: Run, to: Run, built: Built): boolean {

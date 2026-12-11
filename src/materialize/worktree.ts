@@ -36,9 +36,9 @@ async function exists(path: string): Promise<boolean> {
 	try {
 		await stat(path);
 		return true;
-	} catch (err) {
-		if (isErrno(err, "ENOENT")) return false;
-		throw err;
+	} catch (error) {
+		if (isErrno(error, "ENOENT")) return false;
+		throw error;
 	}
 }
 
@@ -46,9 +46,9 @@ async function listIndexes(ctx: CacheContext): Promise<number[]> {
 	let entries: string[];
 	try {
 		entries = await readdir(dirname(ctx.layout.wtDir(ctx.repoId, 1)));
-	} catch (err) {
-		if (isErrno(err, "ENOENT")) return [];
-		throw err;
+	} catch (error) {
+		if (isErrno(error, "ENOENT")) return [];
+		throw error;
 	}
 	return entries
 		.map((name) => WT_NAME_RE.exec(name))
@@ -65,9 +65,9 @@ async function readMeta(
 	let raw: string;
 	try {
 		raw = await readFile(ctx.layout.wtMeta(ctx.repoId, n), "utf8");
-	} catch (err) {
-		if (isErrno(err, "ENOENT")) return null;
-		throw err;
+	} catch (error) {
+		if (isErrno(error, "ENOENT")) return null;
+		throw error;
 	}
 	let parsed: unknown;
 	try {
@@ -101,9 +101,9 @@ async function writeMeta(
 	try {
 		await writeFile(tmp, JSON.stringify(meta));
 		await rename(tmp, path);
-	} catch (err) {
+	} catch (error) {
 		await rm(tmp, { force: true }).catch(() => {});
-		throw err;
+		throw error;
 	}
 }
 
@@ -113,8 +113,8 @@ async function discardWorktree(ctx: CacheContext, n: number): Promise<void> {
 	const path = layout.wtDir(repoId, n);
 	try {
 		await runGit(["worktree", "remove", "--force", path], { gitDir, env });
-	} catch (err) {
-		if (!(err instanceof GitError)) throw err;
+	} catch (error) {
+		if (!(error instanceof GitError)) throw error;
 	}
 	await rm(path, { recursive: true, force: true });
 	await rm(layout.wtReady(repoId, n), { force: true });
@@ -144,9 +144,9 @@ async function buildWorktree(
 		});
 		await runGit(["checkout", "--detach", sha], { cwd: path, env });
 		await writeFile(layout.wtReady(repoId, n), "");
-	} catch (err) {
+	} catch (error) {
 		await discardWorktree(ctx, n).catch(() => {});
-		throw err;
+		throw error;
 	}
 	return { n, path };
 }
@@ -177,9 +177,9 @@ async function releaseAfter<T>(
 	let result: T;
 	try {
 		result = await fn();
-	} catch (err) {
+	} catch (error) {
 		await handle.release().catch(() => {});
-		throw err;
+		throw error;
 	}
 	await handle.release();
 	return result;
@@ -253,9 +253,9 @@ export async function leaseWorktree(
 					pooled--;
 					await discardWorktree(ctx, n);
 				}
-			} catch (err) {
+			} catch (error) {
 				await handle.release().catch(() => {});
-				throw err;
+				throw error;
 			}
 			if (ready) {
 				return {
@@ -273,9 +273,9 @@ export async function leaseWorktree(
 		try {
 			const wt = await buildWorktree(ctx, n, await defaultBranchSha(ctx));
 			return { ...wt, release: () => handle.release() };
-		} catch (err) {
+		} catch (error) {
 			await handle.release().catch(() => {});
-			throw err;
+			throw error;
 		}
 	});
 }
@@ -352,10 +352,10 @@ export async function updateWorktree(
 			env,
 		});
 		if (a.untrusted) await sanitizeUntrusted(wt.path);
-	} catch (err) {
-		if (err instanceof GitError)
-			return { status: "worktree_broken", error: err };
-		throw err;
+	} catch (error) {
+		if (error instanceof GitError)
+			return { status: "worktree_broken", error: error };
+		throw error;
 	}
 	await writeMeta(ctx, wt.n, {
 		lastPr: a.prNumber,

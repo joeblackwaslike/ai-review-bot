@@ -93,13 +93,13 @@ export function modelCall(
 					fileText,
 				}),
 			})
-			.catch((err: unknown): never => {
-				const failed = usageFromError(err);
-				if (!failed) throw err;
+			.catch((error: unknown): never => {
+				const failed = usageFromError(error);
+				if (!failed) throw error;
 				throw new PaidCallError(
-					err instanceof Error ? err.message : String(err),
+					error instanceof Error ? error.message : String(error),
 					deps.costOf(failed, judge.model) ?? 0,
-					{ cause: err },
+					{ cause: error },
 				);
 			});
 		const costUsd =

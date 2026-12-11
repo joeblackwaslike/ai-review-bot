@@ -36,15 +36,17 @@ export async function loadLedgerFile(path: string): Promise<Ledger> {
 	let raw: string;
 	try {
 		raw = await readFile(path, "utf8");
-	} catch (err) {
-		if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
-		throw err;
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+		throw error;
 	}
 	let parsed: unknown;
 	try {
 		parsed = JSON.parse(raw);
-	} catch (err) {
-		throw new Error(`Malformed ledger file ${path}: ${(err as Error).message}`);
+	} catch (error) {
+		throw new Error(
+			`Malformed ledger file ${path}: ${(error as Error).message}`,
+		);
 	}
 	if (!Array.isArray(parsed) || !parsed.every(isEntry)) {
 		throw new Error(

@@ -426,17 +426,17 @@ export async function cmdAudit(args: string[]): Promise<void> {
 		try {
 			getConfig({ requireWebhookSecret: false });
 			getOpenAIAppConfig({ requireWebhookSecret: false });
-		} catch (err) {
+		} catch (error) {
 			// String(err) collapses a plain-object throw to "[object Object]"
 			// (and throws outright for a null-prototype one) — inspect() keeps
 			// whatever detail the thrown value actually carries. Strings pass
 			// through unchanged rather than getting quote-wrapped by inspect().
 			fatal(
-				err instanceof Error
-					? err.message
-					: typeof err === "string"
-						? err
-						: inspect(err, { customInspect: false }),
+				error instanceof Error
+					? error.message
+					: typeof error === "string"
+						? error
+						: inspect(error, { customInspect: false }),
 			);
 		}
 	}
@@ -484,14 +484,14 @@ async function cmdReady(args: string[]): Promise<void> {
 				await readFile(".ai-review/audit-anthropic.json", "utf-8"),
 			);
 			pr = meta?.meta?.pr;
-		} catch (err) {
-			if (err instanceof SyntaxError)
+		} catch (error) {
+			if (error instanceof SyntaxError)
 				fatal(
 					"audit file .ai-review/audit-anthropic.json is corrupt: could not parse JSON",
 				);
 			// File absent (ENOENT) → fall through to the "no PR" fatal below.
 			// Any other error (e.g. EACCES) is unexpected — rethrow.
-			if ((err as { code?: string }).code !== "ENOENT") throw err;
+			if ((error as { code?: string }).code !== "ENOENT") throw error;
 		}
 	}
 	if (!pr)
@@ -526,10 +526,10 @@ async function startToolBackend(): Promise<LocalBackend | null> {
 			home: join(homedir(), ".ai-review", "materialize-home"),
 			gitCredentials: true,
 		});
-	} catch (err) {
+	} catch (error) {
 		console.error(
 			"reviewer tools unavailable for this watch; reviewing from the diff",
-			err,
+			error,
 		);
 		return null;
 	}
@@ -562,13 +562,13 @@ async function startWatchCredentials(
 			`git credentials for ${owner}/${repo} come from the ${target.reviewer} installation`,
 		);
 		return server;
-	} catch (err) {
+	} catch (error) {
 		console.error(
 			"git credentials unavailable for this watch; private repositories will be reviewed from the diff",
 			{
 				repo: `${owner}/${repo}`,
 				installationId: target.installationId,
-				reason: err instanceof Error ? err.message : String(err),
+				reason: error instanceof Error ? error.message : String(error),
 			},
 		);
 		return null;
@@ -668,9 +668,13 @@ export async function cmdWatch(args: string[]): Promise<void> {
 		stopping = true;
 		void Promise.resolve()
 			.then(() => credentials?.close())
-			.catch((err) => console.error("credential server close failed", err))
+			.catch((error) => {
+				console.error("credential server close failed", error);
+			})
 			.then(() => backend?.stop())
-			.catch((err) => console.error("backend stop failed", err))
+			.catch((error) => {
+				console.error("backend stop failed", error);
+			})
 			.finally(() => process.exit(signal === "SIGINT" ? 130 : 143));
 	};
 	if (backend) {
@@ -704,15 +708,15 @@ export async function cmdWatch(args: string[]): Promise<void> {
 	} finally {
 		process.off("SIGINT", stopOnSignal);
 		process.off("SIGTERM", stopOnSignal);
-		await opener
-			?.drain()
-			.catch((err) => console.error("tool opener drain failed", err));
-		await credentials
-			?.close()
-			.catch((err) => console.error("credential server close failed", err));
-		await backend
-			?.stop()
-			.catch((err) => console.error("backend stop failed", err));
+		await opener?.drain().catch((error) => {
+			console.error("tool opener drain failed", error);
+		});
+		await credentials?.close().catch((error) => {
+			console.error("credential server close failed", error);
+		});
+		await backend?.stop().catch((error) => {
+			console.error("backend stop failed", error);
+		});
 	}
 
 	console.log(`Stopped: ${result.reason} after ${result.cycles} cycle(s).`);
@@ -961,11 +965,14 @@ async function cmdClassify(args: string[]): Promise<void> {
 	// Same auth posture as `ai-review review`: an explicit OAuth token or the
 	// logged-in `claude` subscription first, else the API key. Local CLI
 	// only — never reachable from a webhook path (see src/auth.ts).
-	const auth = await resolveAnthropicAuth().catch((err: unknown) => {
+	const auth = await resolveAnthropicAuth().catch((error: unknown) => {
 		// Falling back to ambient credentials is intended, but a network or
 		// keychain failure should not look like "no subscription configured".
 		console.error("classify: auth resolution failed; using ambient config", {
-			error: err instanceof Error ? `${err.name}: ${err.message}` : String(err),
+			error:
+				error instanceof Error
+					? `${error.name}: ${error.message}`
+					: String(error),
 		});
 		return undefined;
 	});
@@ -1041,10 +1048,10 @@ async function cmdSkillOutcomes(args: string[]): Promise<void> {
 	const octokit = new Octokit({ auth: token });
 
 	const all = (
-		await listLiveCatalog(getDb()).catch((err: unknown) => {
+		await listLiveCatalog(getDb()).catch((error: unknown) => {
 			fatal(
 				`could not read the corpus (is DATABASE_URL set?): ${
-					err instanceof Error ? err.message : String(err)
+					error instanceof Error ? error.message : String(error)
 				}`,
 			);
 		})
@@ -1107,13 +1114,15 @@ async function cmdTrends(args: string[]): Promise<void> {
 		else fatal(`Unexpected argument: ${a}`);
 	}
 
-	const outcomes = await listFindingOutcomes(getDb()).catch((err: unknown) => {
-		fatal(
-			`could not read the corpus (is DATABASE_URL set?): ${
-				err instanceof Error ? err.message : String(err)
-			}`,
-		);
-	});
+	const outcomes = await listFindingOutcomes(getDb()).catch(
+		(error: unknown) => {
+			fatal(
+				`could not read the corpus (is DATABASE_URL set?): ${
+					error instanceof Error ? error.message : String(error)
+				}`,
+			);
+		},
+	);
 	const severity = computeSeverityReliability(outcomes);
 	const duplicates = detectDuplicateClusters(outcomes);
 	const skills = computeSkillSignals(outcomes);
@@ -1166,13 +1175,15 @@ async function cmdPropose(args: string[]): Promise<void> {
 	const [owner, repo] = slug.split("/");
 	if (!owner || !repo) fatal("--repo must be <owner>/<name>");
 
-	const outcomes = await listFindingOutcomes(getDb()).catch((err: unknown) => {
-		fatal(
-			`could not read the corpus (is DATABASE_URL set?): ${
-				err instanceof Error ? err.message : String(err)
-			}`,
-		);
-	});
+	const outcomes = await listFindingOutcomes(getDb()).catch(
+		(error: unknown) => {
+			fatal(
+				`could not read the corpus (is DATABASE_URL set?): ${
+					error instanceof Error ? error.message : String(error)
+				}`,
+			);
+		},
+	);
 
 	// One parser for both the CLI and the cron: raw Number() yields NaN on a
 	// typo'd threshold, and a NaN comparison is always false — detection would
@@ -1276,21 +1287,21 @@ export function readHiddenLine(promptText: string): Promise<string> {
 		const wasRaw = stdin.isRaw ?? false;
 		try {
 			stdin.setRawMode(true);
-		} catch (err) {
-			reject(err instanceof Error ? err : new Error(String(err)));
+		} catch (error) {
+			reject(error instanceof Error ? error : new Error(String(error)));
 			return;
 		}
 		try {
 			stdin.resume();
 			stdin.setEncoding("utf-8");
-		} catch (err) {
+		} catch (error) {
 			// Neither call is expected to throw in practice, but if one did, the
 			// event listeners below aren't attached yet — `cleanup()` (which
 			// removes them) can't run this early, so restore raw mode directly
 			// here instead of leaving the terminal stuck in raw mode.
 			stdin.setRawMode?.(wasRaw);
 			stdin.pause();
-			reject(err instanceof Error ? err : new Error(String(err)));
+			reject(error instanceof Error ? error : new Error(String(error)));
 			return;
 		}
 
@@ -1350,7 +1361,9 @@ export function readHiddenLine(promptText: string): Promise<string> {
 			process.stdout.write("\n");
 			settleResolve(value);
 		};
-		const onError = (err: Error) => settleReject(err);
+		const onError = (err: Error) => {
+			settleReject(err);
+		};
 		stdin.on("data", onData);
 		stdin.once("end", onEnd);
 		stdin.once("error", onError);
@@ -1549,7 +1562,9 @@ async function cmdVerifierSpike(args: string[]): Promise<void> {
 		cacheDir:
 			process.env.AI_REVIEW_VERIFIER_SPIKE_DIR ??
 			join(homedir(), ".ai-review", "verifier-spike"),
-		out: (line) => console.log(line),
+		out: (line) => {
+			console.log(line);
+		},
 		fetchFile: async (ref) => {
 			const token = process.env.GITHUB_TOKEN;
 			if (!token) fatal("GITHUB_TOKEN is required to read each finding's file");
@@ -1565,9 +1580,9 @@ async function cmdVerifierSpike(args: string[]): Promise<void> {
 					},
 				);
 				return typeof res.data === "string" ? res.data : null;
-			} catch (err) {
-				if ((err as { status?: number }).status === 404) return null;
-				throw err;
+			} catch (error) {
+				if ((error as { status?: number }).status === 404) return null;
+				throw error;
 			}
 		},
 		call: modelCall(),
@@ -1649,18 +1664,18 @@ function isCliEntrypoint(): boolean {
 	if (!invoked) return false;
 	try {
 		return realpathSync(invoked) === fileURLToPath(new URL(import.meta.url));
-	} catch (err) {
+	} catch (error) {
 		// A missing symlink target (ENOENT) is the one case worth staying
 		// quiet about — it's indistinguishable from "not the entrypoint" from
 		// here. Anything else (EPERM, EIO, a malformed import.meta.url) means
 		// the CLI is about to silently no-op with zero output, which is worse
 		// than the unguarded behavior this check replaced — log it so that's
 		// visible instead of a mysterious empty invocation.
-		const code = (err as NodeJS.ErrnoException)?.code;
+		const code = (error as NodeJS.ErrnoException)?.code;
 		if (code !== "ENOENT") {
 			console.error(
 				"[cli] isCliEntrypoint: could not resolve invocation path",
-				err,
+				error,
 			);
 		}
 		return false;
@@ -1668,8 +1683,8 @@ function isCliEntrypoint(): boolean {
 }
 
 if (isCliEntrypoint()) {
-	main().catch((err: unknown) => {
-		console.error("Fatal:", err instanceof Error ? err.message : err);
+	main().catch((error: unknown) => {
+		console.error("Fatal:", error instanceof Error ? error.message : error);
 		process.exit(1);
 	});
 }

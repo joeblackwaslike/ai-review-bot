@@ -72,8 +72,8 @@ export async function runCiResults(
 		const page = await github.checkRuns(headSha);
 		raw = page.runs;
 		total = page.total;
-	} catch (err) {
-		report?.(describePortError(err));
+	} catch (error) {
+		report?.(describePortError(error));
 		return unavailable();
 	}
 	const sorted = [...raw].sort((a, b) => runRank(a) - runRank(b));
@@ -106,8 +106,8 @@ export async function runCiResults(
 					full: page.full,
 					omitted: false,
 				});
-			} catch (err) {
-				report?.(describePortError(err));
+			} catch (error) {
+				report?.(describePortError(error));
 				fetched.push({ ...entry, failed: true, omitted: false });
 			}
 		}

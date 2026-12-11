@@ -90,7 +90,11 @@ export function createPostDeps(options: PostDepsOptions): PostDeps {
 			return data;
 		},
 		clock: options.clock ?? Date.now,
-		emit: options.emit ?? ((event) => console.log("sandbox post event", event)),
+		emit:
+			options.emit ??
+			((event) => {
+				console.log("sandbox post event", event);
+			}),
 		scheduleRescan: options.scheduleRescan,
 	};
 }

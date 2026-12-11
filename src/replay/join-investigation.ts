@@ -130,10 +130,10 @@ export async function investigateJoin(
 			let reason: string;
 			try {
 				({ verdict, reason } = await judge({ candidate, claim, evidence }));
-			} catch (err) {
+			} catch (error) {
 				errors++;
 				verdict = "unclear";
-				reason = `judge error: ${err instanceof Error ? err.message : String(err)}`;
+				reason = `judge error: ${error instanceof Error ? error.message : String(error)}`;
 			}
 			pairs.push({
 				candidate,

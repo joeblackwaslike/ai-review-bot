@@ -127,7 +127,7 @@ export function toRecord(
 }
 
 const escapeJson = (json: string): string =>
-	json.replace(
+	json.replaceAll(
 		/[\s<>]/g,
 		(c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
 	);
@@ -286,7 +286,7 @@ export function logAgentRecords(
 			});
 		});
 		if (lines.length > 0) appendFileSync(logFilePath, `${lines.join("\n")}\n`);
-	} catch (err) {
-		console.error("agent log file write failed", err);
+	} catch (error) {
+		console.error("agent log file write failed", error);
 	}
 }

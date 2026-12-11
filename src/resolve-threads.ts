@@ -159,11 +159,11 @@ export async function resolveStaleThreads(
 		try {
 			await octokit.graphql(RESOLVE_MUTATION, { threadId: thread.id });
 			count++;
-		} catch (err) {
+		} catch (error) {
 			console.error("failed to resolve thread", {
 				threadId: thread.id,
 				path: thread.path,
-				err,
+				err: error,
 			});
 		}
 	}

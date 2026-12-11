@@ -21,7 +21,7 @@ export function sanitizeConfigError(error: unknown): string {
 		.replace(/\b(got\s+)"[\s\S]*$/, '$1"[redacted]"')
 		.replace(/\b(value\s+)"[\s\S]*$/, '$1"[redacted]"');
 	const withoutValues = redacted.split(/[\r\n\u2028\u2029]/)[0] ?? "";
-	const withoutPaths = withoutValues.replace(
+	const withoutPaths = withoutValues.replaceAll(
 		/(^|[\s"'(=:])\/[^\s"']+/g,
 		(match, boundary: string) => {
 			const path = match.slice(boundary.length);

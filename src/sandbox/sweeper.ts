@@ -93,7 +93,9 @@ class SweepTimeoutError extends Error {
 async function withTimeout<T>(work: Promise<T>, ms: number): Promise<T> {
 	let timer: NodeJS.Timeout | undefined;
 	const timeout = new Promise<never>((_, reject) => {
-		timer = setTimeout(() => reject(new SweepTimeoutError(ms)), ms);
+		timer = setTimeout(() => {
+			reject(new SweepTimeoutError(ms));
+		}, ms);
 	});
 	try {
 		return await Promise.race([work, timeout]);
@@ -326,7 +328,7 @@ export async function sweep(deps: SweepDeps): Promise<SweepResult> {
 	};
 	const errorText = (error: unknown) =>
 		sanitizeLaunchText(error instanceof Error ? error.message : String(error))
-			.replace(/\s+/g, " ")
+			.replaceAll(/\s+/g, " ")
 			.slice(0, MAX_MESSAGE_CHARS);
 	const report = async (sandbox: string, error: unknown) => {
 		const errorName = error instanceof Error ? error.name : "Error";
@@ -437,11 +439,11 @@ export async function sweepRequest(opts: {
 	try {
 		const result = await sweep(opts.buildDeps());
 		return { status: result.failed.length > 0 ? 500 : 200, body: result };
-	} catch (err) {
+	} catch (error) {
 		console.error("sandbox reaper: sweep failed", {
-			error: err instanceof Error ? err.name : "Error",
+			error: error instanceof Error ? error.name : "Error",
 			message: sanitizeLaunchText(
-				err instanceof Error ? err.message : String(err),
+				error instanceof Error ? error.message : String(error),
 			).slice(0, MAX_MESSAGE_CHARS),
 		});
 		return { status: 500, body: { error: "sweep failed" } };

@@ -29,8 +29,8 @@ const NUMBER = /(?<![A-Za-z0-9_$.])\d+(?:\.\d+)?(?![A-Za-z0-9_$])/g;
 const spellOutNegation = (title: string): string =>
 	title
 		.toLowerCase()
-		.replace(/\bcannot\b/g, " not ")
-		.replace(/\b(\w+)n't\b/g, "$1 not");
+		.replaceAll(/\bcannot\b/g, " not ")
+		.replaceAll(/\b(\w+)n't\b/g, "$1 not");
 
 /**
  * Same path, same title words, same named identifiers, same negation and same numbers give the
@@ -45,7 +45,7 @@ export function claimKey(c: { path: string | null; title: string }): string {
 	const numbers = [...(title.match(NUMBER) ?? [])].sort();
 	const raw =
 		tokens.length === 0 && identifiers.length === 0
-			? title.replace(/\s+/g, " ").trim()
+			? title.replaceAll(/\s+/g, " ").trim()
 			: null;
 	return sha256(
 		JSON.stringify([c.path, tokens, identifiers, negated, numbers, raw]),

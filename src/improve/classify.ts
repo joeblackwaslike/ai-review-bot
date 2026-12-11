@@ -205,7 +205,7 @@ export async function classifyBundles(
 				...reasoningCallOptions(selection),
 			});
 			resolved.push(...mapClassifierOutput(batch, object, selection.model));
-		} catch (err) {
+		} catch (error) {
 			// Deliberately broad: any throw here — provider error, schema mismatch,
 			// or a genuine bug in this file — must not abandon the remaining
 			// batches. It is counted rather than only logged so a run that
@@ -216,7 +216,9 @@ export async function classifyBundles(
 				batchStart: i,
 				size: batch.length,
 				error:
-					err instanceof Error ? `${err.name}: ${err.message}` : String(err),
+					error instanceof Error
+						? `${error.name}: ${error.message}`
+						: String(error),
 			});
 		}
 	}

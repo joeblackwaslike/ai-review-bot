@@ -37,17 +37,17 @@ export function createGitRunner(options: GitRunnerOptions): GitRunner {
 					killSignal: "SIGKILL",
 				});
 				return stdout;
-			} catch (err) {
-				const failure = err as NodeJS.ErrnoException & {
+			} catch (error) {
+				const failure = error as NodeJS.ErrnoException & {
 					killed?: boolean;
 					stdout?: string;
 				};
-				if (callOptions?.signal?.aborted) throw err;
+				if (callOptions?.signal?.aborted) throw error;
 				const capped = failure.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER";
 				if (capped || failure.killed === true) {
 					return `${failure.stdout ?? ""}${TRUNCATED_MARK}`;
 				}
-				throw err;
+				throw error;
 			}
 		},
 	};

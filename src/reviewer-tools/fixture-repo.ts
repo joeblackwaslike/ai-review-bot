@@ -85,8 +85,8 @@ export async function makeFixtureRepo(
 		await git(dir, "commit", "-q", "--allow-empty", "-m", "head");
 		const headSha = await git(dir, "rev-parse", "HEAD");
 		return { dir, baseSha, headSha };
-	} catch (err) {
+	} catch (error) {
 		await rm(dir, { recursive: true, force: true });
-		throw err;
+		throw error;
 	}
 }

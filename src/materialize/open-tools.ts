@@ -28,8 +28,8 @@ function notOpened(pr: ToolPr, reason: string): null {
 }
 
 const releaseQuietly = (wt: { release(): Promise<void> }) =>
-	wt.release().catch((err) => {
-		console.error("worktree lease release failed", err);
+	wt.release().catch((error) => {
+		console.error("worktree lease release failed", error);
 	});
 
 /**
@@ -91,9 +91,9 @@ export async function openToolsForPr(
 		session = extras
 			? toolEnvForCheckout(checkout, files, undefined, extras)
 			: toolEnvForCheckout(checkout, files);
-	} catch (err) {
+	} catch (error) {
 		await releaseQuietly(wt);
-		throw err;
+		throw error;
 	}
 	return {
 		env: session.env,

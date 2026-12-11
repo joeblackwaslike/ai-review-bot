@@ -176,15 +176,15 @@ export async function readFile(
 				}
 			}
 		}
-	} catch (err) {
-		if (env.signal?.aborted) throw err;
-		if ((err as { killed?: unknown } | null)?.killed === true) {
+	} catch (error) {
+		if (env.signal?.aborted) throw error;
+		if ((error as { killed?: unknown } | null)?.killed === true) {
 			return { error: "timeout", message: "reading the file timed out" };
 		}
 		return {
 			error: "tool_failed",
 			message: "reading the file failed",
-			detail: err instanceof Error ? err.message : String(err),
+			detail: error instanceof Error ? error.message : String(error),
 		};
 	}
 	if (blob.kind !== "text") return fileError(blob);

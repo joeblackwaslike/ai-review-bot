@@ -67,11 +67,11 @@ async function loadCache(file: string): Promise<{
 	let raw: string;
 	try {
 		raw = await readFile(file, "utf8");
-	} catch (err) {
-		if ((err as NodeJS.ErrnoException).code === "ENOENT")
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT")
 			return { cache, endsMidLine: false };
 		throw new Error(
-			`could not read the verdict cache ${file}: ${err instanceof Error ? err.message : String(err)}`,
+			`could not read the verdict cache ${file}: ${error instanceof Error ? error.message : String(error)}`,
 		);
 	}
 	for (const line of raw.split("\n")) {
@@ -103,9 +103,9 @@ export async function runSpike(o: RunOptions): Promise<RunSummary> {
 	if (endsMidLine) {
 		try {
 			await appendFile(cacheFile, "\n");
-		} catch (err) {
+		} catch (error) {
 			console.warn(
-				`could not repair the end of the verdict cache ${cacheFile}: ${err instanceof Error ? err.message : String(err)}`,
+				`could not repair the end of the verdict cache ${cacheFile}: ${error instanceof Error ? error.message : String(error)}`,
 			);
 		}
 	}
@@ -141,9 +141,9 @@ export async function runSpike(o: RunOptions): Promise<RunSummary> {
 				let fileError: unknown;
 				try {
 					fileText = await file;
-				} catch (err) {
+				} catch (error) {
 					fileText = null;
-					fileError = err;
+					fileError = error;
 				}
 				if (fileText === null) {
 					outcome = {
@@ -159,12 +159,12 @@ export async function runSpike(o: RunOptions): Promise<RunSummary> {
 						outcome = { kind: "verdict", ...r };
 						spentUsd += r.costUsd;
 						cache.set(key, outcome);
-					} catch (err) {
-						const paid = err instanceof PaidCallError ? err.costUsd : 0;
+					} catch (error) {
+						const paid = error instanceof PaidCallError ? error.costUsd : 0;
 						spentUsd += paid;
 						outcome = {
 							kind: "unverified",
-							why: `call failed: ${err instanceof Error ? err.message : String(err)}`,
+							why: `call failed: ${error instanceof Error ? error.message : String(error)}`,
 							costUsd: paid,
 						};
 					}
@@ -174,9 +174,9 @@ export async function runSpike(o: RunOptions): Promise<RunSummary> {
 								cacheFile,
 								`${JSON.stringify({ key, outcome })}\n`,
 							);
-						} catch (err) {
+						} catch (error) {
 							console.warn(
-								`could not write the verdict cache ${cacheFile}; this verdict is kept for the run but a rerun will pay for it again: ${err instanceof Error ? err.message : String(err)}`,
+								`could not write the verdict cache ${cacheFile}; this verdict is kept for the run but a rerun will pay for it again: ${error instanceof Error ? error.message : String(error)}`,
 							);
 						}
 					}

@@ -51,7 +51,7 @@ export function copyEligible(
 	if (COPY_BANNED.test(text)) return false;
 	return text.split("\n").every((row) => {
 		if (row.startsWith("@@")) return true;
-		const bare = row.slice(1).replace(/\\['"]/g, "");
+		const bare = row.slice(1).replaceAll(/\\['"]/g, "");
 		return quotes(bare, "'") % 2 === 0 && quotes(bare, '"') % 2 === 0;
 	});
 }

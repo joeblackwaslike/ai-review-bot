@@ -235,10 +235,10 @@ export async function runAdjudication(run: AdjudicationRun): Promise<number> {
 				).selection.model,
 				note: "routed from the round's compare files",
 			});
-		} catch (err) {
+		} catch (error) {
 			unavailable.set(
 				round.index,
-				err instanceof Error ? err.message : String(err),
+				error instanceof Error ? error.message : String(error),
 			);
 		}
 	}
@@ -457,16 +457,18 @@ export async function runAdjudication(run: AdjudicationRun): Promise<number> {
 		}
 		if (counts.singleFamily > 0 && !run.quiet) out(SINGLE_FAMILY_NOTE);
 		return 0;
-	} catch (err) {
+	} catch (error) {
 		reportSpend();
-		if (err instanceof JudgeUnavailableError) {
-			out(run.quiet ? QUIET_UNAVAILABLE : `judge unavailable: ${err.message}`);
+		if (error instanceof JudgeUnavailableError) {
+			out(
+				run.quiet ? QUIET_UNAVAILABLE : `judge unavailable: ${error.message}`,
+			);
 			return 1;
 		}
 		out(
 			run.quiet
 				? "adjudication failed"
-				: `adjudication failed: ${err instanceof Error ? err.message : String(err)}`,
+				: `adjudication failed: ${error instanceof Error ? error.message : String(error)}`,
 		);
 		return 1;
 	}

@@ -66,7 +66,7 @@ function unfenceOnce(text: string): string {
 
 /** Replaces `suggestion` in the info string of any fence, so no Commit suggestion button can render. Run it last: earlier rewrites can assemble a fence. */
 export function defangSuggestionFences(text: string): string {
-	return text.replace(SUGGESTION_FENCE, "$1text");
+	return text.replaceAll(SUGGESTION_FENCE, "$1text");
 }
 
 /** Longest text `sanitizeText` returns, before the escaping it applies. */
@@ -89,24 +89,24 @@ export function sanitizeText(text: string): string {
 		neutralizeEvidenceMarkup(
 			text
 				.slice(0, MAX_SANITIZED_INPUT)
-				.replace(/\p{Cs}/gu, "")
+				.replaceAll(/\p{Cs}/gu, "")
 				.normalize("NFKC")
-				.replace(/\p{Cf}/gu, "")
-				.replace(CONTROLS, "")
-				.replace(INVISIBLES, "")
-				.replace(HTML_COMMENT, "")
-				.replace(REFERENCE_DEFINITION, "")
-				.replace(SUGGESTION_FENCE, "$1text"),
+				.replaceAll(/\p{Cf}/gu, "")
+				.replaceAll(CONTROLS, "")
+				.replaceAll(INVISIBLES, "")
+				.replaceAll(HTML_COMMENT, "")
+				.replaceAll(REFERENCE_DEFINITION, "")
+				.replaceAll(SUGGESTION_FENCE, "$1text"),
 		),
 	);
 	return defangSuggestionFences(
 		unfenced
-			.replace(MENTION, "@\u200b")
-			.replace(ISSUE_NUMBER, "#\u200b")
-			.replace(GH_REFERENCE, (m) => `${m}\u200b`)
-			.replace(HEX_SHA, (m) => m.replace(/.{6}/g, "$&\u200b"))
-			.replace(REFERENCE_IMAGE, "!\u200b")
-			.replace(
+			.replaceAll(MENTION, "@\u200b")
+			.replaceAll(ISSUE_NUMBER, "#\u200b")
+			.replaceAll(GH_REFERENCE, (m) => `${m}\u200b`)
+			.replaceAll(HEX_SHA, (m) => m.replaceAll(/.{6}/g, "$&\u200b"))
+			.replaceAll(REFERENCE_IMAGE, "!\u200b")
+			.replaceAll(
 				BRACKET_RUN,
 				(_, slashes: string, bracket: string) =>
 					`${slashes}${slashes}\\${bracket}`,

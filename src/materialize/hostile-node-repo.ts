@@ -284,7 +284,7 @@ export async function pointLockfileAtCanary(
 	const text = await readFile(path, "utf8");
 	await writeFile(
 		path,
-		text.replace(
+		text.replaceAll(
 			/resolution: \{integrity: ([^,}]+)\}/g,
 			(_, integrity: string) =>
 				`resolution: {integrity: ${integrity}, tarball: ${canaryUrl}/locked.tgz}`,

@@ -172,7 +172,7 @@ function unquote(args: string): string {
 	) {
 		return args;
 	}
-	return args.slice(1, -1).replace(/\\(["'\\])/g, "$1");
+	return args.slice(1, -1).replaceAll(/\\(["'\\])/g, "$1");
 }
 
 function samePath(a: string, b: string): boolean {

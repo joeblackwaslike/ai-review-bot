@@ -12,7 +12,7 @@ const ADVISORY_LINE = /^<!--\s*ai-review:advisory\s*-->$/;
 const hash = (text: string) =>
 	createHash("sha256").update(text).digest("hex").slice(0, HASH_CHARS);
 
-const stripWhitespace = (text: string) => text.replace(/\s+/g, "");
+const stripWhitespace = (text: string) => text.replaceAll(/\s+/g, "");
 
 const MAX_WINDOW_LINES = 20;
 const MAX_CACHED_PATCHES = 16;
@@ -163,7 +163,7 @@ export function stripFpMarkers(text: string): string {
 export function stripForgedMarkers(text: string): string {
 	let current = text;
 	for (;;) {
-		const next = current.replace(/<!--\s*ai-review:[\w-]+.*?-->/gs, "");
+		const next = current.replaceAll(/<!--\s*ai-review:[\w-]+.*?-->/gs, "");
 		if (next === current) return current;
 		current = next;
 	}

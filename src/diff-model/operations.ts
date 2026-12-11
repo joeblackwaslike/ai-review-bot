@@ -82,7 +82,7 @@ function parseHunks(patch: string | undefined): HunkLines[] {
 function sortedList(list: string): string {
 	return list
 		.split(",")
-		.map((name) => name.trim().replace(/\s+/g, " "))
+		.map((name) => name.trim().replaceAll(/\s+/g, " "))
 		.filter(Boolean)
 		.sort()
 		.join(",");
@@ -93,8 +93,8 @@ function tsImportKey(statement: string): string | null {
 	if (!from) return null;
 	const clause = (from[3] ?? "")
 		.replace(/\{([^}]*)\}/, (_, inner: string) => `{${sortedList(inner)}}`)
-		.replace(/\s+/g, " ")
-		.replace(/\s*,\s*/g, ",");
+		.replaceAll(/\s+/g, " ")
+		.replaceAll(/\s*,\s*/g, ",");
 	return `${from[1]}${from[2] ? " type" : ""} ${clause} from ${from[5]}`;
 }
 

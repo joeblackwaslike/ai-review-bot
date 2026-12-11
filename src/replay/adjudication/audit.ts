@@ -123,10 +123,10 @@ async function upgradeCachedRun(
 	let confirmations: AuditFinding[];
 	try {
 		confirmations = await second.run(input);
-	} catch (err) {
+	} catch (error) {
 		return {
 			...summarize(records, prior.unresolved, calls),
-			crossCheckFailed: err instanceof Error ? err.message : String(err),
+			crossCheckFailed: error instanceof Error ? error.message : String(error),
 		};
 	}
 	const kept: AuditRecord[] = [];
@@ -204,8 +204,8 @@ export async function auditFixture(opts: AuditOptions): Promise<AuditResult> {
 		calls[second.family]++;
 		try {
 			confirmations = await second.run(input);
-		} catch (err) {
-			crossCheckFailed = err instanceof Error ? err.message : String(err);
+		} catch (error) {
+			crossCheckFailed = error instanceof Error ? error.message : String(error);
 		}
 	}
 

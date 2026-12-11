@@ -47,12 +47,12 @@ const note = (text: string): RepoConfigResult => ({
 });
 
 function cleanNote(text: string): string {
-	return text.replace(/[^\w .,:()/-]/g, "?").slice(0, NOTE_LIMIT);
+	return text.replaceAll(/[^\w .,:()/-]/g, "?").slice(0, NOTE_LIMIT);
 }
 
 function safeToken(value: unknown): string {
 	return String(value)
-		.replace(/[^\w-]/g, (c) => (c === "." ? "_" : "?"))
+		.replaceAll(/[^\w-]/g, (c) => (c === "." ? "_" : "?"))
 		.slice(0, 120);
 }
 
@@ -213,14 +213,14 @@ export async function fetchRepoConfig(args: {
 				ref: validSha ? sha : branch,
 			});
 			result = interpret(data);
-		} catch (err) {
-			if ((err as { status?: number }).status !== 404) throw err;
+		} catch (error) {
+			if ((error as { status?: number }).status !== 404) throw error;
 			result = {};
 		}
 		await writeThrough(kv, key, result, { owner, repo });
 		return result;
-	} catch (err) {
-		const status = (err as { status?: unknown } | null)?.status;
+	} catch (error) {
+		const status = (error as { status?: unknown } | null)?.status;
 		console.warn("repo config fetch failed", {
 			owner,
 			repo,

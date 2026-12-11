@@ -33,11 +33,11 @@ export async function pollFeedbackRequest(opts: {
 				(opts.budgetMs === undefined ? undefined : Date.now() + opts.budgetMs),
 		});
 		return { status: 200, body: result };
-	} catch (err) {
-		console.error("feedback cron: poll failed", { err });
+	} catch (error) {
+		console.error("feedback cron: poll failed", { err: error });
 		return {
 			status: 500,
-			body: { error: "poll failed", message: String(err) },
+			body: { error: "poll failed", message: String(error) },
 		};
 	}
 }

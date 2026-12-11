@@ -14,7 +14,7 @@ export interface Reentry {
 	diffOnly(): Promise<boolean>;
 }
 
-const safe = (text: string) => text.replace(/[^A-Za-z0-9_-]/g, "-");
+const safe = (text: string) => text.replaceAll(/[^A-Za-z0-9_-]/g, "-");
 
 /** Delayed same-run messages. Each re-entry gets its own dedupe id, because
  * QStash would otherwise drop it as a duplicate of the original delivery. */

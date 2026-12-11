@@ -154,13 +154,13 @@ async function fetchCommitsSince(
 		cmp = await client.rest<ApiCompare>(
 			`${repoPath}/compare/${base}...${head}`,
 		);
-	} catch (err) {
+	} catch (error) {
 		if (
-			err instanceof GhHttpError &&
-			(err.status === 404 || err.status === 422)
+			error instanceof GhHttpError &&
+			(error.status === 404 || error.status === 422)
 		)
 			return miss;
-		throw err;
+		throw error;
 	}
 	const headCommit = cmp.commits.find((c) => c.sha.startsWith(head));
 	if (!headCommit)

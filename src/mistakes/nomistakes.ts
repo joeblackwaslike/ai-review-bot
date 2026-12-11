@@ -129,7 +129,11 @@ export function sqliteNoMistakesSource(opts: {
 	warn?: (msg: string) => void;
 }): NoMistakesSource {
 	const exec = opts.exec ?? defaultExec;
-	const warn = opts.warn ?? ((msg: string) => console.error(msg));
+	const warn =
+		opts.warn ??
+		((msg: string) => {
+			console.error(msg);
+		});
 	const query = (sql: string) =>
 		exec("sqlite3", ["-readonly", "-json", opts.dbPath, sql]);
 	return {

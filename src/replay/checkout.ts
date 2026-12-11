@@ -108,10 +108,10 @@ export async function listHeadTree(
 			},
 		);
 		return stdout.split("\0").filter(Boolean);
-	} catch (err) {
+	} catch (error) {
 		throw new Error(
-			`could not list ${owner}/${repo} at ${headSha}: ${err instanceof Error ? err.message : String(err)}`,
-			{ cause: err },
+			`could not list ${owner}/${repo} at ${headSha}: ${error instanceof Error ? error.message : String(error)}`,
+			{ cause: error },
 		);
 	}
 }
@@ -150,8 +150,8 @@ export async function withCheckout<T>(
 			);
 			await git(["clone", "--bare", url, bare]);
 		}
-	} catch (err) {
-		return { unavailable: true, reason: `clone failed: ${message(err)}` };
+	} catch (error) {
+		return { unavailable: true, reason: `clone failed: ${message(error)}` };
 	}
 
 	for (const [label, sha] of [
@@ -164,10 +164,10 @@ export async function withCheckout<T>(
 			try {
 				await git(["fetch", "origin", sha], bare);
 				await git(["cat-file", "-e", `${sha}^{commit}`], bare);
-			} catch (err) {
+			} catch (error) {
 				return {
 					unavailable: true,
-					reason: `${label} commit ${sha} not fetchable: ${message(err)}`,
+					reason: `${label} commit ${sha} not fetchable: ${message(error)}`,
 				};
 			}
 		}
@@ -179,8 +179,11 @@ export async function withCheckout<T>(
 		try {
 			await git(["worktree", "add", "--detach", tree, opts.headSha], bare);
 			await execFileAsync("chmod", ["-R", "a-w", tree]);
-		} catch (err) {
-			return { unavailable: true, reason: `worktree failed: ${message(err)}` };
+		} catch (error) {
+			return {
+				unavailable: true,
+				reason: `worktree failed: ${message(error)}`,
+			};
 		}
 		return await fn({
 			path: tree,

@@ -84,8 +84,10 @@ export async function triageReReview(
 			...reasoningCallOptions(selection),
 		});
 		return object;
-	} catch (err) {
-		console.error("triage call failed; failing safe to INCREMENTAL", { err });
+	} catch (error) {
+		console.error("triage call failed; failing safe to INCREMENTAL", {
+			err: error,
+		});
 		return FAIL_SAFE;
 	}
 }
@@ -196,9 +198,9 @@ export async function revalidateFindings(
 			...reasoningCallOptions(selection),
 		});
 		return [...moot, ...object.resolved];
-	} catch (err) {
+	} catch (error) {
 		console.error("revalidation call failed; resolving only moot findings", {
-			err,
+			err: error,
 		});
 		return moot;
 	}
@@ -274,14 +276,14 @@ export async function fetchDeltaMeta(
 	let compare: Awaited<ReturnType<typeof fetchCompareFiles>>;
 	try {
 		compare = await fetchCompareFiles(octokit, owner, repo, baseSha, headSha);
-	} catch (err) {
-		const status = (err as { status?: unknown } | null)?.status;
+	} catch (error) {
+		const status = (error as { status?: unknown } | null)?.status;
 		console.warn("compare request failed; delta unusable", {
 			owner,
 			repo,
 			basehead: `${baseSha}...${headSha}`,
 			...(typeof status === "number" ? { status } : {}),
-			reason: err instanceof Error ? err.message : String(err),
+			reason: error instanceof Error ? error.message : String(error),
 		});
 		return null;
 	}

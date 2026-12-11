@@ -31,12 +31,13 @@ function withTimeout<T>(
 ): Promise<T> {
 	let timer: NodeJS.Timeout | undefined;
 	const timeout = new Promise<never>((_, reject) => {
-		timer = setTimeout(
-			() => reject(new Error(`${what} timed out after ${ms}ms`)),
-			ms,
-		);
+		timer = setTimeout(() => {
+			reject(new Error(`${what} timed out after ${ms}ms`));
+		}, ms);
 	});
-	return Promise.race([work, timeout]).finally(() => clearTimeout(timer));
+	return Promise.race([work, timeout]).finally(() => {
+		clearTimeout(timer);
+	});
 }
 
 /** One poll pass: for each active comment, fetch reactions, append new verdict events, persist
@@ -101,12 +102,12 @@ export async function runFeedbackPoll(deps: PollDeps): Promise<{
 					RECORD_TIMEOUT_MS,
 					`comment ${record.commentId}`,
 				);
-			} catch (err) {
+			} catch (error) {
 				attempt.abandoned = true;
 				console.error("feedback poll: comment failed", {
 					commentId: record.commentId,
 					reviewer: record.reviewer,
-					err,
+					err: error,
 				});
 				await withTimeout(
 					markPolled(kv, record, record.lastSeenReactions, nowMs),

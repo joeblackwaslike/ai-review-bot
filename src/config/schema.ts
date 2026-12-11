@@ -399,8 +399,9 @@ export const ConfigSchema = z
 	})
 	.strict()
 	.superRefine((cfg, ctx) => {
-		const issue = (path: (string | number)[], message: string) =>
+		const issue = (path: (string | number)[], message: string) => {
 			ctx.addIssue({ code: "custom", path, message });
+		};
 
 		const bareIds = new Map<string, string>();
 		for (const key of Object.keys(cfg.models)) {

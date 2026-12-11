@@ -52,7 +52,9 @@ interface LogState {
 	eventKeys: Set<string>;
 }
 
-const warn = (msg: string) => console.error(`mistakes ingest: ${msg}`);
+const warn = (msg: string) => {
+	console.error(`mistakes ingest: ${msg}`);
+};
 
 const eventKey = (
 	e: Pick<

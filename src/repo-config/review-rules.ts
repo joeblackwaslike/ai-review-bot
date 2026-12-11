@@ -198,8 +198,8 @@ async function loadFile(
 					ref: validSha ? sha : branch,
 				});
 				outcome = interpret(data, maxBytes);
-			} catch (err) {
-				if ((err as { status?: number }).status !== 404) throw err;
+			} catch (error) {
+				if ((error as { status?: number }).status !== 404) throw error;
 				outcome = { kind: "missing" };
 			}
 			if (kv && key) {
@@ -225,8 +225,8 @@ async function loadFile(
 				truncated: false,
 			},
 		};
-	} catch (err) {
-		const status = (err as { status?: unknown } | null)?.status;
+	} catch (error) {
+		const status = (error as { status?: unknown } | null)?.status;
 		console.warn("review rules fetch failed", {
 			owner,
 			repo,
@@ -361,8 +361,8 @@ export async function fetchReviewRules(args: {
 			const { branch, sha } =
 				args.head ?? (await resolveDefaultBranchHead(octokit, owner, repo));
 			ctx = { octokit, owner, repo, kv, branch, sha };
-		} catch (err) {
-			const status = (err as { status?: unknown } | null)?.status;
+		} catch (error) {
+			const status = (error as { status?: unknown } | null)?.status;
 			console.warn("review rules fetch failed", {
 				owner,
 				repo,

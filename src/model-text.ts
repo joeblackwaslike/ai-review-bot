@@ -10,14 +10,14 @@ const BASELINE_SYNTAX =
  * space so they no longer match.
  */
 export function neutralizeModelText(text: string): string {
-	return stripForgedMarkers(text).replace(BASELINE_SYNTAX, "\u200b");
+	return stripForgedMarkers(text).replaceAll(BASELINE_SYNTAX, "\u200b");
 }
 
 /** A single-line model-written title: markers removed, whitespace collapsed and pipes replaced so it cannot add cells to a table row. */
 export function neutralizeModelTitle(title: string): string {
 	return stripForgedMarkers(title)
-		.replace(/\s+/g, " ")
-		.replace(/\|/g, "¦")
+		.replaceAll(/\s+/g, " ")
+		.replaceAll("|", "¦")
 		.trim();
 }
 

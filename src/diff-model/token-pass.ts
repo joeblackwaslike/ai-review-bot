@@ -86,7 +86,7 @@ export function extension(filename: string): string {
 }
 
 function nonSpace(text: string): number {
-	return text.replace(/\s/g, "").length;
+	return text.replaceAll(/\s/g, "").length;
 }
 
 function swapped(token: string): string {

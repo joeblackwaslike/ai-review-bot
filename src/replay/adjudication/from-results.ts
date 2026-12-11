@@ -60,9 +60,9 @@ export async function runResultsAdjudication(args: {
 	let loaded: ReturnType<typeof loadPlan>;
 	try {
 		loaded = loadPlan(args.planFile);
-	} catch (err) {
+	} catch (error) {
 		out(
-			`cannot load plan ${args.planFile}: ${err instanceof Error ? err.message : String(err)}`,
+			`cannot load plan ${args.planFile}: ${error instanceof Error ? error.message : String(error)}`,
 		);
 		return 1;
 	}
@@ -75,8 +75,8 @@ export async function runResultsAdjudication(args: {
 	}
 	try {
 		assertCommittedPlan(plan, lockedHash);
-	} catch (err) {
-		out(err instanceof Error ? err.message : String(err));
+	} catch (error) {
+		out(error instanceof Error ? error.message : String(error));
 		return 1;
 	}
 
@@ -90,8 +90,8 @@ export async function runResultsAdjudication(args: {
 				);
 			versions[p.name] = version;
 		}
-	} catch (err) {
-		out(err instanceof Error ? err.message : String(err));
+	} catch (error) {
+		out(error instanceof Error ? error.message : String(error));
 		return 1;
 	}
 	const { records, skipped } = new ResultsStore(
@@ -130,11 +130,11 @@ export async function runResultsAdjudication(args: {
 				await readFile(fixturePath, "utf8"),
 			) as ReplayFixture;
 			labels = JSON.parse(await readFile(labelsPath, "utf8")) as LabelFile;
-		} catch (err) {
+		} catch (error) {
 			out(
 				splitFor(ref.id) === "test"
 					? `cannot read fixture/labels for ${ref.id}`
-					: `cannot read fixture/labels for ${ref.id}: ${err instanceof Error ? err.message : String(err)}`,
+					: `cannot read fixture/labels for ${ref.id}: ${error instanceof Error ? error.message : String(error)}`,
 			);
 			failed = true;
 			continue;

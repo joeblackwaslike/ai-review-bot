@@ -85,9 +85,9 @@ function parseLine(line: string): ParsedLine {
 	};
 	try {
 		event = JSON.parse(line);
-	} catch (err) {
+	} catch (error) {
 		throw new Error(
-			`failed to parse rg output line: ${err instanceof Error ? err.message : String(err)}`,
+			`failed to parse rg output line: ${error instanceof Error ? error.message : String(error)}`,
 		);
 	}
 	if (event.type !== "match" || !event.data) return { ignored: true };
@@ -170,9 +170,9 @@ export async function searchText(
 			if (child.pid === undefined) return;
 			try {
 				process.kill(-child.pid, "SIGKILL");
-			} catch (err) {
-				const gone = isErrno(err, "ESRCH") || isErrno(err, "EPERM");
-				if (!gone) killError = err as Error;
+			} catch (error) {
+				const gone = isErrno(error, "ESRCH") || isErrno(error, "EPERM");
+				if (!gone) killError = error as Error;
 			}
 		};
 		const settle = (done: () => void, kill: boolean) => {
@@ -180,10 +180,17 @@ export async function searchText(
 			settled = true;
 			clearTimeout(timer);
 			if (kill) killGroup();
-			if (killError) return reject(killError);
+			if (killError) {
+				reject(killError);
+				return;
+			}
 			done();
 		};
-		const fail = (err: Error) => settle(() => reject(err), true);
+		const fail = (err: Error) => {
+			settle(() => {
+				reject(err);
+			}, true);
+		};
 		const truncate = () => {
 			truncated = true;
 			killGroup();
@@ -193,15 +200,19 @@ export async function searchText(
 			let parsed: ParsedLine;
 			try {
 				parsed = parseLine(line);
-			} catch (err) {
-				return fail(err as Error);
+			} catch (error) {
+				fail(error as Error);
+				return;
 			}
 			if ("skipped" in parsed) {
 				skipped++;
 				return;
 			}
 			if (!("match" in parsed)) return;
-			if (matches.length >= maxMatches) return truncate();
+			if (matches.length >= maxMatches) {
+				truncate();
+				return;
+			}
 			matches.push(parsed.match);
 		};
 
@@ -222,7 +233,10 @@ export async function searchText(
 					skipped++;
 				} else {
 					bytes += Buffer.byteLength(line) + 1;
-					if (bytes > maxBytes) return truncate();
+					if (bytes > maxBytes) {
+						truncate();
+						return;
+					}
 					take(line);
 				}
 			}
@@ -239,7 +253,9 @@ export async function searchText(
 			fail(new Error(`rg failed to start: ${e.message}`));
 		});
 		const timer = setTimeout(
-			() => fail(new Error(`rg timed out after ${timeoutMs}ms`)),
+			() => {
+				fail(new Error(`rg timed out after ${timeoutMs}ms`));
+			},
 			Math.min(timeoutMs, MAX_TIMER_MS),
 		);
 		child.once("close", (code) => {
@@ -247,22 +263,24 @@ export async function searchText(
 			settle(() => {
 				const tail = stderr.toString("utf8").trim();
 				if (truncated || code === 0 || code === 1) {
-					return resolvePromise({
+					resolvePromise({
 						matches,
 						truncated,
 						skipped,
 						partial: false,
 						stderr: "",
 					});
+					return;
 				}
 				if (code === 2 && matches.length > 0) {
-					return resolvePromise({
+					resolvePromise({
 						matches,
 						truncated,
 						skipped,
 						partial: true,
 						stderr: tail,
 					});
+					return;
 				}
 				reject(new Error(`rg failed (exit ${code}): ${tail}`));
 			}, truncated);
@@ -304,8 +322,8 @@ export async function withBaseWorktree<T>(
 	const remove = async () => {
 		try {
 			await runGit(["worktree", "remove", "--force", path], { gitDir, env });
-		} catch (err) {
-			if (!(err instanceof GitError)) throw err;
+		} catch (error) {
+			if (!(error instanceof GitError)) throw error;
 		}
 		await rm(path, { recursive: true, force: true });
 		await runGit(["worktree", "prune"], { gitDir, env });
@@ -319,9 +337,9 @@ export async function withBaseWorktree<T>(
 			env,
 		});
 		result = await fn(path);
-	} catch (err) {
+	} catch (error) {
 		await remove().catch(() => {});
-		throw err;
+		throw error;
 	}
 	await remove();
 	return result;

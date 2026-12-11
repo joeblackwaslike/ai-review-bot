@@ -297,8 +297,8 @@ export async function collectFilesFromRange(opts: {
 		if (c.status === "D" || (opts.only && !opts.only.has(c.path))) continue;
 		try {
 			files.push({ path: c.path, content: runGit(["show", `HEAD:${c.path}`]) });
-		} catch (err) {
-			if (runGit(["ls-tree", "-z", "HEAD", "--", c.path]) !== "") throw err;
+		} catch (error) {
+			if (runGit(["ls-tree", "-z", "HEAD", "--", c.path]) !== "") throw error;
 		}
 	}
 	return files;

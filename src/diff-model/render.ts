@@ -63,7 +63,7 @@ const TYPE_PLURAL: Record<Operation["type"], string> = {
 
 /** Clips an author-derived value to 200 characters and fences it as untrusted text. */
 export function untrusted(value: string): string {
-	const flat = value.replace(/\s+/g, " ");
+	const flat = value.replaceAll(/\s+/g, " ");
 	const clipped =
 		flat.length > MAX_VALUE_CHARS ? `${flat.slice(0, MAX_VALUE_CHARS)}…` : flat;
 	return fenceUntrusted(clipped);

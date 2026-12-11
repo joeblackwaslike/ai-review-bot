@@ -141,9 +141,9 @@ export async function seedReviewInput(seed: Seed): Promise<SeedReviewInput> {
 			checkout: { path: m.repoPath, baseSha: m.baseSha, headSha: m.headSha },
 			cleanup,
 		};
-	} catch (err) {
+	} catch (error) {
 		await cleanup();
-		throw err;
+		throw error;
 	}
 }
 

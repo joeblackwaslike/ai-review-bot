@@ -273,8 +273,8 @@ export async function saveRunProblem(
 			return `--save-run directory ${dir} is not a directory`;
 		await access(dir, constants.W_OK);
 		return undefined;
-	} catch (err) {
-		return `--save-run directory ${dir} is not writable: ${err instanceof Error ? err.message : String(err)}`;
+	} catch (error) {
+		return `--save-run directory ${dir} is not writable: ${error instanceof Error ? error.message : String(error)}`;
 	}
 }
 
@@ -300,9 +300,9 @@ export async function saveGateRun(path: string, run: GateRun): Promise<string> {
 	try {
 		await writeFile(tmp, `${JSON.stringify(run, null, 2)}\n`, { mode: 0o600 });
 		await rename(tmp, target);
-	} catch (err) {
+	} catch (error) {
 		await rm(tmp, { force: true });
-		throw err;
+		throw error;
 	}
 	return target;
 }
@@ -327,9 +327,9 @@ async function readJson<T>(
 	let text: string;
 	try {
 		text = await readFile(path, "utf8");
-	} catch (err) {
+	} catch (error) {
 		throw new GateInputError(
-			`cannot read ${what} ${path}: ${err instanceof Error ? err.message : String(err)}`,
+			`cannot read ${what} ${path}: ${error instanceof Error ? error.message : String(error)}`,
 		);
 	}
 	let json: unknown;
@@ -497,7 +497,7 @@ export async function runGate(
 		deps.out(verdict.pass ? "gate PASS" : "gate FAIL");
 		for (const reason of verdict.reasons) deps.out(`  ${reason}`);
 		return verdict.pass ? 0 : 1;
-	} catch (err) {
-		return invalid(err instanceof Error ? err.message : String(err));
+	} catch (error) {
+		return invalid(error instanceof Error ? error.message : String(error));
 	}
 }

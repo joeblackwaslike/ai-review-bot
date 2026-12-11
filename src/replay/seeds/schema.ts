@@ -113,8 +113,9 @@ export const SeedOperation = z
 		if (op.to.some((s) => s.side !== "head")) {
 			ctx.addIssue({ code: "custom", message: "to spans are head side" });
 		}
-		const issue = (message: string) =>
+		const issue = (message: string) => {
 			ctx.addIssue({ code: "custom", message });
+		};
 		const shape = op.shape;
 		if (shape !== undefined) {
 			if (shape.reindent === undefined && shape.sourceNew === undefined)

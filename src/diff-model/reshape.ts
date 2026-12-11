@@ -286,7 +286,7 @@ function plainLine(raw: string, filename: string): boolean {
 	if (raw.length > MAX_RECEIVER_LINE || NOT_PLAIN.test(raw)) return false;
 	const ext = extension(filename);
 	if (ext === "jsx" || ext === "tsx") return false;
-	const code = raw.replace(QUOTED, '""');
+	const code = raw.replaceAll(QUOTED, '""');
 	if (PYTHON.has(ext)) return !code.includes("#");
 	if (JS_FAMILY.has(ext) && !slashesReadable(code)) return false;
 	return !(["js", "mjs", "cjs"].includes(ext) && JSX_TEXT.test(raw));

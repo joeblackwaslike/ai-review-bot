@@ -132,7 +132,11 @@ function toolCallCount(result: {
  * repeat pair; everything else is new and unlabeled, with no accuracy claimed.
  */
 export async function runLiveTier(opts: LiveOptions): Promise<LiveReport> {
-	const out = opts.out ?? ((s: string) => console.log(s));
+	const out =
+		opts.out ??
+		((s: string) => {
+			console.log(s);
+		});
 	const selected = opts.fixture.rounds.filter((r) =>
 		opts.rounds.includes(r.index),
 	);
@@ -218,8 +222,8 @@ export async function runLiveTier(opts: LiveOptions): Promise<LiveReport> {
 				continue;
 			}
 			result = ran;
-		} catch (err) {
-			const message = err instanceof Error ? err.message : String(err);
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
 			throw new LiveRunError(
 				`${opts.strategy.name} round ${d.round.index}: ${message}`,
 				{
@@ -227,7 +231,7 @@ export async function runLiveTier(opts: LiveOptions): Promise<LiveReport> {
 					rounds: report.rounds,
 					checkoutUnavailable: report.checkoutUnavailable,
 				},
-				{ cause: err },
+				{ cause: error },
 			);
 		}
 		const { findings, candidates, posted, usage } = result;

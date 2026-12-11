@@ -22,9 +22,9 @@ export interface SelectResult {
 function readJson<T>(path: string): T {
 	try {
 		return JSON.parse(readFileSync(path, "utf8")) as T;
-	} catch (err) {
+	} catch (error) {
 		throw new Error(
-			`${path}: ${err instanceof Error ? err.message : String(err)}`,
+			`${path}: ${error instanceof Error ? error.message : String(error)}`,
 		);
 	}
 }

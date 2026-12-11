@@ -30,8 +30,8 @@ export async function ensureOrphanBase(
 			ref: `heads/${branch}`,
 		});
 		return; // already exists
-	} catch (err) {
-		if (!isStatus(err, 404)) throw err;
+	} catch (error) {
+		if (!isStatus(error, 404)) throw error;
 	}
 	// Empty tree → root commit with no parents → orphan ref.
 	const { data: tree } = await octokit.request<{ sha: string }>(

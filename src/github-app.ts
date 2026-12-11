@@ -134,11 +134,11 @@ async function findMatchingReview(
 			if (reviews.length < 100) return { checked: true, reviewId: null };
 		}
 		return { checked: false };
-	} catch (err) {
+	} catch (error) {
 		// A bare swallow here would hide a genuine regression in this path
 		// behind an innocuous-looking "couldn't verify, refusing to retry"
 		// — log it so that distinction is visible in production.
-		console.error("findMatchingReview lookup failed", err);
+		console.error("findMatchingReview lookup failed", error);
 		return { checked: false };
 	}
 }
@@ -185,11 +185,11 @@ async function postReviewWithRetry(
 			// undefined, which downstream persist matches against pull_request_review_id —
 			// no comments match, so persistence is a safe no-op rather than mis-attributing.
 			return (response.data as { id: number }).id;
-		} catch (err) {
-			lastError = err;
+		} catch (error) {
+			lastError = error;
 			console.error(
 				`review POST attempt ${attempt + 1}/${maxAttempts} failed`,
-				err,
+				error,
 			);
 
 			// GitHub can process the write and still hand the client an error —
@@ -212,7 +212,7 @@ async function postReviewWithRetry(
 			if (!lookup.checked) {
 				throw new Error(
 					`Cannot verify whether the review POST landed after this failure; refusing to retry to avoid a possible duplicate.`,
-					{ cause: err },
+					{ cause: error },
 				);
 			}
 			if (lookup.reviewId !== null) {
@@ -358,8 +358,8 @@ function getKv(): KvClient | null {
 	try {
 		kvSingleton = createUpstashKv();
 		return kvSingleton;
-	} catch (err) {
-		console.error("feedback: KV unavailable — skipping persistence", err);
+	} catch (error) {
+		console.error("feedback: KV unavailable — skipping persistence", error);
 		return null;
 	}
 }
@@ -447,7 +447,7 @@ async function hasExistingComment(
 					page,
 				},
 			);
-		} catch (err) {
+		} catch (error) {
 			// A network/Octokit failure here must not block the warning it's
 			// gating — this is a best-effort dedup check, not a hard dependency.
 			// Logs owner/repo/pullNumber/page so a grep for a specific PR's dedup
@@ -455,7 +455,7 @@ async function hasExistingComment(
 			// PR #67 (PRRT_kwDOSM5cU86Z_7q_).
 			console.error(
 				`hasExistingComment: list request failed for ${owner}/${repo}#${pullNumber} (page ${page}); proceeding without comment dedup, a warning may be duplicated`,
-				err,
+				error,
 			);
 			return false;
 		}
@@ -516,10 +516,10 @@ async function listChangedPaths(
 			{ owner, repo, pull_number: pullNumber, per_page: 100 },
 		);
 		return files.map((file) => file.filename);
-	} catch (err) {
+	} catch (error) {
 		console.warn(
 			"changed file list unavailable; reading only the root REVIEW.md",
-			{ owner, repo, pullNumber, status: errorStatus(err) },
+			{ owner, repo, pullNumber, status: errorStatus(error) },
 		);
 		return undefined;
 	}
@@ -554,11 +554,11 @@ async function loadRepoOverrides(args: {
 	let head: DefaultBranchHead | undefined;
 	try {
 		head = await resolveDefaultBranchHead(octokit, owner, repo);
-	} catch (err) {
+	} catch (error) {
 		console.warn("default branch head unavailable", {
 			owner,
 			repo,
-			status: errorStatus(err),
+			status: errorStatus(error),
 		});
 	}
 	let fetched: Awaited<ReturnType<typeof fetchRepoConfig>> = {};
@@ -570,11 +570,11 @@ async function loadRepoOverrides(args: {
 			kv: getKv(),
 			...(head && { head }),
 		});
-	} catch (err) {
+	} catch (error) {
 		console.warn("repo config fetch failed; using deployment config", {
 			owner,
 			repo,
-			status: errorStatus(err),
+			status: errorStatus(error),
 		});
 	}
 	let reviewRules: ReviewRules | undefined;
@@ -589,11 +589,11 @@ async function loadRepoOverrides(args: {
 				changedPaths,
 				...(head && { head }),
 			});
-		} catch (err) {
+		} catch (error) {
 			console.warn("review rules fetch failed; reviewing without them", {
 				owner,
 				repo,
-				status: errorStatus(err),
+				status: errorStatus(error),
 			});
 			rules = { files: [], notes: ["REVIEW.md could not be read"] };
 		}
@@ -807,8 +807,8 @@ export async function submitReviewDecision(
 				review,
 				config.reviewCommentPrefix,
 			);
-		} catch (checkErr) {
-			console.error("failed to create check run", checkErr);
+		} catch (error) {
+			console.error("failed to create check run", error);
 		}
 
 		try {
@@ -818,8 +818,8 @@ export async function submitReviewDecision(
 				appSlug: config.appSlug,
 				resolved: review.resolvedFindings ?? [],
 			});
-		} catch (resolveErr) {
-			console.error("failed to resolve stale threads", resolveErr);
+		} catch (error) {
+			console.error("failed to resolve stale threads", error);
 		}
 
 		if (
@@ -911,41 +911,38 @@ export async function submitReviewDecision(
 							pullNumber,
 							...captured,
 						});
-					} catch (captureErr) {
+					} catch (error) {
 						console.error("improve: corpus capture failed", {
 							owner,
 							repo,
 							pullNumber,
 							error:
-								captureErr instanceof Error
-									? `${captureErr.name}: ${captureErr.message}`
-									: String(captureErr),
+								error instanceof Error
+									? `${error.name}: ${error.message}`
+									: String(error),
 						});
 					}
 				}
-			} catch (feedbackErr) {
+			} catch (error) {
 				// Drop the cached client so a transient failure (network blip, expired
 				// token) doesn't poison the warm instance — the next review rebuilds it.
 				kvSingleton = null;
-				console.error(
-					"feedback: failed to record posted comments",
-					feedbackErr,
-				);
+				console.error("feedback: failed to record posted comments", error);
 			}
 		}
-	} catch (err) {
+	} catch (error) {
 		console.error(
 			"review POST failed after all retries — posting fallback comment",
 			{
 				owner,
 				repo,
 				pullNumber,
-				err,
+				err: error,
 			},
 		);
 		const fallbackBody = buildFallbackCommentBody(
 			review,
-			err,
+			error,
 			config.reviewCommentPrefix,
 		);
 		try {
@@ -964,12 +961,12 @@ export async function submitReviewDecision(
 			// already spent. Marking posted makes the caller keep its claim, so
 			// a redelivery of this same commit can't re-run the agents and
 			// double-bill. A new commit gets a fresh claim key and re-reviews.
-		} catch (commentErr) {
+		} catch (error_) {
 			// Nothing was delivered. Rethrow so the caller releases its claim and
 			// the commit stays eligible for a retry, and so the invocation is
 			// marked failed for observability.
-			console.error("failed to post fallback comment", commentErr);
-			throw err;
+			console.error("failed to post fallback comment", error_);
+			throw error;
 		}
 	}
 
@@ -1095,11 +1092,11 @@ export async function maybeSubmitReview(args: {
 					reason: "commit already claimed by another run",
 				};
 			}
-		} catch (claimErr) {
+		} catch (error) {
 			// A KV blip must not block reviews — fall back to the marker check.
 			console.error(
 				"idempotency claim failed — proceeding without lock",
-				claimErr,
+				error,
 			);
 		}
 	}
@@ -1112,10 +1109,13 @@ export async function maybeSubmitReview(args: {
 	const releaseClaim = async () => {
 		if (claimKv && claimed) {
 			const released = await releaseReviewClaim(claimKv, claimKey, runId).catch(
-				(delErr) => {
+				(error) => {
 					// Non-fatal — the claim still auto-expires via TTL — but log it so a
 					// stuck claim from a KV outage is diagnosable rather than silent.
-					console.error("failed to release review claim", { claimKey, delErr });
+					console.error("failed to release review claim", {
+						claimKey,
+						delErr: error,
+					});
 				},
 			);
 			if (released === false) {
@@ -1198,7 +1198,7 @@ export async function maybeSubmitReview(args: {
 		);
 		reviewPosted = reviewPosted || outcome.status === "posted";
 		return outcome;
-	} catch (err) {
+	} catch (error) {
 		// hs1: buildReview throws when EVERY agent fails (e.g. an invalid provider
 		// API key or an exhausted usage limit — see review.ts "All review agents
 		// failed"). GitHub already returned 202 for the webhook, so without surfacing
@@ -1212,7 +1212,7 @@ export async function maybeSubmitReview(args: {
 				owner,
 				repo,
 				pullNumber,
-				err,
+				err: error,
 			});
 			await octokit
 				.request("POST /repos/{owner}/{repo}/issues/{issue_number}/comments", {
@@ -1220,15 +1220,15 @@ export async function maybeSubmitReview(args: {
 					repo,
 					issue_number: pullNumber,
 					body:
-						err instanceof ReviewTimeBudgetError
+						error instanceof ReviewTimeBudgetError
 							? `⚠️ **[${config.reviewCommentPrefix}]** Review couldn't complete — the time budget ran out before any review agent could start. It will retry on your next commit; maintainers can check the function logs.`
 							: `⚠️ **[${config.reviewCommentPrefix}]** Review couldn't complete — an internal or model-provider error occurred (for example an API key or usage-limit problem). It will retry on your next commit; maintainers can check the function logs.`,
 				})
-				.catch((commentErr) =>
-					console.error("failed to post build-failure comment", commentErr),
-				);
+				.catch((error_) => {
+					console.error("failed to post build-failure comment", error_);
+				});
 		}
-		throw err;
+		throw error;
 	} finally {
 		// Single release point for every non-posting exit from the try above:
 		// a buildReview throw, the !review / RATE_LIMITED / unexpected-event
@@ -1478,11 +1478,11 @@ function registerHandlers(app: App, configFn: () => Promise<AppConfig>) {
 					commandName = overrides.command;
 					repoCommand = true;
 				}
-			} catch (err) {
+			} catch (error) {
 				console.warn("repo command lookup failed; using deployment command", {
 					owner,
 					repo,
-					status: errorStatus(err),
+					status: errorStatus(error),
 				});
 			}
 		}

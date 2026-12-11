@@ -173,7 +173,7 @@ export function parseProcessList(output: string): ProcessInfo[] {
 		processes.push({
 			pid,
 			pgid,
-			startedAt: (match[3] ?? "").replace(/\s+/g, " "),
+			startedAt: (match[3] ?? "").replaceAll(/\s+/g, " "),
 			args: match[4] ?? "",
 		});
 	}

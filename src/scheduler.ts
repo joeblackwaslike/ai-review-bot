@@ -43,7 +43,7 @@ export function reviewerOfMessage(
 // Build the id from QStash-safe chars only ([A-Za-z0-9_-]); it still uniquely
 // keys (provider, owner, repo, pr, headSha) to dedup webhook redeliveries.
 export function dedupId(message: ReviewRunMessage): string {
-	return `${reviewerOfMessage(message)}-${message.owner}-${message.repo}-${message.pullNumber}-${message.headSha}`.replace(
+	return `${reviewerOfMessage(message)}-${message.owner}-${message.repo}-${message.pullNumber}-${message.headSha}`.replaceAll(
 		/[^A-Za-z0-9_-]/g,
 		"-",
 	);
@@ -52,7 +52,7 @@ export function dedupId(message: ReviewRunMessage): string {
 /** Dedupe id for the fallback handoff of a run; differs from `dedupId` so QStash
  * does not swallow it, and stays within [A-Za-z0-9_-]. */
 export function fallbackDedupId(message: ReviewRunMessage): string {
-	return `${message.runId}-fallback`.replace(/[^A-Za-z0-9_-]/g, "-");
+	return `${message.runId}-fallback`.replaceAll(/[^A-Za-z0-9_-]/g, "-");
 }
 
 export function reviewRunCallbackUrl(

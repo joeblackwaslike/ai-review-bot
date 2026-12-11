@@ -131,9 +131,9 @@ async function attempt<T>(
 ): Promise<T | ToolError> {
 	try {
 		return await run();
-	} catch (err) {
-		if (env.signal?.aborted) throw err;
-		return { ...fail("tool_failed", label), detail: errorMessage(err) };
+	} catch (error) {
+		if (env.signal?.aborted) throw error;
+		return { ...fail("tool_failed", label), detail: errorMessage(error) };
 	}
 }
 
@@ -205,8 +205,8 @@ async function insideHead<T extends { path: string }>(
 			} else {
 				dropped.outside++;
 			}
-		} catch (err) {
-			if (!isMissing(err)) throw err;
+		} catch (error) {
+			if (!isMissing(error)) throw error;
 			dropped.missing++;
 		}
 	}

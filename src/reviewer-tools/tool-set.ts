@@ -357,8 +357,9 @@ export function createReviewerTools(env: ToolEnv): {
 	const apiReady = (): boolean =>
 		env.github !== undefined && env.pr !== undefined;
 
-	const swallowed = (tool: string) => (detail: string) =>
+	const swallowed = (tool: string) => (detail: string) => {
 		reportToolError(tool, toolError("tool_failed", `${tool} failed`, detail));
+	};
 
 	function offered(name: ToolName, ready: Readiness): boolean {
 		if (!hasCheckout(env.ws)) return name === "read_file" && ready.files;
@@ -407,13 +408,15 @@ export function createReviewerTools(env: ToolEnv): {
 		});
 		const run = Promise.resolve()
 			.then(() => runners[name](input as never, combined, ctx))
-			.catch((err: unknown) => {
-				if (signal.aborted) throw err;
-				return toolError("tool_failed", `${name} failed`, errorText(err));
+			.catch((error: unknown) => {
+				if (signal.aborted) throw error;
+				return toolError("tool_failed", `${name} failed`, errorText(error));
 			});
 		let onAbort: (() => void) | undefined;
 		const callerAborted = new Promise<never>((_, reject) => {
-			onAbort = () => reject(signal.reason);
+			onAbort = () => {
+				reject(signal.reason);
+			};
 			if (signal.aborted) onAbort();
 			else signal.addEventListener("abort", onAbort, { once: true });
 		});

@@ -56,8 +56,8 @@ export async function materializeSeed(seed: Seed): Promise<MaterializedSeed> {
 		const baseSha = await commitTree(repoPath, join(seed.dir, "base"), "base");
 		const headSha = await commitTree(repoPath, join(seed.dir, "head"), "head");
 		return { repoPath, baseSha, headSha, cleanup };
-	} catch (err) {
+	} catch (error) {
 		await cleanup();
-		throw err;
+		throw error;
 	}
 }

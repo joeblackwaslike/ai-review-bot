@@ -66,8 +66,8 @@ export function matchToFinding(
 export function fpSignature(skills: string[], title: string): string {
 	const normalized = title
 		.toLowerCase()
-		.replace(/`[^`]*`/g, " ")
-		.replace(/[^a-z\s]/g, " ")
+		.replaceAll(/`[^`]*`/g, " ")
+		.replaceAll(/[^a-z\s]/g, " ")
 		.split(/\s+/)
 		.filter((w) => w.length > 2)
 		.sort()

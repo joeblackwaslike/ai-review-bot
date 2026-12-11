@@ -23,7 +23,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 			root: sandboxRoot(),
 			idleMs: IDLE_MS,
 			maxSessionAgeMs: MAX_SESSION_AGE_MS,
-			emit: (event) => console.log("sandbox event", event),
+			emit: (event) => {
+				console.log("sandbox event", event);
+			},
 		}),
 	});
 	res.status(status).json(body);

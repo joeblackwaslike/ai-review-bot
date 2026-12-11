@@ -26,7 +26,7 @@ export interface ReviewState {
  * computed over this form, so a title that was flattened for display still
  * matches the same finding arriving from the ledger. */
 export function plainTitle(title: string): string {
-	return title.replace(/[`|]/g, "").replace(/\s+/g, " ").trim();
+	return title.replaceAll(/[`|]/g, "").replaceAll(/\s+/g, " ").trim();
 }
 
 export function findingId(
@@ -83,7 +83,7 @@ export function parseBodyFindings(body: string): PersistedFinding[] {
 		const [, badge, rowTitle] = row;
 		if (badge === undefined || rowTitle === undefined) continue;
 		const severity = BADGE_TO_SEVERITY[badge] ?? "P3";
-		const title = rowTitle.replace(/\*\*/g, "").trim();
+		const title = rowTitle.replaceAll("**", "").trim();
 		if (!title || title.toLowerCase() === "finding") continue;
 		findings.push({
 			id: findingId(null, null, title),

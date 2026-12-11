@@ -55,7 +55,7 @@ const OPENERS =
 const eligibility = new WeakMap<readonly PushFile[], Map<string, boolean>>();
 
 function evenQuotes(row: string): boolean {
-	const bare = row.slice(1).replace(/\\['"]/g, "");
+	const bare = row.slice(1).replaceAll(/\\['"]/g, "");
 	return bare.split("'").length % 2 === 1 && bare.split('"').length % 2 === 1;
 }
 
@@ -218,7 +218,7 @@ function lineWeight(line: string): number {
 	const { rest, had } = withoutLiterals(text);
 	const named = (rest.match(NAME) ?? []).some((w) => !IDLE_WORDS.has(w));
 	const literalOnly = had && /[^\s,;:()[\]{}]/.test(rest);
-	return named || literalOnly ? text.replace(/\s/g, "").length : 0;
+	return named || literalOnly ? text.replaceAll(/\s/g, "").length : 0;
 }
 
 function hasSubstance(lines: string[]): boolean {
@@ -253,7 +253,7 @@ export function floorHolds(
 	)
 		return false;
 	const counted = lines.filter((l) => l.trim().length >= MIN_LINE_CHARS).length;
-	const chars = present.join("").replace(/\s/g, "").length;
+	const chars = present.join("").replaceAll(/\s/g, "").length;
 	const definition =
 		present.length >= 3 &&
 		!(present[0] as string).startsWith("const ") &&
@@ -273,7 +273,7 @@ function rangesOverlap(a: Side, b: Side): boolean {
 
 function interior(line: string): string {
 	const text = line.trim();
-	return /["'`/]/.test(text) ? text : text.replace(/\s+/g, " ");
+	return /["'`/]/.test(text) ? text : text.replaceAll(/\s+/g, " ");
 }
 
 function leftover(side: Side, spent: Set<string>): string[] {

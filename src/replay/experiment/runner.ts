@@ -315,7 +315,11 @@ export async function runGrid(
 	deps: RunnerDeps,
 	planHashValue = "",
 ): Promise<GridReport> {
-	const out = deps.out ?? ((s: string) => console.log(s));
+	const out =
+		deps.out ??
+		((s: string) => {
+			console.log(s);
+		});
 	const strategies = resolveStrategies(plan, deps);
 	const builder = new InputBuilder(deps);
 	const checkoutFor = deps.withCheckout ?? realWithCheckout;
@@ -441,12 +445,12 @@ export async function runGrid(
 					report.overCap.push({ ...cell, ...done.record.overCap });
 				deps.store.append(done.record);
 				report.ran++;
-			} catch (err) {
+			} catch (error) {
 				spentUsd[provider] += estimate;
 				report.failed.push({
 					...cell,
 					reservedUsd: estimate,
-					error: err instanceof Error ? err.message : String(err),
+					error: error instanceof Error ? error.message : String(error),
 				});
 			}
 		}

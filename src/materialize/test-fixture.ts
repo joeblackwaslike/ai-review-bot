@@ -19,9 +19,9 @@ export async function makeOrigin(): Promise<Origin> {
 	const base = await mkdtemp(join(tmpdir(), "materialize-origin-"));
 	try {
 		return await initOrigin(base);
-	} catch (err) {
+	} catch (error) {
 		await rm(base, { recursive: true, force: true });
-		throw err;
+		throw error;
 	}
 }
 
