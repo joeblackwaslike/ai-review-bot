@@ -102,7 +102,14 @@ const RULES_INTRO =
 
 function isPlainRuleChar(char: string): boolean {
 	const code = char.charCodeAt(0);
-	return char === "\n" || char === "\t" || (code >= 0x20 && code !== 0x7f);
+	if (char === "\n" || char === "\t") return true;
+	return (
+		code >= 0x20 &&
+		code !== 0x7f &&
+		!(code >= 0x80 && code <= 0x9f) &&
+		code !== 0x2028 &&
+		code !== 0x2029
+	);
 }
 
 /** Wraps a REVIEW.md file for the prompt. Control characters, closing tags (also the nested spelling) and heading lines are removed from the text so it cannot leave its block or pose as a prompt section. */
@@ -112,17 +119,20 @@ export function fenceRules(text: string, path: string): string {
 		prev = safe;
 		safe = safe.replace(/<\s*\/\s*review_rules\b[^>]*>/gi, "");
 	}
-	safe = safe.replace(/^ {0,3}#{1,6}[ \t]*(.*)$/gm, (_m, rest: string) =>
-		rest.trim() ? `**${rest.trim()}**` : "",
+	safe = safe.replace(/^ {0,3}#{1,6}(?:[ \t]+(.*))?$/gm, (_m, rest?: string) =>
+		rest?.trim() ? `**${rest.trim()}**` : "",
 	);
-	const tagPath = path.replace(/[^\w./-]/g, "");
+	const tagPath = safePath(path);
 	return `<review_rules path="${tagPath}">\n${safe}\n</review_rules>`;
 }
 
+const safePath = (value: string): string => value.replace(/[^\w./-]/g, "");
+
 function rulesHeading(file: RuleFile): string {
+	const path = safePath(file.path);
 	return file.dir
-		? `### ${file.path} (applies to changed files under ${file.dir}/)`
-		: `### ${file.path}`;
+		? `### ${path} (applies to changed files under ${safePath(file.dir)}/)`
+		: `### ${path}`;
 }
 
 function buildRulesSection(rules: ReviewRules | undefined): string[] {

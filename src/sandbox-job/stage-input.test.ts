@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { AgentStageContext } from "../review.js";
 import { stagePricing, stageSource } from "./stage-fixture.js";
-import { rebuildAgentStageContext, toAgentStageInput } from "./stage-input.js";
+import {
+	AgentStageInputSchema,
+	rebuildAgentStageContext,
+	toAgentStageInput,
+} from "./stage-input.js";
 
 const source = stageSource;
 const pricing = stagePricing;
@@ -88,5 +92,43 @@ describe("AgentStageInput", () => {
 		);
 
 		expect(rebuilt.openTools).toBe(openTools);
+	});
+
+	describe("review rules bounds", () => {
+		const wireWith = (reviewRules: unknown) => {
+			const wire = JSON.parse(
+				JSON.stringify(toAgentStageInput(source, pricing)),
+			) as { repoOverrides: Record<string, unknown> };
+			wire.repoOverrides.reviewRules = reviewRules;
+			return AgentStageInputSchema.safeParse(wire).success;
+		};
+		const ruleFile = (text: string) => ({
+			path: "REVIEW.md",
+			dir: "",
+			text,
+			truncated: false,
+		});
+
+		it("accepts rules within bounds", () => {
+			expect(
+				wireWith({ files: [ruleFile("x".repeat(32_000))], notes: [] }),
+			).toBe(true);
+		});
+
+		it("rejects oversize text, too many files, too many or long notes", () => {
+			expect(
+				wireWith({ files: [ruleFile("x".repeat(32_001))], notes: [] }),
+			).toBe(false);
+			expect(
+				wireWith({
+					files: Array.from({ length: 22 }, () => ruleFile("x")),
+					notes: [],
+				}),
+			).toBe(false);
+			expect(
+				wireWith({ files: [], notes: Array.from({ length: 31 }, () => "n") }),
+			).toBe(false);
+			expect(wireWith({ files: [], notes: ["n".repeat(301)] })).toBe(false);
+		});
 	});
 });

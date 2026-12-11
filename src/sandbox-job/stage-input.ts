@@ -179,15 +179,17 @@ const LoadedLedgerSchema = z.object({
 });
 
 const ReviewRulesSchema = z.object({
-	files: z.array(
-		z.object({
-			path: text,
-			dir: text,
-			text,
-			truncated: z.boolean(),
-		}),
-	),
-	notes: strings,
+	files: z
+		.array(
+			z.object({
+				path: text.max(300),
+				dir: text.max(300),
+				text: text.max(32_000),
+				truncated: z.boolean(),
+			}),
+		)
+		.max(21),
+	notes: z.array(text.max(300)).max(30),
 });
 
 const WireRepoOverridesSchema = z.object({
