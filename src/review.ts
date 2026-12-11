@@ -96,6 +96,7 @@ import { claimTitle } from "./replay/claims.js";
 import {
 	ignoredNotice,
 	ignoreMatcher,
+	ignoreRejectedNotice,
 	type RepoOverrides,
 	repoCoverageNotice,
 	repoIgnoredNotice,
@@ -2499,7 +2500,9 @@ async function buildReviewInner(
 			pull_number: context.pullNumber,
 		},
 	);
-	const isIgnored = ignoreMatcher(context.repoOverrides?.ignorePaths ?? []);
+	const { matches: isIgnored } = ignoreMatcher(
+		context.repoOverrides?.ignorePaths ?? [],
+	);
 	const files = listedFiles.filter((f) => !isIgnored(f.filename));
 	const ignoredFiles = listedFiles.length - files.length;
 	if (listedFiles.length > 0 && files.length === 0) {
@@ -2671,8 +2674,10 @@ async function buildReviewInner(
 	}
 	// Retargeted before the triage gate, so triage ids, markResolved, the SKIP
 	// blocking check and the posted body all see one list. A finding whose file is
-	// not in the PR cannot anchor to the head and stops being carried, unless
-	// the file list is cut short and absence proves nothing.
+	// not in the list below cannot anchor to the head and stops being carried. A
+	// file that review.ignorePaths now covers is not in that list, so it retires
+	// like a file removed from the PR. Completeness is judged on the unfiltered
+	// list, so ignoring files never makes a cut-short list look complete.
 	let retiredPrior: PersistedFinding[] = [];
 	const fileListComplete =
 		listedFiles.length >= context.changedFiles &&
@@ -3717,7 +3722,9 @@ async function runStage(
 	const restated = new Map<string, PersistedFinding>();
 	const severityFloor =
 		repoOverrides?.minSeverity ?? getConfigTree().review.minSeverity;
-	const isIgnoredPath = ignoreMatcher(repoOverrides?.ignorePaths ?? []);
+	const { matches: isIgnoredPath } = ignoreMatcher(
+		repoOverrides?.ignorePaths ?? [],
+	);
 	const onKeptPath = (finding: ModelInlineComment): boolean =>
 		!isIgnoredPath(finding.path);
 	const unsettledResults = agentResults.map((agentResult, index) => {
@@ -4347,6 +4354,7 @@ export function renderDecision(input: RenderInput): ReviewDecision {
 			}),
 			repoRulesNotice(repoOverrides?.reviewRules?.notes ?? []),
 			ignoredNotice(input.ignoredFiles ?? 0),
+			ignoreRejectedNotice(repoOverrides?.ignorePathsRejected ?? 0),
 		]
 			.filter(Boolean)
 			.join("\n\n"),

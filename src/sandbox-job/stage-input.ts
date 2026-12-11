@@ -202,6 +202,7 @@ const WireRepoOverridesSchema = z.object({
 	repoMinSeverity: z.enum(MIN_SEVERITIES).optional(),
 	ignoredKeys: strings,
 	ignorePaths: z.array(text.max(100)).max(50),
+	ignorePathsRejected: num.optional(),
 	customPrompt: text.optional(),
 	command: text.optional(),
 	reviewRules: ReviewRulesSchema.optional(),

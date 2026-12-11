@@ -164,11 +164,16 @@ async function writeThrough(
 	}
 }
 
+export interface DefaultBranchHead {
+	branch: string;
+	sha: string;
+}
+
 export async function resolveDefaultBranchHead(
 	octokit: RepoConfigOctokit,
 	owner: string,
 	repo: string,
-): Promise<{ branch: string; sha: string }> {
+): Promise<DefaultBranchHead> {
 	const { data: repoData } = await octokit.rest.repos.get({ owner, repo });
 	const branch = repoData.default_branch;
 	const { data: branchData } = await octokit.rest.repos.getBranch({
@@ -186,14 +191,12 @@ export async function fetchRepoConfig(args: {
 	owner: string;
 	repo: string;
 	kv: RepoConfigKv | null;
+	head?: DefaultBranchHead;
 }): Promise<RepoConfigResult> {
 	const { octokit, owner, repo, kv } = args;
 	try {
-		const { branch, sha } = await resolveDefaultBranchHead(
-			octokit,
-			owner,
-			repo,
-		);
+		const { branch, sha } =
+			args.head ?? (await resolveDefaultBranchHead(octokit, owner, repo));
 		const validSha = isValidSha(sha);
 		const key = validSha
 			? `repo-config:${owner}/${repo}@${sha}:${REPO_CONFIG_PATH}`

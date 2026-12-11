@@ -18,6 +18,7 @@ export interface RepoOverrides {
 	repoMinSeverity?: MinSeverity;
 	ignoredKeys: string[];
 	ignorePaths: string[];
+	ignorePathsRejected?: number;
 	customPrompt?: string;
 	command?: string;
 	reviewRules?: ReviewRules;
@@ -95,6 +96,9 @@ export function mergeRepoConfig(args: {
 	)
 		ignoredKeys.push("review.command");
 
+	const ignorePaths = repo?.review?.ignorePaths ?? [];
+	const ignorePathsRejected = ignoreMatcher(ignorePaths).rejected;
+
 	return {
 		reviewerDisabled,
 		runOn,
@@ -104,7 +108,8 @@ export function mergeRepoConfig(args: {
 		minSeverity,
 		repoMinSeverity,
 		ignoredKeys,
-		ignorePaths: repo?.review?.ignorePaths ?? [],
+		ignorePaths,
+		...(ignorePathsRejected > 0 && { ignorePathsRejected }),
 		customPrompt:
 			repoMayOverride(sources["review.customPrompt"]) &&
 			repo?.review?.customPrompt?.trim()
@@ -149,28 +154,39 @@ export function repoRulesNotice(notes: readonly string[]): string | null {
 
 const MAX_LIST_ALTERNATIVES = 1024;
 
-/** A matcher over repo-relative paths for the repo's `review.ignorePaths` globs, compiled once. A glob that overflows, or that would push the list past 1024 brace-expanded alternatives in total, matches nothing and is logged. */
-export function ignoreMatcher(
-	patterns: readonly string[],
-): (path: string) => boolean {
+/** The matcher for the repo's `review.ignorePaths` globs over repo-relative paths, compiled once. A trailing `/` means the whole directory. A glob that overflows, or that would push the list past 1024 brace-expanded alternatives in total, matches nothing and is counted in `rejected`. */
+export function ignoreMatcher(patterns: readonly string[]): {
+	matches: (path: string) => boolean;
+	rejected: number;
+} {
 	let budget = MAX_LIST_ALTERNATIVES;
+	let rejected = 0;
 	const matchers: Array<(path: string) => boolean> = [];
 	for (const pattern of patterns) {
-		const compiled = compileGlob(pattern);
+		const compiled = compileGlob(
+			pattern.endsWith("/") ? `${pattern}**` : pattern,
+		);
 		if ("overflow" in compiled || compiled.alternatives > budget) {
-			console.warn("ignorePaths glob too complex; it matches nothing", {
-				length: pattern.length,
-			});
+			rejected++;
 			continue;
 		}
 		budget -= compiled.alternatives;
 		matchers.push(compiled.matches);
 	}
-	return (path) => matchers.some((matches) => matches(path));
+	return {
+		matches: (path) => matchers.some((matches) => matches(path)),
+		rejected,
+	};
 }
 
 /** One fixed-text line for the review body with the count of files `review.ignorePaths` excluded. */
 export function ignoredNotice(count: number): string | null {
 	if (count <= 0) return null;
 	return `Repository setting review.ignorePaths excluded ${count} ${count === 1 ? "file" : "files"} from this review.`;
+}
+
+/** One fixed-text line for the review body when `review.ignorePaths` globs were dropped as too complex. */
+export function ignoreRejectedNotice(count: number): string | null {
+	if (count <= 0) return null;
+	return `${count} review.ignorePaths ${count === 1 ? "glob was" : "globs were"} too complex and ignored.`;
 }

@@ -280,7 +280,7 @@ export function createPrepare(options: PrepareOptions) {
 			listedFiles.map((file) => file.filename),
 		);
 		if (overrides?.reviewerDisabled) return diffOnly("reviewer_disabled");
-		const isIgnored = ignoreMatcher(overrides?.ignorePaths ?? []);
+		const { matches: isIgnored } = ignoreMatcher(overrides?.ignorePaths ?? []);
 		const files = listedFiles.filter((file) => !isIgnored(file.filename));
 		if (listedFiles.length > 0 && files.length === 0)
 			return diffOnly("all_files_ignored");

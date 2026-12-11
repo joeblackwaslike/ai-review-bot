@@ -1,10 +1,12 @@
 import {
+	type DefaultBranchHead,
 	decodeBase64Utf8,
 	isValidSha,
 	type RepoConfigKv,
 	type RepoConfigOctokit,
 	resolveDefaultBranchHead,
 } from "./fetch.js";
+import { isControlChar, safePath } from "./safe-text.js";
 
 export const RULES_FILE = "REVIEW.md";
 const ROOT_MAX_BYTES = 20_000;
@@ -81,14 +83,15 @@ const OUTCOME_KINDS: ReadonlySet<string> = new Set([
 	"not-file",
 ]);
 
-function parseOutcome(raw: string | null): Outcome | null {
+function parseOutcome(raw: string | null, maxBytes: number): Outcome | null {
 	if (!raw) return null;
 	try {
 		const value = JSON.parse(raw) as { kind?: unknown; text?: unknown };
 		if (typeof value.kind !== "string" || !OUTCOME_KINDS.has(value.kind))
 			return null;
 		if (value.kind === "text")
-			return typeof value.text === "string"
+			return typeof value.text === "string" &&
+				Buffer.byteLength(value.text) <= maxBytes
 				? { kind: "text", text: value.text }
 				: null;
 		return { kind: value.kind } as Outcome;
@@ -115,29 +118,48 @@ function interpret(data: unknown, maxBytes: number): Outcome {
 	return { kind: "text", text };
 }
 
-const safePath = (value: string): string => value.replace(/[^\w./-]/g, "");
-
-function noteFor(
-	outcome: Outcome,
-	path: string,
-	maxBytes: number,
-): string | null {
-	const shown = safePath(path);
-	switch (outcome.kind) {
-		case "oversize":
-			return `${shown} is larger than ${maxBytes} bytes and was skipped`;
-		case "encoding":
-			return `${shown} is not valid UTF-8 and was skipped`;
-		case "not-file":
-			return `${shown} is not a regular file and was skipped`;
-		default:
-			return null;
-	}
-}
+type Failure = "oversize" | "encoding" | "not-file" | "error";
 
 interface FileResult {
 	file?: RuleFile;
-	note?: string;
+	failure?: Failure;
+}
+
+const plural = (count: number, one: string, many: string): string =>
+	count === 1 ? one : many;
+
+function rootNote(failure: Failure): string {
+	switch (failure) {
+		case "oversize":
+			return `${RULES_FILE} is larger than ${ROOT_MAX_BYTES} bytes and was skipped`;
+		case "encoding":
+			return `${RULES_FILE} is not valid UTF-8 and was skipped`;
+		case "not-file":
+			return `${RULES_FILE} is not a regular file and was skipped`;
+		default:
+			return `${RULES_FILE} could not be read`;
+	}
+}
+
+const SUBDIRECTORY_REASONS: ReadonlyArray<readonly [Failure, string]> = [
+	["oversize", `larger than ${SUB_MAX_BYTES} bytes and skipped`],
+	["encoding", "not valid UTF-8 and skipped"],
+	["not-file", "not a regular file and skipped"],
+];
+
+function subdirectoryNotes(failures: readonly Failure[]): string[] {
+	const lead = (count: number) =>
+		`${count} subdirectory ${RULES_FILE} ${plural(count, "file", "files")}`;
+	const unreadable = failures.filter((f) => f === "error").length;
+	return [
+		...(unreadable > 0 ? [`${lead(unreadable)} could not be read`] : []),
+		...SUBDIRECTORY_REASONS.flatMap(([failure, reason]) => {
+			const count = failures.filter((f) => f === failure).length;
+			return count > 0
+				? [`${lead(count)} ${plural(count, "was", "were")} ${reason}`]
+				: [];
+		}),
+	];
 }
 
 interface LoadContext {
@@ -162,7 +184,7 @@ async function loadFile(
 		let outcome: Outcome | null = null;
 		if (kv && key) {
 			try {
-				outcome = parseOutcome(await kv.get(key));
+				outcome = parseOutcome(await kv.get(key), maxBytes);
 			} catch {
 				console.warn("review rules cache read failed", { owner, repo });
 			}
@@ -188,27 +210,34 @@ async function loadFile(
 				}
 			}
 		}
-		const note = noteFor(outcome, path, maxBytes);
-		if (note) return { note };
+		if (
+			outcome.kind === "oversize" ||
+			outcome.kind === "encoding" ||
+			outcome.kind === "not-file"
+		)
+			return { failure: outcome.kind };
 		if (outcome.kind !== "text" || !outcome.text.trim()) return {};
-		return { file: { path, dir, text: outcome.text, truncated: false } };
+		return {
+			file: {
+				path: safePath(path),
+				dir: safePath(dir),
+				text: outcome.text,
+				truncated: false,
+			},
+		};
 	} catch (err) {
 		const status = (err as { status?: unknown } | null)?.status;
 		console.warn("review rules fetch failed", {
 			owner,
 			repo,
-			path,
 			status: typeof status === "number" ? status : undefined,
 		});
-		return { note: `${safePath(path)} could not be read` };
+		return { failure: "error" };
 	}
 }
 
 const hasControlChar = (value: string): boolean =>
-	[...value].some((char) => {
-		const code = char.charCodeAt(0);
-		return code < 0x20 || (code >= 0x7f && code <= 0x9f);
-	});
+	[...value].some(isControlChar);
 
 function rankDirs(changedPaths: readonly string[]): {
 	kept: string[];
@@ -243,6 +272,14 @@ export function candidateDirs(changedPaths: readonly string[]): string[] {
 	return rankDirs(changedPaths).kept;
 }
 
+function cutOnCharBoundary(text: string, limit: number): string {
+	const bytes = Buffer.from(text);
+	let end = Math.min(limit, bytes.length);
+	while (end > 0 && end < bytes.length && ((bytes[end] ?? 0) & 0xc0) === 0x80)
+		end--;
+	return bytes.subarray(0, end).toString("utf8");
+}
+
 export function capTotalBytes(
 	files: readonly RuleFile[],
 	limit: number = TOTAL_MAX_BYTES,
@@ -250,6 +287,7 @@ export function capTotalBytes(
 	const kept: RuleFile[] = [];
 	const notes: string[] = [];
 	let remaining = limit;
+	let skipped = 0;
 	for (const file of files) {
 		const size = Buffer.byteLength(file.text);
 		if (size <= remaining) {
@@ -258,21 +296,23 @@ export function capTotalBytes(
 			continue;
 		}
 		if (remaining > 0) {
-			const text = Buffer.from(file.text)
-				.subarray(0, remaining)
-				.toString("utf8")
-				.replace(/\uFFFD+$/, "");
-			kept.push({ ...file, text, truncated: true });
+			kept.push({
+				...file,
+				text: cutOnCharBoundary(file.text, remaining),
+				truncated: true,
+			});
 			notes.push(
-				`${safePath(file.path)} was cut at the ${limit} byte limit for rules`,
+				`${file.dir ? `a subdirectory ${RULES_FILE}` : RULES_FILE} was cut at the ${limit} byte limit for rules`,
 			);
 			remaining = 0;
 			continue;
 		}
-		notes.push(
-			`${safePath(file.path)} was skipped: the ${limit} byte limit for rules was reached`,
-		);
+		skipped++;
 	}
+	if (skipped > 0)
+		notes.push(
+			`${skipped} ${RULES_FILE} ${plural(skipped, "file was", "files were")} skipped: the ${limit} byte limit for rules was reached`,
+		);
 	return { files: kept, notes };
 }
 
@@ -285,17 +325,6 @@ function boundNotes(notes: readonly string[]): string[] {
 	];
 }
 
-function collapseFileNotes(notes: readonly string[]): string[] {
-	if (notes.length <= MAX_FILE_NOTES) return [...notes];
-	return [
-		...notes.slice(0, MAX_FILE_NOTES),
-		`${notes.length - MAX_FILE_NOTES} more ${RULES_FILE} files could not be read or were skipped`,
-	];
-}
-
-const plural = (count: number, one: string, many: string): string =>
-	count === 1 ? one : many;
-
 export async function fetchReviewRules(args: {
 	octokit: RepoConfigOctokit;
 	owner: string;
@@ -303,6 +332,7 @@ export async function fetchReviewRules(args: {
 	kv: RepoConfigKv | null;
 	changedPaths?: readonly string[];
 	deadlineMs?: number;
+	head?: DefaultBranchHead;
 }): Promise<ReviewRules> {
 	const {
 		octokit,
@@ -321,11 +351,8 @@ export async function fetchReviewRules(args: {
 	const work = (async () => {
 		let ctx: LoadContext;
 		try {
-			const { branch, sha } = await resolveDefaultBranchHead(
-				octokit,
-				owner,
-				repo,
-			);
+			const { branch, sha } =
+				args.head ?? (await resolveDefaultBranchHead(octokit, owner, repo));
 			ctx = { octokit, owner, repo, kv, branch, sha };
 		} catch (err) {
 			const status = (err as { status?: unknown } | null)?.status;
@@ -374,13 +401,12 @@ export async function fetchReviewRules(args: {
 	const done = [...results];
 	const unread = done.filter((r) => r === undefined).length;
 	const files = done.flatMap((r) => (r?.file ? [r.file] : []));
-	const rootNote = done[0]?.note ? [done[0].note] : [];
-	const fileNotes = collapseFileNotes(
-		done.slice(1).flatMap((r) => (r?.note ? [r.note] : [])),
-	);
+	const rootFailure = done[0]?.failure;
 	const notes = [
-		...rootNote,
-		...fileNotes,
+		...(rootFailure ? [rootNote(rootFailure)] : []),
+		...subdirectoryNotes(
+			done.slice(1).flatMap((r) => (r?.failure ? [r.failure] : [])),
+		),
 		...(omitted > 0
 			? [
 					`${omitted} ${plural(omitted, "directory was", "directories were")} not looked up for ${RULES_FILE}`,
