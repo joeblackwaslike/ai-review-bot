@@ -17,7 +17,7 @@ Anthropic's Code Review solved the prose half with a `REVIEW.md` at the repo roo
 - A root `REVIEW.md` on the default branch is injected into every reviewer's prompt as repository review rules.
 - A `REVIEW.md` in a subdirectory adds rules for changed files under that directory, nearest directory last.
 - The per-repo structured override is read from `.ai-review.yaml` at the root of the reviewed repo. The `.github/ai-review.yml` path is removed.
-- Two settings are added to the structured override because prose cannot express them safely: `review.ignorePaths` and `routing.deepPaths`.
+- One setting is added to the structured override because prose cannot express it safely: `review.ignorePaths`. Per-repo escalation by path already exists as `routing.sensitivePathPatterns` and is kept as is.
 - A PR that edits `REVIEW.md` or `.ai-review.yaml` is reviewed under the rules already on the default branch. Its edits apply from the next PR.
 - Rule text is data. It cannot approve a PR, skip a PR, change the review event, or grant a tool.
 
@@ -60,22 +60,26 @@ Anthropic's Code Review solved the prose half with a `REVIEW.md` at the repo roo
 | `REVIEW.md` | root of the reviewed repo | prose rules for the whole repo | default branch head |
 | `REVIEW.md` | any subdirectory | prose rules for changed files under it | default branch head |
 
-The reviewed repo's `.ai-review.yaml` and the operator's `.ai-review.yaml` share a name and live in different places with different schemas. In this project's own repo they are the same file. The per-repo reader therefore applies the keys it knows and reports the keys it does not, instead of rejecting a file for unknown keys. A known key with a bad value still makes the whole file invalid, as today.
+The reviewed repo's `.ai-review.yaml` and the operator's `.ai-review.yaml` share a name and live in different places with different schemas. In this project's own repo they are the same file. The per-repo reader therefore applies the keys it knows and ignores the rest, instead of rejecting a file for unknown keys. The per-repo schema stops being strict at every level, because the operator file shares the `review`, `routing` and `reviewers.<id>` sections and carries operator keys inside them (`review.disabledSkills`, `reviewers.<id>.tiers`).
+
+Two rules keep that from hiding mistakes:
+
+- A key is reported (one notice line naming the dotted key, never its value) only when neither the per-repo schema nor the operator schema defines it at that path. A typo such as `review.minSeverty` is reported. `review.disabledSkills` is not, because the operator schema defines it.
+- A known key with a bad value still makes the whole file invalid, as today. One value changes: `reviewers.<id>.enabled` accepts `true` or `false`, and only `false` has an effect. This project's own file sets `enabled: true` for its reviewers, and the narrow-only rule already makes `true` a no-op.
 
 ### `.ai-review.yaml` additions
 
-`version: 1` stays. The existing fields (`reviewers`, `routing.sensitivePathPatterns`, `review.minSeverity`, `review.customPrompt`, `review.command`) keep their semantics. Two are added, both narrow-only:
+`version: 1` stays. The existing fields (`reviewers`, `routing.sensitivePathPatterns`, `review.minSeverity`, `review.customPrompt`, `review.command`) keep their semantics. One is added, narrow-only:
 
-- `review.ignorePaths`: up to 50 globs, each 3 to 100 characters. Files that match are dropped from what the reviewer sees and findings on them are discarded.
-- `routing.deepPaths`: up to 50 globs. A PR touching one is routed to the deep tier, never lower than the deployment would pick.
+- `review.ignorePaths`: up to 50 globs, each 3 to 100 characters, in the syntax of `compileGlob` in `src/reviewer-tools/glob-match.ts`. Files that match are dropped from the files the reviewer sees and findings on them are discarded. The review body gets one fixed-text line with the count of ignored files, the same way `repoCoverageNotice` reports disabled skills. When every changed file matches, the PR is skipped the way an all-generated PR is today, and the same line says why.
 
-Glob syntax follows `src/reviewer-tools/glob-match.ts`.
+`routing.deepPaths` was in the first draft and is dropped. `routing.sensitivePathPatterns` already routes a PR that touches a matching path to the complex tier, per repo, and a deep tier by path was not asked for.
 
 ### `REVIEW.md` loading
 
 1. After the structured file, fetch `REVIEW.md` at the repo root.
-2. From the PR's changed paths, compute the distinct ancestor directories, skip any directory that has a path segment in the skip list below, cap at 20 directories, and fetch `<dir>/REVIEW.md` for each, deepest last.
-3. Cache each fetch in KV as `repo-config:{owner}/{repo}@{sha}:{path}` for 600 seconds, including 404s.
+2. From the PR's changed paths, compute the distinct ancestor directories and skip any directory that has a path segment in the skip list below. If more than 20 remain, keep the 20 with the most changed files under them (ties by path) and add one notice line saying how many were not looked up. Fetch `<dir>/REVIEW.md` for the kept directories, at most 5 at a time, and inject them deepest last.
+3. Cache each fetch in KV as `repo-config:{owner}/{repo}@{sha}:{path}` for 600 seconds, including 404s. The structured file moves to the same keyed form (path in the key), so results cached from the old `.github/ai-review.yml` path are never read back as `.ai-review.yaml`.
 4. A missing file is normal and adds no notice. A fetch error, oversize file or bad UTF-8 skips that file and adds one notice line naming the path and the reason, never the content.
 
 Skip list for subdirectory files, taken from Anthropic's documented list and to be confirmed against it by the builder: `test`, `tests`, `__tests__`, `testdata`, `fixtures`, `__fixtures__`, `golden`, `corpus`, `snapshots`, `__snapshots__`, `example`, `examples`, `sample`, `samples`, `demo`, `demos`, `generated`, `vendor`, `third_party`, `third-party`, `thirdparty`, `node_modules`, `bower_components`, `external`, `extern`, `deps`, `godeps`, `pods`, `carthage`, `site-packages`, `contrib`.
@@ -117,15 +121,16 @@ Rules change what the model reports and how it labels severity, through the prom
 - Subdirectory files use Anthropic's skip list and are capped at 20 lookups per PR.
 - The per-repo reader accepts unknown keys and reports them, so this project's own `.ai-review.yaml` is not rejected when it reviews itself.
 - `.github/ai-review.yml` is removed outright, with no deprecation window.
-- Only two new structured settings in v1 (`review.ignorePaths`, `routing.deepPaths`).
+- Only one new structured setting in v1 (`review.ignorePaths`). `routing.deepPaths` was dropped after hardening because `routing.sensitivePathPatterns` already covers per-repo path escalation.
+- When more than 20 directories qualify, the 20 with the most changed files are looked up.
 - The org layer is deferred.
 
 ## Verification
 
-- Unit tests with a fake contents API for: root and subdirectory `REVIEW.md` load order; skip-list directories; the 20-directory cap; 404s cached; oversize, bad UTF-8 and fetch-error notices; unknown keys reported while known keys apply; a bad value in a known key invalidates the file.
+- Unit tests with a fake contents API for: root and subdirectory `REVIEW.md` load order; skip-list directories; the 20-directory cap keeping the busiest directories; 404s cached; oversize, bad UTF-8 and fetch-error notices; a key unknown to both schemas reported while a key only the operator schema defines is not; a bad value in a known key invalidates the file; this repository's own `.ai-review.yaml` parses as a valid per-repo file with no notice.
 - Prompt tests: the new section appears only when a file loaded; hostile text (a fake `## Custom Instructions` heading, a fence, control characters) stays inside its block.
 - Trust tests: a PR whose head edits `REVIEW.md` or `.ai-review.yaml` is reviewed with the default branch's copy; the review event does not change when rule text says to approve.
-- `ignorePaths` drops a finding on a matching file; `deepPaths` raises the tier and never lowers it.
+- `ignorePaths` drops matching files and findings on them, adds the count line, and skips the PR when every file matches.
 - The sandbox path (`runScheduledReview`) and the webhook path both receive the rules.
 - No priced replay run is required. A live check on one real PR with a committed `REVIEW.md` is part of the final step.
 
@@ -133,7 +138,7 @@ Rules change what the model reports and how it labels severity, through the prom
 
 1. Move the per-repo override to root `.ai-review.yaml` with unknown-key reporting, remove the `.github` path, rewrite the docs.
 2. Root `REVIEW.md` fetch, caps, notices, and prompt injection, on both the webhook and sandbox paths.
-3. Subdirectory `REVIEW.md` with the skip list, plus `review.ignorePaths` and `routing.deepPaths`.
+3. Subdirectory `REVIEW.md` with the skip list, plus `review.ignorePaths`.
 
 ## Left to the builder
 
