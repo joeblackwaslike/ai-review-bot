@@ -6,20 +6,19 @@ describe("RepoConfigSchema", () => {
 	it("accepts a minimal file", () => {
 		expect(RepoConfigSchema.safeParse({ version: 1 }).success).toBe(true);
 	});
-	it("rejects enabled true", () => {
+	it("accepts enabled true as a no-op", () => {
 		const r = RepoConfigSchema.safeParse({
 			version: 1,
 			reviewers: { anthropic: { enabled: true } },
 		});
-		expect(r.success).toBe(false);
+		expect(r.success).toBe(true);
 	});
-	it("rejects an unknown key", () => {
+	it("strips unknown keys instead of rejecting them", () => {
 		expect(RepoConfigSchema.safeParse({ version: 1, extra: 1 }).success).toBe(
-			false,
+			true,
 		);
-		expect(
-			RepoConfigSchema.safeParse({ version: 1, review: { nope: 1 } }).success,
-		).toBe(false);
+		const parsed = RepoConfigSchema.parse({ version: 1, review: { nope: 1 } });
+		expect(parsed.review).toEqual({});
 	});
 	it("rejects an unknown skill name", () => {
 		const bad = {
@@ -125,5 +124,18 @@ describe("RepoConfigSchema", () => {
 		expect(parse("")).toBe(false);
 		expect(parse("  \n\t")).toBe(false);
 		expect(parse("Check billing.")).toBe(true);
+	});
+	it("accepts 50 ignorePaths globs and rejects 51 or a 2-character glob", () => {
+		const parse = (ignorePaths: string[]) =>
+			RepoConfigSchema.safeParse({ version: 1, review: { ignorePaths } })
+				.success;
+		expect(parse(Array.from({ length: 50 }, (_, i) => `gen/${i}/**`))).toBe(
+			true,
+		);
+		expect(parse(Array.from({ length: 51 }, (_, i) => `gen/${i}/**`))).toBe(
+			false,
+		);
+		expect(parse(["ab"])).toBe(false);
+		expect(parse(["x".repeat(101)])).toBe(false);
 	});
 });

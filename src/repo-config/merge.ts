@@ -1,6 +1,8 @@
 import type { ValueSource } from "../config/env.js";
 import type { Config } from "../config/schema.js";
+import { compileGlob } from "../reviewer-tools/glob-match.js";
 import { SKILL_NAMES } from "../skill-names.js";
+import type { ReviewRules } from "./review-rules.js";
 import type { RepoConfig } from "./schema.js";
 
 type Tier = NonNullable<Config["reviewers"][string]["runOn"]>[number];
@@ -15,8 +17,11 @@ export interface RepoOverrides {
 	minSeverity: MinSeverity;
 	repoMinSeverity?: MinSeverity;
 	ignoredKeys: string[];
+	ignorePaths: string[];
+	ignorePathsRejected?: number;
 	customPrompt?: string;
 	command?: string;
+	reviewRules?: ReviewRules;
 }
 
 const SEVERITY_ORDER: readonly MinSeverity[] = ["P3", "P2", "P1"];
@@ -91,6 +96,9 @@ export function mergeRepoConfig(args: {
 	)
 		ignoredKeys.push("review.command");
 
+	const ignorePaths = repo?.review?.ignorePaths ?? [];
+	const ignorePathsRejected = ignoreMatcher(ignorePaths).rejected;
+
 	return {
 		reviewerDisabled,
 		runOn,
@@ -100,6 +108,8 @@ export function mergeRepoConfig(args: {
 		minSeverity,
 		repoMinSeverity,
 		ignoredKeys,
+		ignorePaths,
+		...(ignorePathsRejected > 0 && { ignorePathsRejected }),
 		customPrompt:
 			repoMayOverride(sources["review.customPrompt"]) &&
 			repo?.review?.customPrompt?.trim()
@@ -135,4 +145,48 @@ export function repoIgnoredNotice(keys: readonly string[]): string | null {
 	if (keys.length === 0) return null;
 	const many = keys.length > 1;
 	return `Repository setting${many ? "s" : ""} ${keys.join(", ")} ignored: the deployment environment sets ${many ? "them" : "it"}.`;
+}
+
+/** One fixed-text line for the review body from the notes `fetchReviewRules` built. They name a path and a reason, never file content. */
+export function repoRulesNotice(notes: readonly string[]): string | null {
+	return notes.length === 0 ? null : `Repository rules: ${notes.join("; ")}.`;
+}
+
+const MAX_LIST_ALTERNATIVES = 1024;
+
+/** The matcher for the repo's `review.ignorePaths` globs over repo-relative paths, compiled once. A trailing `/` means the whole directory. A glob that overflows, or that would push the list past 1024 brace-expanded alternatives in total, matches nothing and is counted in `rejected`. */
+export function ignoreMatcher(patterns: readonly string[]): {
+	matches: (path: string) => boolean;
+	rejected: number;
+} {
+	let budget = MAX_LIST_ALTERNATIVES;
+	let rejected = 0;
+	const matchers: Array<(path: string) => boolean> = [];
+	for (const pattern of patterns) {
+		const compiled = compileGlob(
+			pattern.endsWith("/") ? `${pattern}**` : pattern,
+		);
+		if ("overflow" in compiled || compiled.alternatives > budget) {
+			rejected++;
+			continue;
+		}
+		budget -= compiled.alternatives;
+		matchers.push(compiled.matches);
+	}
+	return {
+		matches: (path) => matchers.some((matches) => matches(path)),
+		rejected,
+	};
+}
+
+/** One fixed-text line for the review body with the count of files `review.ignorePaths` excluded. */
+export function ignoredNotice(count: number): string | null {
+	if (count <= 0) return null;
+	return `Repository setting review.ignorePaths excluded ${count} ${count === 1 ? "file" : "files"} from this review.`;
+}
+
+/** One fixed-text line for the review body when `review.ignorePaths` globs were dropped as too complex. */
+export function ignoreRejectedNotice(count: number): string | null {
+	if (count <= 0) return null;
+	return `${count} review.ignorePaths ${count === 1 ? "glob was" : "globs were"} too complex and ignored.`;
 }

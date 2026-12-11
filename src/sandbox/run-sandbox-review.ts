@@ -87,6 +87,7 @@ export interface PreparedRun {
 		headSha: string;
 		reviewer: ReviewerId;
 		model: string;
+		notices?: string[];
 	};
 }
 

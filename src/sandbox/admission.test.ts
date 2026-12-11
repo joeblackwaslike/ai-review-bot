@@ -56,6 +56,7 @@ interface World {
 	overrides?: Record<string, unknown>;
 	config?: Record<string, unknown>;
 	files?: unknown[];
+	seenPaths?: readonly string[];
 }
 
 function prepareFor(world: World) {
@@ -87,7 +88,10 @@ function prepareFor(world: World) {
 	const prepare = createPrepare({
 		octokit: octokit as never,
 		config: { ...config, ...world.config },
-		loadOverrides: async () => ({ overrides: world.overrides as never }),
+		loadOverrides: async (changedPaths) => {
+			world.seenPaths = changedPaths;
+			return { overrides: world.overrides as never };
+		},
 		jobBudgetMs: 420_000,
 		root: "/vercel/sandbox/rb",
 	});
@@ -127,6 +131,12 @@ describe("sandbox admission", () => {
 			trusted: true,
 		});
 		expect(result.run.trustedDiff.files).toEqual(["src/a.ts"]);
+		const stage = result.run.jobInput.stage as {
+			files: Array<{ filename: string }>;
+			scopedFiles: Array<{ filename: string }>;
+		};
+		expect(stage.files.map((f) => f.filename)).toEqual(["src/a.ts"]);
+		expect(stage.scopedFiles.map((f) => f.filename)).toEqual(["src/a.ts"]);
 		expect(result.run.trustedDiff.diffLines.get("src/a.ts")?.has(2)).toBe(true);
 		expect(result.run.trusted.reviewCount).toBe(1);
 	});
@@ -286,6 +296,87 @@ describe("sandbox admission", () => {
 			kind: "diff-only",
 			reason: "reviewer_disabled",
 		});
+	});
+
+	it("hands the PR's changed paths to the override loader", async () => {
+		const world: World = {
+			permission: writer,
+			files: [
+				{ filename: "src/a.ts", status: "modified", patch: PATCH },
+				{ filename: "svc/b.ts", status: "modified", patch: PATCH },
+			],
+		};
+		await prepareFor(world).prepare(message);
+		expect(world.seenPaths).toEqual(["src/a.ts", "svc/b.ts"]);
+	});
+
+	it("drops files that match review.ignorePaths from the stage", async () => {
+		const { prepare } = prepareFor({
+			permission: writer,
+			files: [
+				{ filename: "src/a.ts", status: "modified", patch: PATCH },
+				{ filename: "gen/b.ts", status: "modified", patch: PATCH },
+			],
+			overrides: {
+				reviewerDisabled: false,
+				disabledSkills: new Set(),
+				repoDisabledSkills: new Set(),
+				extraSensitivePatterns: [],
+				minSeverity: "P3",
+				ignoredKeys: [],
+				ignorePaths: ["gen/**"],
+			},
+		});
+		const result = await prepare(message);
+		if (result.kind !== "ready") throw new Error(result.kind);
+		expect(result.run.trustedDiff.files).toEqual(["src/a.ts"]);
+	});
+
+	it("carries the disclosure lines into the trusted inputs, and none when there is nothing to say", async () => {
+		const overrides = {
+			reviewerDisabled: false,
+			disabledSkills: new Set(),
+			repoDisabledSkills: new Set(),
+			extraSensitivePatterns: [],
+			minSeverity: "P3",
+			ignoredKeys: [],
+			ignorePaths: ["gen/**"],
+			ignorePathsRejected: 2,
+			reviewRules: { files: [], notes: ["REVIEW.md could not be read"] },
+		};
+		const noisy = await prepareFor({
+			permission: writer,
+			files: [
+				{ filename: "src/a.ts", status: "modified", patch: PATCH },
+				{ filename: "gen/b.ts", status: "modified", patch: PATCH },
+			],
+			overrides,
+		}).prepare(message);
+		if (noisy.kind !== "ready") throw new Error(noisy.kind);
+		expect(noisy.run.trusted.notices).toEqual([
+			"Repository setting review.ignorePaths excluded 1 file from this review.",
+			"2 review.ignorePaths globs were too complex and ignored.",
+			"Repository rules: REVIEW.md could not be read.",
+		]);
+		const quiet = await prepareFor({ permission: writer }).prepare(message);
+		if (quiet.kind !== "ready") throw new Error(quiet.kind);
+		expect(quiet.run.trusted.notices ?? []).toEqual([]);
+	});
+
+	it("goes diff-only when every file matches review.ignorePaths", async () => {
+		const { prepare } = prepareFor({
+			permission: writer,
+			overrides: {
+				reviewerDisabled: false,
+				disabledSkills: new Set(),
+				repoDisabledSkills: new Set(),
+				extraSensitivePatterns: [],
+				ignorePaths: ["src/**"],
+			},
+		});
+		const result = await prepare(message);
+		expect(result).toEqual({ kind: "diff-only", reason: "all_files_ignored" });
+		expect("run" in result).toBe(false);
 	});
 
 	it("goes diff-only when the reviewer skips the PR's tier", async () => {

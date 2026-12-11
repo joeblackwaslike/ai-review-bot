@@ -51,8 +51,23 @@ vi.mock("./config/load.js", async (importOriginal) => {
 		},
 	};
 });
+const mockResolveHead = vi.hoisted(() =>
+	vi.fn(async () => ({ branch: "main", sha: "a".repeat(40) })),
+);
 vi.mock("./repo-config/fetch.js", () => ({
 	fetchRepoConfig: mockFetchRepoConfig,
+	resolveDefaultBranchHead: mockResolveHead,
+}));
+const mockFetchReviewRules = vi.hoisted(() =>
+	vi.fn(
+		async (): Promise<{ files: unknown[]; notes: string[] }> => ({
+			files: [],
+			notes: [],
+		}),
+	),
+);
+vi.mock("./repo-config/review-rules.js", () => ({
+	fetchReviewRules: mockFetchReviewRules,
 }));
 
 vi.mock("./config.js", async (importOriginal) => ({
@@ -133,9 +148,12 @@ vi.mock("./feedback/kv.js", () => ({
 	})),
 }));
 
-function buildMockApp() {
+function buildMockApp(options: { paginate?: boolean } = {}) {
 	const request = vi.fn().mockResolvedValue({ data: {} });
-	const octokit = { request };
+	const octokit = {
+		request,
+		...(options.paginate && { paginate: vi.fn(async () => []) }),
+	};
 	const app = {
 		getInstallationOctokit: vi.fn().mockResolvedValue(octokit),
 	} as never;
@@ -204,7 +222,7 @@ describe("maybeSubmitReview", () => {
 
 			expect(outcome).toEqual({
 				status: "skipped",
-				reason: "disabled by the repository's .github/ai-review.yml",
+				reason: "disabled by the repository's .ai-review.yaml",
 			});
 			expect(mockBuildReview).not.toHaveBeenCalled();
 			expect(kvStore.size).toBe(0);
@@ -243,6 +261,142 @@ describe("maybeSubmitReview", () => {
 			expect(args.repoNote).toBe("a note");
 			expect(args.repoOverrides.minSeverity).toBe("P2");
 			expect([...args.repoOverrides.disabledSkills]).toEqual(["security-sast"]);
+		});
+
+		it("passes the repository REVIEW.md rules into buildReview", async () => {
+			const rules = {
+				files: [
+					{ path: "REVIEW.md", dir: "", text: "Skip nits.", truncated: false },
+				],
+				notes: [],
+			};
+			mockFetchReviewRules.mockResolvedValueOnce(rules);
+			const { app } = buildMockApp({ paginate: true });
+
+			await maybeSubmitReview({ app, ...baseArgs });
+
+			expect(
+				mockBuildReview.mock.calls[0]?.[0].repoOverrides.reviewRules,
+			).toEqual(rules);
+			expect(mockFetchReviewRules).toHaveBeenCalledWith(
+				expect.objectContaining({ owner: "owner", repo: "repo" }),
+			);
+		});
+
+		it("passes the PR's changed paths to the rules fetch", async () => {
+			const paginate = vi.fn(async () => [
+				{ filename: "a/b.ts" },
+				{ filename: "c.ts" },
+			]);
+			const octokit = {
+				request: vi.fn().mockResolvedValue({ data: {} }),
+				paginate,
+			};
+			const app = {
+				getInstallationOctokit: vi.fn().mockResolvedValue(octokit),
+			} as never;
+
+			await maybeSubmitReview({ app, ...baseArgs });
+
+			expect(mockFetchReviewRules).toHaveBeenCalledWith(
+				expect.objectContaining({ changedPaths: ["a/b.ts", "c.ts"] }),
+			);
+		});
+
+		it("falls back to the root REVIEW.md when the file list cannot be read", async () => {
+			vi.spyOn(console, "warn").mockImplementation(() => {});
+			const octokit = {
+				request: vi.fn().mockResolvedValue({ data: {} }),
+				paginate: vi.fn(async () => {
+					throw new Error("boom");
+				}),
+			};
+			const app = {
+				getInstallationOctokit: vi.fn().mockResolvedValue(octokit),
+			} as never;
+
+			await maybeSubmitReview({ app, ...baseArgs });
+
+			expect(mockFetchReviewRules).toHaveBeenCalledWith(
+				expect.objectContaining({ changedPaths: undefined }),
+			);
+			expect(mockBuildReview).toHaveBeenCalledTimes(1);
+		});
+
+		it("logs only the status when the repo config fetch fails", async () => {
+			const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+			mockFetchRepoConfig.mockRejectedValueOnce(
+				Object.assign(new Error("token ghs_secret"), { status: 500 }),
+			);
+			const { app } = buildMockApp();
+
+			await maybeSubmitReview({ app, ...baseArgs });
+
+			expect(JSON.stringify(warn.mock.calls)).not.toContain("ghs_secret");
+			expect(warn).toHaveBeenCalledWith(
+				"repo config fetch failed; using deployment config",
+				{ owner: "owner", repo: "repo", status: 500 },
+			);
+		});
+
+		it("resolves the default branch head once and hands it to both fetches", async () => {
+			const first = { branch: "main", sha: "a".repeat(40) };
+			mockResolveHead.mockClear();
+			mockResolveHead
+				.mockResolvedValueOnce(first)
+				.mockResolvedValueOnce({ branch: "main", sha: "b".repeat(40) });
+			const { app } = buildMockApp();
+
+			await maybeSubmitReview({ app, ...baseArgs });
+
+			expect(mockResolveHead).toHaveBeenCalledTimes(1);
+			expect(mockFetchRepoConfig).toHaveBeenCalledWith(
+				expect.objectContaining({ head: first }),
+			);
+			expect(mockFetchReviewRules).toHaveBeenCalledWith(
+				expect.objectContaining({ head: first }),
+			);
+		});
+
+		it("reports an unreadable rules fetch as a note and logs the status only", async () => {
+			const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+			mockFetchReviewRules.mockRejectedValueOnce(
+				Object.assign(new Error("token ghs_secret"), { status: 502 }),
+			);
+			const { app } = buildMockApp({ paginate: true });
+
+			await maybeSubmitReview({ app, ...baseArgs });
+
+			expect(
+				mockBuildReview.mock.calls[0]?.[0].repoOverrides.reviewRules,
+			).toEqual({ files: [], notes: ["REVIEW.md could not be read"] });
+			expect(JSON.stringify(warn.mock.calls)).not.toContain("ghs_secret");
+			expect(warn).toHaveBeenCalledWith(
+				"review rules fetch failed; reviewing without them",
+				{ owner: "owner", repo: "repo", status: 502 },
+			);
+		});
+
+		it("notes that subdirectory files were not read when the file list fails", async () => {
+			const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+			const octokit = {
+				request: vi.fn().mockResolvedValue({ data: {} }),
+				paginate: vi.fn(async () => {
+					throw Object.assign(new Error("secret"), { status: 500 });
+				}),
+			};
+			const app = {
+				getInstallationOctokit: vi.fn().mockResolvedValue(octokit),
+			} as never;
+
+			await maybeSubmitReview({ app, ...baseArgs });
+
+			expect(
+				mockBuildReview.mock.calls[0]?.[0].repoOverrides.reviewRules.notes,
+			).toEqual([
+				"subdirectory REVIEW.md files were not read: changed file list unavailable",
+			]);
+			expect(JSON.stringify(warn.mock.calls)).not.toContain("secret");
 		});
 
 		it("passes deployment review.disabledSkills into buildReview as disabled, not as repo-sourced", async () => {
@@ -2285,6 +2439,43 @@ describe("runScheduledReview", () => {
 			expect(octokit.request).not.toHaveBeenCalled();
 		});
 
+		it("gives the sandbox path overrides that carry the REVIEW.md rules", async () => {
+			const rules = {
+				files: [
+					{ path: "REVIEW.md", dir: "", text: "Skip nits.", truncated: false },
+				],
+				notes: [],
+			};
+			await runScheduledReview(
+				{ ...message, headSha: SAME },
+				appOf(pullOctokit()),
+				config,
+			);
+			const { loadOverrides } = sandboxMocks.buildDeps.mock.calls[0]?.[0] as {
+				loadOverrides: () => Promise<{
+					overrides?: { reviewRules?: unknown };
+				}>;
+			};
+			mockFetchReviewRules.mockResolvedValueOnce(rules);
+			expect((await loadOverrides()).overrides?.reviewRules).toEqual(rules);
+		});
+
+		it("forwards the changed paths to the rules fetch from the sandbox loader", async () => {
+			await runScheduledReview(
+				{ ...message, headSha: SAME },
+				appOf(pullOctokit()),
+				config,
+			);
+			const { loadOverrides } = sandboxMocks.buildDeps.mock.calls[0]?.[0] as {
+				loadOverrides: (paths?: string[]) => Promise<unknown>;
+			};
+			mockFetchReviewRules.mockClear();
+			await loadOverrides(["a/b.ts"]);
+			expect(mockFetchReviewRules).toHaveBeenCalledWith(
+				expect.objectContaining({ changedPaths: ["a/b.ts"] }),
+			);
+		});
+
 		it("reports a superseded sandbox run as superseded", async () => {
 			sandboxMocks.run.mockResolvedValue("superseded");
 			const result = await runScheduledReview(
@@ -2511,7 +2702,7 @@ describe("runScheduledReview", () => {
 			metadata: DEFAULT_METADATA,
 		});
 		mockScheduleReview.mockClear();
-		const paginate = vi.fn(async () => [
+		const paginate = vi.fn(async (_route: string) => [
 			{ user: { login: "coderabbitai[bot]" }, commit_id: "OLDER" },
 		]);
 		const request = vi.fn(async (route: string) => {
@@ -2545,7 +2736,9 @@ describe("runScheduledReview", () => {
 		);
 
 		expect(result).toEqual({ status: "reviewed" });
-		expect(paginate).not.toHaveBeenCalled();
+		expect(
+			paginate.mock.calls.some(([route]) => route.endsWith("/reviews")),
+		).toBe(false);
 		expect(
 			request.mock.calls.some(([route]) => route.includes("/search/issues")),
 		).toBe(false);
@@ -2991,6 +3184,18 @@ describe("issue_comment review commands with a repo command", () => {
 
 		await sendComment("/lgtm");
 		expect(mockBuildReview).toHaveBeenCalledTimes(1);
+	});
+
+	it("looks up the repo command without reading REVIEW.md", async () => {
+		mockFetchRepoConfig.mockResolvedValue({
+			config: { version: 1, review: { command: "/lgtm" } },
+		});
+		mockFetchReviewRules.mockClear();
+
+		await sendComment("/ai-review");
+
+		expect(mockFetchReviewRules).not.toHaveBeenCalled();
+		expect(mockBuildReview).not.toHaveBeenCalled();
 	});
 
 	it("passes requestStartedAtMs from the issue_comment handler to buildReview", async () => {

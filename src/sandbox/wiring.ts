@@ -66,7 +66,10 @@ export interface SandboxWiring {
 	config: AppConfig;
 	message: ReviewRunMessage;
 	kv: KvClient;
-	loadOverrides(): Promise<{ overrides?: RepoOverrides; note?: string }>;
+	loadOverrides(changedPaths?: readonly string[]): Promise<{
+		overrides?: RepoOverrides;
+		note?: string;
+	}>;
 	diffOnly(): Promise<"reviewed" | "superseded">;
 	requestStartedAtMs?: number;
 	env?: Env;

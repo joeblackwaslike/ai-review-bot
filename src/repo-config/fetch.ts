@@ -1,8 +1,10 @@
 import { parse } from "yaml";
+import { ConfigSchema } from "../config/schema.js";
 import type { KvClient } from "../feedback/kv.js";
 import { type RepoConfig, RepoConfigSchema } from "./schema.js";
+import { findUnknownKeys } from "./unknown-keys.js";
 
-export const REPO_CONFIG_PATH = ".github/ai-review.yml";
+export const REPO_CONFIG_PATH = ".ai-review.yaml";
 const MAX_BYTES = 20_000;
 const CACHE_TTL_SECONDS = 600;
 const MAX_ALIAS_COUNT = 10;
@@ -35,7 +37,7 @@ export interface RepoConfigOctokit {
 	};
 }
 
-type RepoConfigKv = Pick<KvClient, "get" | "set">;
+export type RepoConfigKv = Pick<KvClient, "get" | "set">;
 
 const NOTE_LIMIT = 200;
 const SHA_PATTERN = /^[0-9a-f]{7,40}$/;
@@ -45,7 +47,7 @@ const note = (text: string): RepoConfigResult => ({
 });
 
 function cleanNote(text: string): string {
-	return text.replace(/[^\w .,()/-]/g, "?").slice(0, NOTE_LIMIT);
+	return text.replace(/[^\w .,:()/-]/g, "?").slice(0, NOTE_LIMIT);
 }
 
 function safeToken(value: unknown): string {
@@ -59,7 +61,7 @@ function fieldPath(path: ReadonlyArray<PropertyKey>): string {
 	return joined.slice(0, 120);
 }
 
-function decode(content: string): string | null {
+export function decodeBase64Utf8(content: string): string | null {
 	if (!/^[A-Za-z0-9+/=\s]*$/.test(content)) return null;
 	try {
 		return new TextDecoder("utf-8", { fatal: true }).decode(
@@ -84,7 +86,7 @@ function interpret(data: unknown): RepoConfigResult {
 	if (typeof size === "number" && size > MAX_BYTES) {
 		return note(`${REPO_CONFIG_PATH} is larger than ${MAX_BYTES} bytes`);
 	}
-	const text = decode(content);
+	const text = decodeBase64Utf8(content);
 	if (text === null) return note(`${REPO_CONFIG_PATH} is not valid UTF-8`);
 	if (Buffer.byteLength(text) > MAX_BYTES) {
 		return note(`${REPO_CONFIG_PATH} is larger than ${MAX_BYTES} bytes`);
@@ -96,14 +98,21 @@ function interpret(data: unknown): RepoConfigResult {
 		return note(`${REPO_CONFIG_PATH} is not valid YAML`);
 	}
 	const parsed = RepoConfigSchema.safeParse(raw);
-	if (parsed.success) return { config: parsed.data };
-	const issue = parsed.error.issues[0];
-	if (issue?.code === "unrecognized_keys") {
-		const key = (issue as { keys?: unknown[] }).keys?.[0];
-		return note(
-			`${REPO_CONFIG_PATH} is invalid at ${fieldPath(issue.path)} (unrecognized_keys: ${safeToken(key)})`,
-		);
+	if (parsed.success) {
+		const unknown = findUnknownKeys(raw, RepoConfigSchema, ConfigSchema);
+		if (unknown.length === 0) return { config: parsed.data };
+		const keys = unknown
+			.map((key) => key.split(".").map(safeToken).join("."))
+			.join(", ");
+		return {
+			config: parsed.data,
+			note: `${REPO_CONFIG_PATH} has keys no schema defines: ${keys}`.slice(
+				0,
+				NOTE_LIMIT,
+			),
+		};
 	}
+	const issue = parsed.error.issues[0];
 	return note(
 		`${REPO_CONFIG_PATH} is invalid at ${fieldPath(issue?.path ?? [])} (${issue?.code ?? "invalid"})`,
 	);
@@ -128,7 +137,10 @@ async function readThrough(
 		};
 		if (config !== undefined) {
 			const parsed = RepoConfigSchema.safeParse(config);
-			return parsed.success ? { config: parsed.data } : null;
+			if (!parsed.success) return null;
+			return typeof cachedNote === "string"
+				? { config: parsed.data, note: cleanNote(cachedNote) }
+				: { config: parsed.data };
 		}
 		if (typeof cachedNote === "string") return { note: cleanNote(cachedNote) };
 		return Object.keys(value).length === 0 ? {} : null;
@@ -152,24 +164,43 @@ async function writeThrough(
 	}
 }
 
+export interface DefaultBranchHead {
+	branch: string;
+	sha: string;
+}
+
+export async function resolveDefaultBranchHead(
+	octokit: RepoConfigOctokit,
+	owner: string,
+	repo: string,
+): Promise<DefaultBranchHead> {
+	const { data: repoData } = await octokit.rest.repos.get({ owner, repo });
+	const branch = repoData.default_branch;
+	const { data: branchData } = await octokit.rest.repos.getBranch({
+		owner,
+		repo,
+		branch,
+	});
+	return { branch, sha: branchData.commit.sha };
+}
+
+export const isValidSha = (sha: string): boolean => SHA_PATTERN.test(sha);
+
 export async function fetchRepoConfig(args: {
 	octokit: RepoConfigOctokit;
 	owner: string;
 	repo: string;
 	kv: RepoConfigKv | null;
+	head?: DefaultBranchHead;
 }): Promise<RepoConfigResult> {
 	const { octokit, owner, repo, kv } = args;
 	try {
-		const { data: repoData } = await octokit.rest.repos.get({ owner, repo });
-		const branch = repoData.default_branch;
-		const { data: branchData } = await octokit.rest.repos.getBranch({
-			owner,
-			repo,
-			branch,
-		});
-		const sha = branchData.commit.sha;
-		const validSha = SHA_PATTERN.test(sha);
-		const key = validSha ? `repo-config:${owner}/${repo}@${sha}` : null;
+		const { branch, sha } =
+			args.head ?? (await resolveDefaultBranchHead(octokit, owner, repo));
+		const validSha = isValidSha(sha);
+		const key = validSha
+			? `repo-config:${owner}/${repo}@${sha}:${REPO_CONFIG_PATH}`
+			: null;
 		const cached = await readThrough(kv, key, { owner, repo });
 		if (cached) return cached;
 

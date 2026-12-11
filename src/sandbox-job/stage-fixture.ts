@@ -32,8 +32,15 @@ export const stageSource: AgentStageSource = {
 		extraSensitivePatterns: [],
 		minSeverity: "P2",
 		ignoredKeys: [],
+		ignorePaths: [],
 		repoMinSeverity: undefined,
 		command: undefined,
+		reviewRules: {
+			files: [
+				{ path: "REVIEW.md", dir: "", text: "Skip nits.", truncated: false },
+			],
+			notes: ["a note"],
+		},
 	},
 	files,
 	scopedFiles: files,

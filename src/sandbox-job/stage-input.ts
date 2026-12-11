@@ -178,6 +178,20 @@ const LoadedLedgerSchema = z.object({
 	reviewIds: z.array(num),
 });
 
+export const ReviewRulesSchema = z.object({
+	files: z
+		.array(
+			z.object({
+				path: text.max(300),
+				dir: text.max(300),
+				text: text.max(32_000),
+				truncated: z.boolean(),
+			}),
+		)
+		.max(21),
+	notes: z.array(text.max(300)).max(30),
+});
+
 const WireRepoOverridesSchema = z.object({
 	reviewerDisabled: z.boolean(),
 	runOn: z.array(z.enum(TIERS)).optional(),
@@ -187,8 +201,11 @@ const WireRepoOverridesSchema = z.object({
 	minSeverity: z.enum(MIN_SEVERITIES),
 	repoMinSeverity: z.enum(MIN_SEVERITIES).optional(),
 	ignoredKeys: strings,
+	ignorePaths: z.array(text.max(100)).max(50),
+	ignorePathsRejected: z.number().int().nonnegative().optional(),
 	customPrompt: text.optional(),
 	command: text.optional(),
+	reviewRules: ReviewRulesSchema.optional(),
 });
 
 const PriceSchema = z.object({

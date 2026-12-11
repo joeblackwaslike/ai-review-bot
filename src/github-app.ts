@@ -20,10 +20,16 @@ import {
 } from "./notify.js";
 import { primePrices } from "./pricing.js";
 import {
+	type DefaultBranchHead,
 	fetchRepoConfig,
 	type RepoConfigOctokit,
+	resolveDefaultBranchHead,
 } from "./repo-config/fetch.js";
 import { mergeRepoConfig, type RepoOverrides } from "./repo-config/merge.js";
+import {
+	fetchReviewRules,
+	type ReviewRules,
+} from "./repo-config/review-rules.js";
 import { resolveStaleThreads } from "./resolve-threads.js";
 import type { ReviewContext, ReviewDecision } from "./review.js";
 import { buildReview } from "./review.js";
@@ -489,32 +495,127 @@ async function hasExistingComment(
 	return false;
 }
 
+const FILE_LIST_UNAVAILABLE_NOTE =
+	"subdirectory REVIEW.md files were not read: changed file list unavailable";
+
+const errorStatus = (err: unknown): number | undefined => {
+	const status = (err as { status?: unknown } | null)?.status;
+	return typeof status === "number" ? status : undefined;
+};
+
+/** The PR's changed file paths, which pick the subdirectory `REVIEW.md` files to read. `undefined` when the list cannot be read, so the review falls back to the root file. */
+async function listChangedPaths(
+	octokit: Pick<Octokit, "paginate">,
+	owner: string,
+	repo: string,
+	pullNumber: number,
+): Promise<string[] | undefined> {
+	try {
+		const files = await octokit.paginate(
+			"GET /repos/{owner}/{repo}/pulls/{pull_number}/files",
+			{ owner, repo, pull_number: pullNumber, per_page: 100 },
+		);
+		return files.map((file) => file.filename);
+	} catch (err) {
+		console.warn(
+			"changed file list unavailable; reading only the root REVIEW.md",
+			{ owner, repo, pullNumber, status: errorStatus(err) },
+		);
+		return undefined;
+	}
+}
+
 async function loadRepoOverrides(args: {
 	octokit: RepoConfigOctokit;
 	owner: string;
 	repo: string;
 	reviewer: ReviewerId;
+	changedPaths?: readonly string[];
+	extraRuleNotes?: readonly string[];
+	withRules?: boolean;
 }): Promise<{ overrides?: RepoOverrides; note?: string }> {
-	const { octokit, owner, repo, reviewer } = args;
+	const {
+		octokit,
+		owner,
+		repo,
+		reviewer,
+		changedPaths,
+		extraRuleNotes = [],
+		withRules = true,
+	} = args;
 	const deployment = getConfigTree();
 	if (
 		!Object.hasOwn(deployment.reviewers, reviewer) ||
 		!deployment.reviewers[reviewer].enabled
 	)
 		return {};
+	let head: DefaultBranchHead | undefined;
+	try {
+		head = await resolveDefaultBranchHead(octokit, owner, repo);
+	} catch (err) {
+		console.warn("default branch head unavailable", {
+			owner,
+			repo,
+			status: errorStatus(err),
+		});
+	}
 	let fetched: Awaited<ReturnType<typeof fetchRepoConfig>> = {};
 	try {
-		fetched = await fetchRepoConfig({ octokit, owner, repo, kv: getKv() });
+		fetched = await fetchRepoConfig({
+			octokit,
+			owner,
+			repo,
+			kv: getKv(),
+			...(head && { head }),
+		});
 	} catch (err) {
-		console.warn("repo config fetch failed; using deployment config", err);
+		console.warn("repo config fetch failed; using deployment config", {
+			owner,
+			repo,
+			status: errorStatus(err),
+		});
 	}
+	let reviewRules: ReviewRules | undefined;
+	if (withRules) {
+		let rules: ReviewRules = { files: [], notes: [] };
+		try {
+			rules = await fetchReviewRules({
+				octokit,
+				owner,
+				repo,
+				kv: getKv(),
+				changedPaths,
+				...(head && { head }),
+			});
+		} catch (err) {
+			console.warn("review rules fetch failed; reviewing without them", {
+				owner,
+				repo,
+				status: errorStatus(err),
+			});
+			rules = { files: [], notes: ["REVIEW.md could not be read"] };
+		}
+		const notes = [...rules.notes, ...extraRuleNotes];
+		if (rules.files.length > 0 || notes.length > 0)
+			reviewRules = { files: rules.files, notes };
+	}
+	const merged = mergeRepoConfig({
+		deployment,
+		sources: getLoadedConfig().sources,
+		reviewerId: reviewer,
+		repo: fetched.config,
+	});
+	if (merged.ignorePathsRejected)
+		console.warn("review.ignorePaths globs too complex; they match nothing", {
+			owner,
+			repo,
+			rejected: merged.ignorePathsRejected,
+		});
 	return {
-		overrides: mergeRepoConfig({
-			deployment,
-			sources: getLoadedConfig().sources,
-			reviewerId: reviewer,
-			repo: fetched.config,
-		}),
+		overrides: {
+			...merged,
+			...(reviewRules && { reviewRules }),
+		},
 		note: fetched.note,
 	};
 }
@@ -922,11 +1023,14 @@ export async function maybeSubmitReview(args: {
 	const headSha = pullRequest.head.sha;
 	const octokit = await app.getInstallationOctokit(installationId);
 
+	const changedPaths = await listChangedPaths(octokit, owner, repo, pullNumber);
 	const { overrides: repoOverrides, note: repoNote } = await loadRepoOverrides({
 		octokit,
 		owner,
 		repo,
 		reviewer: config.reviewer,
+		changedPaths,
+		extraRuleNotes: changedPaths ? [] : [FILE_LIST_UNAVAILABLE_NOTE],
 	});
 	if (repoOverrides?.reviewerDisabled) {
 		console.log("review skipped: disabled by the repository's override file", {
@@ -936,7 +1040,7 @@ export async function maybeSubmitReview(args: {
 		});
 		return {
 			status: "skipped",
-			reason: "disabled by the repository's .github/ai-review.yml",
+			reason: "disabled by the repository's .ai-review.yaml",
 		};
 	}
 
@@ -1209,12 +1313,13 @@ export async function runScheduledReview(
 			config,
 			message,
 			kv,
-			loadOverrides: () =>
+			loadOverrides: (changedPaths) =>
 				loadRepoOverrides({
 					octokit,
 					owner: message.owner,
 					repo: message.repo,
 					reviewer: config.reviewer,
+					changedPaths,
 				}),
 			diffOnly: async () => {
 				fallbackStatus = (await diffOnly()).status;
@@ -1365,16 +1470,18 @@ function registerHandlers(app: App, configFn: () => Promise<AppConfig>) {
 					owner,
 					repo,
 					reviewer: config.reviewer,
+					withRules: false,
 				});
 				if (overrides?.command) {
 					commandName = overrides.command;
 					repoCommand = true;
 				}
 			} catch (err) {
-				console.warn(
-					"repo command lookup failed; using deployment command",
-					err,
-				);
+				console.warn("repo command lookup failed; using deployment command", {
+					owner,
+					repo,
+					status: errorStatus(err),
+				});
 			}
 		}
 

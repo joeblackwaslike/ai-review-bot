@@ -161,6 +161,9 @@ type PatternSegment = Token[] | "**";
 function segmentsMatch(pattern: PatternSegment[], path: string[]): boolean {
 	const m = pattern.length;
 	const n = path.length;
+	const only = pattern[0];
+	if (m === 1 && n === 1 && only !== "**" && only !== undefined)
+		return segmentMatches(only, path[0] as string);
 	let below = Array.from({ length: n + 1 }, (_, j) => j === n);
 	for (let i = m - 1; i >= 0; i--) {
 		const segment = pattern[i] as PatternSegment;
@@ -185,7 +188,7 @@ function segmentsMatch(pattern: PatternSegment[], path: string[]): boolean {
 }
 
 export type CompiledGlob =
-	| { matches: (path: string) => boolean }
+	| { matches: (path: string) => boolean; alternatives: number }
 	| { overflow: true };
 
 /** Expand a glob's braces once and return a matcher for repo-relative paths, or an overflow result when it expands to more than 512 alternatives. Gitignore-style: no `/` matches the basename at any depth, otherwise anchored at the root. Supports `*`, `**` as a whole segment, `?`, `[abc]`/`[a-z]`/`[!x]` classes, `\\` escapes and nested `{a,b}`; matching takes time proportional to pattern length times path length. */
@@ -201,6 +204,7 @@ export function compileGlob(glob: string): CompiledGlob {
 			.map((segment) => (segment === "**" ? "**" : tokenize(segment))),
 	);
 	return {
+		alternatives: patterns.length,
 		matches: (path) => {
 			const subject = anchored ? path : (path.split("/").pop() ?? path);
 			const segments = subject.split("/");

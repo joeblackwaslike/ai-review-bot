@@ -545,6 +545,7 @@ describe("runReviewAgents", () => {
 				extraSensitivePatterns: [],
 				minSeverity: "P3" as const,
 				ignoredKeys: [],
+				ignorePaths: [],
 			},
 		});
 
@@ -734,6 +735,7 @@ describe("runReviewAgents", () => {
 					extraSensitivePatterns: [],
 					minSeverity: "P3",
 					ignoredKeys: [],
+					ignorePaths: [],
 				},
 			}),
 		);

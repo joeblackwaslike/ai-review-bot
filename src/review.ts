@@ -94,9 +94,13 @@ import {
 } from "./relation.js";
 import { claimTitle } from "./replay/claims.js";
 import {
+	ignoredNotice,
+	ignoreMatcher,
+	ignoreRejectedNotice,
 	type RepoOverrides,
 	repoCoverageNotice,
 	repoIgnoredNotice,
+	repoRulesNotice,
 } from "./repo-config/merge.js";
 import type { ResolvedFindingRef } from "./resolve-threads.js";
 import { candidateFamilies, dropRetractions } from "./retraction.js";
@@ -289,7 +293,7 @@ export interface ReviewContext {
 	 * Callers open the corpus inside it, so a connection failure rejects here
 	 * instead of failing the review before any agent runs. */
 	recordDiscards?: (discards: Discard[]) => Promise<void>;
-	/** Restrictive overrides from the repository's `.github/ai-review.yml`. */
+	/** Restrictive overrides from the repository's `.ai-review.yaml`. */
 	repoOverrides?: RepoOverrides;
 	/** One sanitized line about an ignored repo file, shown in the review body. */
 	repoNote?: string;
@@ -2488,7 +2492,7 @@ async function buildReviewInner(
 		context,
 	);
 
-	const files = await context.octokit.paginate<PullFile>(
+	const listedFiles = await context.octokit.paginate<PullFile>(
 		"GET /repos/{owner}/{repo}/pulls/{pull_number}/files",
 		{
 			owner: context.owner,
@@ -2496,6 +2500,24 @@ async function buildReviewInner(
 			pull_number: context.pullNumber,
 		},
 	);
+	const { matches: isIgnored } = ignoreMatcher(
+		context.repoOverrides?.ignorePaths ?? [],
+	);
+	const files = listedFiles.filter((f) => !isIgnored(f.filename));
+	const ignoredFiles = listedFiles.length - files.length;
+	if (listedFiles.length > 0 && files.length === 0) {
+		console.log(
+			"review skipped: every changed file matches review.ignorePaths",
+			{
+				owner: context.owner,
+				repo: context.repo,
+				pullNumber: context.pullNumber,
+				ignored: ignoredFiles,
+				notice: ignoredNotice(ignoredFiles),
+			},
+		);
+		return null;
+	}
 
 	// Inject patches for files GitHub omitted from the files-list response
 	// (they exceed GitHub's inline-diff threshold). Fetching the full raw PR
@@ -2652,11 +2674,14 @@ async function buildReviewInner(
 	}
 	// Retargeted before the triage gate, so triage ids, markResolved, the SKIP
 	// blocking check and the posted body all see one list. A finding whose file is
-	// not in the PR cannot anchor to the head and stops being carried, unless
-	// the file list is cut short and absence proves nothing.
+	// not in the list below cannot anchor to the head and stops being carried. A
+	// file that review.ignorePaths now covers is not in that list, so it retires
+	// like a file removed from the PR. Completeness is judged on the unfiltered
+	// list, so ignoring files never makes a cut-short list look complete.
 	let retiredPrior: PersistedFinding[] = [];
 	const fileListComplete =
-		files.length >= context.changedFiles && files.length < PR_FILE_LIST_CAP;
+		listedFiles.length >= context.changedFiles &&
+		listedFiles.length < PR_FILE_LIST_CAP;
 	if (state) {
 		const { kept, retired } = retargetCarried(
 			state.findings.filter((f) => f.status === "open"),
@@ -2896,6 +2921,7 @@ async function buildReviewInner(
 			: NO_OUTSTANDING_CHECKS;
 	return renderDecision({
 		stage,
+		ignoredFiles,
 		commentPrefix: context.commentPrefix,
 		headSha: context.headSha,
 		reviewer: context.reviewer,
@@ -3315,7 +3341,12 @@ async function runStage(
 			customPrompt,
 			{
 				auth: context.auth,
-				prompt: { strictEvidenceRules: tuning.strictEvidenceRules },
+				prompt: {
+					strictEvidenceRules: tuning.strictEvidenceRules,
+					...(repoOverrides?.reviewRules && {
+						reviewRules: repoOverrides.reviewRules,
+					}),
+				},
 				abortSignal: AbortSignal.timeout(Math.max(1, deadline - Date.now())),
 				...(toolSession
 					? { tools: toolSession.env, deadline: { atMs: deadline } }
@@ -3691,6 +3722,11 @@ async function runStage(
 	const restated = new Map<string, PersistedFinding>();
 	const severityFloor =
 		repoOverrides?.minSeverity ?? getConfigTree().review.minSeverity;
+	const { matches: isIgnoredPath } = ignoreMatcher(
+		repoOverrides?.ignorePaths ?? [],
+	);
+	const onKeptPath = (finding: ModelInlineComment): boolean =>
+		!isIgnoredPath(finding.path);
 	const unsettledResults = agentResults.map((agentResult, index) => {
 		const discard = (
 			finding: DiscardedFinding,
@@ -3717,8 +3753,10 @@ async function runStage(
 				files,
 			),
 		};
+		const inlineKept = r.inline_comments.filter(onKeptPath);
+		const ignoredCount = r.inline_comments.length - inlineKept.length;
 		const generalFloor = applySeverityFloor(r.general_findings, severityFloor);
-		const inlineFloor = applySeverityFloor(r.inline_comments, severityFloor);
+		const inlineFloor = applySeverityFloor(inlineKept, severityFloor);
 		const floorDropped = [...generalFloor.dropped, ...inlineFloor.dropped];
 		for (const f of floorDropped) discard(f, "ADAPTIVE_LIMIT");
 		const blockingLeft = [...generalFloor.kept, ...inlineFloor.kept].some(
@@ -3728,7 +3766,7 @@ async function runStage(
 			{
 				...r,
 				event:
-					floorDropped.length > 0 &&
+					(floorDropped.length > 0 || ignoredCount > 0) &&
 					!blockingLeft &&
 					r.event === "REQUEST_CHANGES"
 						? "COMMENT"
@@ -4247,6 +4285,7 @@ const NO_OUTSTANDING_CHECKS: OutstandingChecksResult = {
 /** The stage result plus the inputs only the caller can vouch for. */
 export interface RenderInput {
 	stage: ReviewedStage;
+	ignoredFiles?: number;
 	commentPrefix: string;
 	headSha: string;
 	reviewer: ReviewerId;
@@ -4313,6 +4352,9 @@ export function renderDecision(input: RenderInput): ReviewDecision {
 				repoDisabledSkills: repoOverrides?.repoDisabledSkills ?? new Set(),
 				repoMinSeverity: repoOverrides?.repoMinSeverity,
 			}),
+			repoRulesNotice(repoOverrides?.reviewRules?.notes ?? []),
+			ignoredNotice(input.ignoredFiles ?? 0),
+			ignoreRejectedNotice(repoOverrides?.ignorePathsRejected ?? 0),
 		]
 			.filter(Boolean)
 			.join("\n\n"),

@@ -246,4 +246,27 @@ describe("renderSandboxDecision", () => {
 			readiness: 3,
 		});
 	});
+
+	it("renders the disclosure notices under the summary, and none when empty", () => {
+		const withNotices = renderSandboxDecision([], {
+			...trusted,
+			notices: [
+				"Repository setting review.ignorePaths excluded 2 files from this review.",
+				"1 review.ignorePaths glob was too complex and ignored.",
+				"Repository rules: REVIEW.md could not be read.",
+			],
+		});
+		expect(withNotices.body).toContain(
+			"Repository setting review.ignorePaths excluded 2 files from this review.",
+		);
+		expect(withNotices.body).toContain(
+			"1 review.ignorePaths glob was too complex and ignored.",
+		);
+		expect(withNotices.body).toContain(
+			"Repository rules: REVIEW.md could not be read.",
+		);
+		const plain = renderSandboxDecision([], trusted).body;
+		expect(plain).not.toContain("review.ignorePaths");
+		expect(plain).not.toContain("Repository rules");
+	});
 });

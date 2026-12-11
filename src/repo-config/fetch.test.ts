@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { fetchRepoConfig, type RepoConfigOctokit } from "./fetch.js";
 
@@ -47,9 +48,85 @@ describe("fetchRepoConfig", () => {
 		expect(getContent).toHaveBeenCalledWith({
 			owner: "o",
 			repo: "r",
-			path: ".github/ai-review.yml",
+			path: ".ai-review.yaml",
 			ref: SHA,
 		});
+	});
+
+	it("uses a head handed in without resolving the branch", async () => {
+		const { octokit, getContent } = fakeOctokit(async () =>
+			file("version: 1\n"),
+		);
+		const getBranch = vi.spyOn(octokit.rest.repos, "getBranch");
+		await fetchRepoConfig({
+			octokit,
+			owner: "o",
+			repo: "r",
+			kv: null,
+			head: { branch: "main", sha: "c".repeat(40) },
+		});
+		expect(getBranch).not.toHaveBeenCalled();
+		expect(getContent).toHaveBeenCalledWith(
+			expect.objectContaining({ ref: "c".repeat(40) }),
+		);
+	});
+
+	it("never asks for the old .github path", async () => {
+		const { octokit, getContent } = fakeOctokit(async () =>
+			file("version: 1\n"),
+		);
+		await run(octokit);
+		expect(getContent).not.toHaveBeenCalledWith(
+			expect.objectContaining({ path: ".github/ai-review.yml" }),
+		);
+	});
+
+	it("applies the config and names a key no schema defines", async () => {
+		const { octokit } = fakeOctokit(async () =>
+			file("version: 1\nreview:\n  minSeverty: P1\n"),
+		);
+		const r = await run(octokit);
+		expect(r.config).toEqual({ version: 1, review: {} });
+		expect(r.note).toBe(
+			".ai-review.yaml has keys no schema defines: review.minSeverty",
+		);
+	});
+
+	it("accepts an operator-only key with no note", async () => {
+		const { octokit } = fakeOctokit(async () =>
+			file("version: 1\nreview:\n  disabledSkills: [x]\n"),
+		);
+		const r = await run(octokit);
+		expect(r.config).toBeDefined();
+		expect(r.note).toBeUndefined();
+	});
+
+	it("loads this repository's own .ai-review.yaml with no note", async () => {
+		const text = readFileSync(
+			new URL("../../.ai-review.yaml", import.meta.url),
+			"utf8",
+		);
+		const { octokit } = fakeOctokit(async () => file(text));
+		const r = await run(octokit);
+		expect(r.note).toBeUndefined();
+		expect(r.config).toBeDefined();
+	});
+
+	it("still rejects a bad value in a known key", async () => {
+		const { octokit } = fakeOctokit(async () =>
+			file('version: 1\nreview:\n  minSeverity: "P9"\n'),
+		);
+		const r = await run(octokit);
+		expect(r.config).toBeUndefined();
+		expect(r.note).toContain("review/minSeverity");
+	});
+
+	it("accepts reviewers.<id>.enabled: true", async () => {
+		const { octokit } = fakeOctokit(async () =>
+			file("version: 1\nreviewers:\n  claude:\n    enabled: true\n"),
+		);
+		const r = await run(octokit);
+		expect(r.config?.reviewers?.claude?.enabled).toBe(true);
 	});
 
 	it("falls back to the branch name when the sha is not hex", async () => {
@@ -140,7 +217,7 @@ describe("fetchRepoConfig", () => {
 		const r = await run(octokit, kv);
 		expect(r.config).toEqual({ version: 1 });
 		expect(getContent).toHaveBeenCalledTimes(1);
-		expect(kv.store.has(`repo-config:o/r@${SHA}`)).toBe(true);
+		expect(kv.store.has(`repo-config:o/r@${SHA}:.ai-review.yaml`)).toBe(true);
 	});
 
 	it("a failing KV does not break the fetch", async () => {
@@ -170,8 +247,8 @@ describe("fetchRepoConfig", () => {
 	it("rejects a poisoned cache entry and reads fresh", async () => {
 		const kv = fakeKv();
 		kv.store.set(
-			`repo-config:o/r@${SHA}`,
-			JSON.stringify({ config: { version: 1, enabled: true } }),
+			`repo-config:o/r@${SHA}:.ai-review.yaml`,
+			JSON.stringify({ config: { version: 1, review: { minSeverity: "P9" } } }),
 		);
 		const { octokit, getContent } = fakeOctokit(async () =>
 			file("version: 1\n"),
@@ -183,7 +260,7 @@ describe("fetchRepoConfig", () => {
 
 	it("treats a non-object cached value as a miss", async () => {
 		const kv = fakeKv();
-		kv.store.set(`repo-config:o/r@${SHA}`, "[1,2]");
+		kv.store.set(`repo-config:o/r@${SHA}:.ai-review.yaml`, "[1,2]");
 		const { octokit, getContent } = fakeOctokit(async () =>
 			file("version: 1\n"),
 		);
@@ -194,7 +271,7 @@ describe("fetchRepoConfig", () => {
 	it("sanitizes and caps a cached note", async () => {
 		const kv = fakeKv();
 		kv.store.set(
-			`repo-config:o/r@${SHA}`,
+			`repo-config:o/r@${SHA}:.ai-review.yaml`,
 			JSON.stringify({ note: `<img src=x>\n@someone ${"y".repeat(300)}` }),
 		);
 		const { octokit } = fakeOctokit(async () => file("version: 1\n"));
@@ -203,12 +280,43 @@ describe("fetchRepoConfig", () => {
 		expect(r.note?.length).toBeLessThanOrEqual(200);
 	});
 
+	it("returns a cached config with its note sanitized", async () => {
+		const kv = fakeKv();
+		kv.store.set(
+			`repo-config:o/r@${SHA}:.ai-review.yaml`,
+			JSON.stringify({
+				config: { version: 1 },
+				note: `<img src=x>\n@someone ${"y".repeat(300)}`,
+			}),
+		);
+		const { octokit, getContent } = fakeOctokit(async () =>
+			file("version: 1\n"),
+		);
+		const r = await run(octokit, kv);
+		expect(r.config).toEqual({ version: 1 });
+		expect(r.note).not.toMatch(/[<>@\n]/);
+		expect(r.note?.length).toBeLessThanOrEqual(200);
+		expect(getContent).not.toHaveBeenCalled();
+	});
+
+	it("keeps the unknown-keys note across a cache round trip", async () => {
+		const kv = fakeKv();
+		const { octokit, getContent } = fakeOctokit(async () =>
+			file("version: 1\nmystery: 1\n"),
+		);
+		const first = await run(octokit, kv);
+		const second = await run(octokit, kv);
+		expect(first.note).toMatch(/no schema defines: mystery/);
+		expect(second).toEqual(first);
+		expect(getContent).toHaveBeenCalledTimes(1);
+	});
+
 	it("names an unknown key without echoing markup or mentions", async () => {
 		const { octokit } = fakeOctokit(async () =>
 			file('version: 1\n"<img src=x>": 1\n"@someone": 2\n'),
 		);
 		const r = await run(octokit);
-		expect(r.note).toMatch(/unrecognized_keys/);
+		expect(r.note).toMatch(/no schema defines/);
 		expect(r.note).not.toContain("<img");
 		expect(r.note).not.toContain("@someone");
 		expect(r.note).not.toMatch(/[<>@ ]\S*=/);
@@ -219,7 +327,7 @@ describe("fetchRepoConfig", () => {
 			file('version: 1\n"www.evil.com": 1\n'),
 		);
 		const rootNote = (await run(root.octokit)).note ?? "";
-		expect(rootNote).toMatch(/unrecognized_keys/);
+		expect(rootNote).toMatch(/no schema defines/);
 		expect(rootNote).not.toContain("www.");
 		const nested = fakeOctokit(async () =>
 			file('version: 1\nreview:\n  "www.evil.com": 1\n'),
