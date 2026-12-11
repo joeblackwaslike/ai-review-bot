@@ -5,3 +5,4 @@ allowBuilds:
   esbuild: true
 overrides:
   'eslint-plugin-sonarjs>typescript': 5.9.3
+  es-toolkit: 1.53.2
