@@ -71,7 +71,7 @@ Two rules keep that from hiding mistakes:
 
 `version: 1` stays. The existing fields (`reviewers`, `routing.sensitivePathPatterns`, `review.minSeverity`, `review.customPrompt`, `review.command`) keep their semantics. One is added, narrow-only:
 
-- `review.ignorePaths`: up to 50 globs, each 3 to 100 characters, in the syntax of `compileGlob` in `src/reviewer-tools/glob-match.ts`. Files that match are dropped from the files the reviewer sees and findings on them are discarded. The review body gets one fixed-text line with the count of ignored files, the same way `repoCoverageNotice` reports disabled skills. When every changed file matches, the PR is skipped the way an all-generated PR is today, and the same line says why.
+- `review.ignorePaths`: up to 50 globs, each 3 to 100 characters, in the syntax of `compileGlob` in `src/reviewer-tools/glob-match.ts`. Files that match are dropped from the files the reviewer sees and findings on them are discarded. The review body gets one fixed-text line with the count of ignored files, the same way `repoCoverageNotice` reports disabled skills. When every changed file matches, no review is posted (the same silent skip a disabled reviewer gets today) and the count line is logged. There is no all-generated skip in the code to copy, and posting a comment or check run for this case would need a new post path, so it is left out. A repo that requires the bot's check on such a PR sees the check stay pending.
 
 `routing.deepPaths` was in the first draft and is dropped. `routing.sensitivePathPatterns` already routes a PR that touches a matching path to the complex tier, per repo, and a deep tier by path was not asked for.
 
