@@ -26,13 +26,16 @@ async function embeddedFiles(): Promise<Record<string, string>> {
 		join(REPO, ".ai-review.yaml"),
 		...(await filesUnder(join(REPO, "skills"))),
 	];
-	const texts = await Promise.all(paths.map((p) => readFile(p, "utf8")));
-	return Object.fromEntries(
-		paths.map((p, i) => [
-			relative(REPO, p).split("\\").join("/"),
-			texts[i] ?? "",
-		]),
+	const entries = await Promise.all(
+		paths.map(
+			async (p) =>
+				[
+					relative(REPO, p).split("\\").join("/"),
+					await readFile(p, "utf8"),
+				] as const,
+		),
 	);
+	return Object.fromEntries(entries);
 }
 
 const embeddedSource = `const embedded = ${JSON.stringify(await embeddedFiles())};
