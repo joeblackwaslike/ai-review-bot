@@ -108,7 +108,7 @@ Interfaces:
   from the first judge caches nothing. A second-judge error after a successful first judge caches
   the first verdict as `single-family` (not tallied this run) so a later run can upgrade it. An
   error in an upgrade call keeps the cached verdict, counted as cached. A judge-construction failure
-  stops the run (`unavailable`), is reported once as "judge unavailable: <message>", counts no
+  stops the run (`unavailable`), is reported once as `judge unavailable: <message>`, counts no
   call (no model request was made) and is not retried per candidate. A patch longer than the
   evidence limit is marked `[patch truncated: N of M chars shown]` in the prompt, and a candidate
   whose line is past the shown part is deferred.

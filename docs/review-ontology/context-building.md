@@ -471,7 +471,7 @@ Where each tool can run on today's infrastructure.
 ### Hosted Vercel path
 
 The webhook path runs inside one Vercel function. Facts from
-[CLAUDE.md](../../CLAUDE.md) and `src/config.ts`:
+[CLAUDE.md](https://github.com/joeblackwaslike/ai-review-bot/blob/main/CLAUDE.md) and `src/config.ts`:
 
 - The route's `maxDuration` is 800 seconds on Vercel Pro. The agents get at most a 600-second
   wall-clock budget (`REVIEW_AGENT_BUDGET_SECONDS`), and on hosted paths they are also capped at 740 seconds from request start, so slow setup shortens the window.

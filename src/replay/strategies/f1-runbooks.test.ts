@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+	entriesHash,
 	entryHeadings,
 	loadEntries,
 	parseEntries,
@@ -34,6 +35,19 @@ describe("f1 runbooks", () => {
 		expect(entries.size).toBe(60);
 		expect(entries.has("REL-01")).toBe(true);
 		expect(entries.has("REL-00")).toBe(false);
+	});
+
+	it("skips the template and the docs index when loading and hashing entries", () => {
+		const dir = mkdtempSync(join(tmpdir(), "f1-index-"));
+		writeFileSync(join(dir, "relocation.md"), entry("REL-01", "Rename"));
+		const before = entriesHash(dir);
+		writeFileSync(join(dir, "_template.md"), "# Template\n");
+		writeFileSync(
+			join(dir, "index.md"),
+			"# Operations\n\n- [Relocation](relocation.md)\n",
+		);
+		expect([...loadEntries(dir).keys()]).toEqual(["REL-01"]);
+		expect(entriesHash(dir)).toBe(before);
 	});
 
 	it("keeps only the heading, What not to spend review on, Checklist and Red flags", () => {

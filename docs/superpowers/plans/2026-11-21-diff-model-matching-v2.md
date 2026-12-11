@@ -232,7 +232,7 @@ Seeds live under `src/replay/seeds/<OP-ID>/<variant>/` with `truth.json`. `src/r
 ### Task 14: Render, seeds, measurement, docs (PR C close)
 
 **Files:**
-- Modify: `src/diff-model/render.ts` and tests: `signature` and `receiver` divergences listed with code divergences and original text; copy lines "copied from <span> (source visible in this diff only)"; for `sourceNew`, "duplicate: both occurrences are new"; copies rank below relocations; the 12 operation and 6000 character limits hold.
+- Modify: `src/diff-model/render.ts` and tests: `signature` and `receiver` divergences listed with code divergences and original text; copy lines `copied from <span> (source visible in this diff only)`; for `sourceNew`, "duplicate: both occurrences are new"; copies rank below relocations; the 12 operation and 6000 character limits hold.
 - Create seeds: `REL-15/{original,v1}` (function to method with new name and receiver prefix), `COP-01/{original,v1}` (context copy, duplicate addition). Update detect count and truth.
 - Modify: spec follow-ups pointer, `CLAUDE.md`.
 

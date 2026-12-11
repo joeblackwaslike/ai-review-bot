@@ -5,6 +5,13 @@ export default defineConfig({
 	description:
 		"Parallel AI code reviews powered by Claude and Codex. Comment /ai-review on any pull request.",
 	base: "/ai-review-bot/",
+	markdown: {
+		config(md) {
+			const renderInlineCode = md.renderer.rules.code_inline;
+			md.renderer.rules.code_inline = (tokens, index, options, env, self) =>
+				(renderInlineCode?.(tokens, index, options, env, self) ?? "").replace(/^<code/, "<code v-pre");
+		},
+	},
 	themeConfig: {
 		nav: [
 			{ text: "Quick Start", link: "/quick-start" },
