@@ -2,7 +2,13 @@ import type { AppConfig } from "../config.js";
 import { lookupPrice, normalizeModelId, type PriceTable } from "../pricing.js";
 import { PR_FILE_LIST_CAP } from "../prompt.js";
 import type { ProviderName } from "../providers/names.js";
-import { ignoreMatcher, type RepoOverrides } from "../repo-config/merge.js";
+import {
+	ignoredNotice,
+	ignoreMatcher,
+	ignoreRejectedNotice,
+	type RepoOverrides,
+	repoRulesNotice,
+} from "../repo-config/merge.js";
 import {
 	buildValidLinesByPath,
 	type PullFile,
@@ -435,6 +441,11 @@ export function createPrepare(options: PrepareOptions) {
 					headSha: message.headSha,
 					reviewer: config.reviewer,
 					model: `${route.selection.provider}/${route.selection.model}`,
+					notices: [
+						ignoredNotice(listedFiles.length - files.length),
+						ignoreRejectedNotice(overrides?.ignorePathsRejected ?? 0),
+						repoRulesNotice(overrides?.reviewRules?.notes ?? []),
+					].filter((line): line is string => line !== null),
 				},
 			},
 		};

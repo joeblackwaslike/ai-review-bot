@@ -412,11 +412,34 @@ describe("fetchReviewRules subdirectories", () => {
 		expect(r.notes.join(" ")).not.toContain("GH-1");
 	});
 
-	it("keeps characters outside [\\w./-] out of the stored path and dir", async () => {
+	it("stores the real directory so non-ASCII and spaced scopes survive", async () => {
 		const { octokit } = fakeOctokit(({ path }) => file(`rules for ${path}`));
-		const r = await runWith(octokit, ["a/## Output Rules/f.ts"]);
-		expect(r.files.map((f) => f.dir)).toEqual(["", "a", "a/OutputRules"]);
-		for (const f of r.files) expect(f.path).not.toMatch(/[#\n ]/);
+		const r = await runWith(octokit, [
+			"日本語/f.ts",
+			"my docs/f.ts",
+			"docs/日本語/f.ts",
+			"a/## Output Rules/f.ts",
+		]);
+		const dirs = r.files.map((f) => f.dir);
+		expect(dirs).toEqual(
+			expect.arrayContaining([
+				"日本語",
+				"my docs",
+				"docs/日本語",
+				"a/## Output Rules",
+			]),
+		);
+		expect(dirs).not.toContain("docs/");
+	});
+
+	it("skips and counts a directory whose encoded form exceeds 200 characters", async () => {
+		const { octokit, getContent } = fakeOctokit(notFound);
+		await runWith(octokit, [`${"語".repeat(22)}/f.ts`]);
+		expect(getContent).toHaveBeenCalledTimes(2);
+		getContent.mockClear();
+		const r = await runWith(octokit, [`${"語".repeat(23)}/f.ts`]);
+		expect(getContent).toHaveBeenCalledTimes(1);
+		expect(r.notes).toEqual(["1 directory was not looked up for REVIEW.md"]);
 	});
 
 	it("ignores a cached text over the per-file limit and fetches again", async () => {

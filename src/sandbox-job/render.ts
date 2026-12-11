@@ -20,6 +20,8 @@ export interface TrustedInputs {
 	reviewer: ReviewerId;
 	model: string;
 	cost: number | undefined;
+	/** Fixed-text disclosure lines the host built from its own data, shown under the summary. */
+	notices?: readonly string[];
 	validLinesByPath: Map<string, Set<number>>;
 }
 
@@ -130,7 +132,7 @@ export function renderSandboxDecision(
 		`<!-- ai-review:cost=${trusted.cost === undefined ? COST_UNAVAILABLE : trusted.cost.toFixed(6)} -->`,
 	].join("\n");
 	const footer = `---\n*Model: ${model} · ${cost} · [ai-review-bot](https://github.com/joeblackwaslike/ai-review-bot)*`;
-	const head = [`### ${prefix}`, summary];
+	const head = [`### ${prefix}`, summary, ...(trusted.notices ?? [])];
 	const fixed = [...head, markers, footer].join("\n\n").length;
 	const body = [
 		...head,

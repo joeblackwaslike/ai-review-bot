@@ -219,8 +219,8 @@ async function loadFile(
 		if (outcome.kind !== "text" || !outcome.text.trim()) return {};
 		return {
 			file: {
-				path: safePath(path),
-				dir: safePath(dir),
+				path,
+				dir,
 				text: outcome.text,
 				truncated: false,
 			},
@@ -244,6 +244,7 @@ function rankDirs(changedPaths: readonly string[]): {
 	omitted: number;
 } {
 	const counts = new Map<string, number>();
+	const tooLong = new Set<string>();
 	for (const path of changedPaths.slice(0, MAX_PATHS)) {
 		if (path.startsWith("/") || hasControlChar(path)) continue;
 		const segments = path.split("/");
@@ -252,7 +253,10 @@ function rankDirs(changedPaths: readonly string[]): {
 		for (const segment of segments.slice(0, -1)) {
 			if (SKIP_DIRS.has(segment.toLowerCase())) break;
 			dir = dir ? `${dir}/${segment}` : segment;
-			if (dir.length > MAX_DIR_CHARS) break;
+			if (safePath(dir).length > MAX_DIR_CHARS) {
+				tooLong.add(dir);
+				break;
+			}
 			counts.set(dir, (counts.get(dir) ?? 0) + 1);
 		}
 	}
@@ -264,7 +268,10 @@ function rankDirs(changedPaths: readonly string[]): {
 		.slice(0, MAX_DIRS)
 		.map(([dir]) => dir)
 		.sort((a, b) => depth(a) - depth(b) || (a < b ? -1 : a > b ? 1 : 0));
-	return { kept, omitted: Math.max(0, busiest.length - MAX_DIRS) };
+	return {
+		kept,
+		omitted: Math.max(0, busiest.length - MAX_DIRS) + tooLong.size,
+	};
 }
 
 /** The directories whose `REVIEW.md` a PR's changed paths call for: ancestors of changed files, minus the skip list, at most 20 busiest, shallowest first. */

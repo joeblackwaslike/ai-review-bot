@@ -332,6 +332,37 @@ describe("sandbox admission", () => {
 		expect(result.run.trustedDiff.files).toEqual(["src/a.ts"]);
 	});
 
+	it("carries the disclosure lines into the trusted inputs, and none when there is nothing to say", async () => {
+		const overrides = {
+			reviewerDisabled: false,
+			disabledSkills: new Set(),
+			repoDisabledSkills: new Set(),
+			extraSensitivePatterns: [],
+			minSeverity: "P3",
+			ignoredKeys: [],
+			ignorePaths: ["gen/**"],
+			ignorePathsRejected: 2,
+			reviewRules: { files: [], notes: ["REVIEW.md could not be read"] },
+		};
+		const noisy = await prepareFor({
+			permission: writer,
+			files: [
+				{ filename: "src/a.ts", status: "modified", patch: PATCH },
+				{ filename: "gen/b.ts", status: "modified", patch: PATCH },
+			],
+			overrides,
+		}).prepare(message);
+		if (noisy.kind !== "ready") throw new Error(noisy.kind);
+		expect(noisy.run.trusted.notices).toEqual([
+			"Repository setting review.ignorePaths excluded 1 file from this review.",
+			"2 review.ignorePaths globs were too complex and ignored.",
+			"Repository rules: REVIEW.md could not be read.",
+		]);
+		const quiet = await prepareFor({ permission: writer }).prepare(message);
+		if (quiet.kind !== "ready") throw new Error(quiet.kind);
+		expect(quiet.run.trusted.notices ?? []).toEqual([]);
+	});
+
 	it("goes diff-only when every file matches review.ignorePaths", async () => {
 		const { prepare } = prepareFor({
 			permission: writer,
