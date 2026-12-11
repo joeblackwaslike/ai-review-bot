@@ -263,12 +263,14 @@ export function capTotalBytes(
 				.toString("utf8")
 				.replace(/\uFFFD+$/, "");
 			kept.push({ ...file, text, truncated: true });
-			notes.push(`${file.path} was cut at the ${limit} byte limit for rules`);
+			notes.push(
+				`${safePath(file.path)} was cut at the ${limit} byte limit for rules`,
+			);
 			remaining = 0;
 			continue;
 		}
 		notes.push(
-			`${file.path} was skipped: the ${limit} byte limit for rules was reached`,
+			`${safePath(file.path)} was skipped: the ${limit} byte limit for rules was reached`,
 		);
 	}
 	return { files: kept, notes };

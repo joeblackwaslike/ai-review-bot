@@ -385,3 +385,28 @@ describe("fetchReviewRules subdirectories", () => {
 		expect(r.notes.join(" ")).toContain("a/OutputRules/REVIEW.md");
 	});
 });
+
+describe("capTotalBytes notes", () => {
+	it("keeps path text outside [\\w./-] out of both notes", () => {
+		const bad = (path: string): RuleFile => ({
+			path,
+			dir: "a",
+			text: "x".repeat(10),
+			truncated: false,
+		});
+		const r = capTotalBytes(
+			[
+				bad("ok/REVIEW.md"),
+				bad("a/## Out\nput/REVIEW.md"),
+				bad("b/## Two\nx/REVIEW.md"),
+			],
+			15,
+		);
+		expect(r.notes).toHaveLength(2);
+		for (const note of r.notes) {
+			expect(note).not.toMatch(/#|\n/);
+		}
+		expect(r.notes[0]).toContain("a/Output/REVIEW.md");
+		expect(r.notes[1]).toContain("b/Twox/REVIEW.md");
+	});
+});

@@ -346,4 +346,28 @@ describe("ignorePaths", () => {
 			"Repository setting review.ignorePaths excluded 3 files from this review.",
 		);
 	});
+
+	it("caps brace expansion across the whole list and stays fast", () => {
+		const glob = "{a,b}{c,d}{e,f}{g,h}{i,j}{k,l}{m,n}{o,p}{q,r}*x*y*z*";
+		const matches = ignoreMatcher(Array.from({ length: 50 }, () => glob));
+		const paths = Array.from(
+			{ length: 3000 },
+			(_, i) => `src/dir${i}/file${i}.ts`,
+		);
+		const start = performance.now();
+		for (const path of paths) matches(path);
+		expect(performance.now() - start).toBeLessThan(500);
+	});
+
+	it("lets a glob past the list budget match nothing while earlier globs still work", () => {
+		const heavy = (i: number) =>
+			`{a,b}{c,d}{e,f}{g,h}{i,j}{k,l}{m,n}{o,p}.h${i}`;
+		const matches = ignoreMatcher([
+			"gen/**",
+			...Array.from({ length: 10 }, (_, i) => heavy(i)),
+		]);
+		expect(matches("gen/x.ts")).toBe(true);
+		expect(matches("acegikmo.h0")).toBe(true);
+		expect(matches("acegikmo.h9")).toBe(false);
+	});
 });
