@@ -499,15 +499,21 @@ export class SandboxBackend {
 	): Promise<{ record: SbxRecord; created: boolean }> {
 		await write({ ...record, state: "starting", updatedAt: now });
 		let started: { sessionId: string; created: boolean };
+		let base = record;
+		let removedFrom: string | null | undefined;
 		try {
-			await this.rotateStaleImage(sandbox, record, holdsLock);
+			({ record: base, removedFrom } = await this.rotateStaleImage(
+				sandbox,
+				record,
+				holdsLock,
+			));
 			started = await this.resumeAndClean(sandbox, input.repoId, holdsLock);
 		} catch (error) {
 			try {
 				await write(
 					error instanceof SandboxBusyError
-						? record
-						: { ...record, state: "stopped", updatedAt: now },
+						? base
+						: { ...base, state: "stopped", updatedAt: now },
 				);
 			} catch (writeError) {
 				if (error instanceof Error && error.cause === undefined)
@@ -515,31 +521,43 @@ export class SandboxBackend {
 			}
 			throw error;
 		}
+		if (removedFrom !== undefined && base.image !== undefined)
+			await this.emit({
+				type: "sandbox_image_rotated",
+				sandbox,
+				from: removedFrom,
+				to: base.image,
+			});
 		return {
 			created: started.created,
 			record: {
-				...record,
+				...base,
 				state: "running",
 				sessionId: started.sessionId,
 				sessionStartedAt: now,
 				updatedAt: now,
 				lastJobEnd: now,
-				...(this.deps.image === undefined ? {} : { image: this.deps.image }),
 			},
 		};
 	}
 
 	/** A persistent sandbox keeps the image it was created from, so one built from
 	 * an older `RUNNER_IMAGE` is deleted here and the resume that follows builds it
-	 * again. Callers hold the lock and have no live session, so no job is running. */
+	 * again. Only a sandbox whose session has ended is deleted: the record can lag
+	 * behind a session that still runs jobs, and `resumeAndClean` decides about
+	 * those. The returned record carries the image the sandbox will have, so a
+	 * failed admission does not leave a record that triggers another rebuild.
+	 * `removedFrom` is set only when a sandbox was deleted. */
 	private async rotateStaleImage(
 		sandbox: string,
 		record: SbxRecord,
 		holdsLock: () => Promise<boolean>,
-	) {
+	): Promise<{ record: SbxRecord; removedFrom?: string | null }> {
 		const { image, client } = this.deps;
-		if (image === undefined || record.image === image) return;
-		if ((await client.currentSession(sandbox)) === null) return;
+		if (image === undefined || record.image === image) return { record };
+		const current = await client.currentSession(sandbox);
+		if (current === null) return { record: { ...record, image } };
+		if (current.status !== "ended") return { record };
 		if (!(await holdsLock()))
 			throw new SandboxBusyError(sandbox, {
 				cause: new Error(
@@ -547,12 +565,10 @@ export class SandboxBackend {
 				),
 			});
 		await client.remove(sandbox);
-		await this.emit({
-			type: "sandbox_image_rotated",
-			sandbox,
-			from: record.image ?? null,
-			to: image,
-		});
+		return {
+			record: { ...record, image },
+			removedFrom: record.image ?? null,
+		};
 	}
 
 	/** Undoes a failed admission. The session is stopped and the sandbox record
@@ -778,7 +794,7 @@ export class SandboxBackend {
 			}
 		}
 
-		const before = record;
+		let before = record;
 		let created = false;
 		if (record.state === "running") record = { ...record, lastJobEnd: now };
 		else {
@@ -792,6 +808,8 @@ export class SandboxBackend {
 			);
 			record = started.record;
 			created = started.created;
+			if (record.image !== undefined)
+				before = { ...before, image: record.image };
 		}
 		const slot: SlotRecord = {
 			runId: input.runId,
