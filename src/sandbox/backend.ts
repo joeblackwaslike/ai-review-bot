@@ -203,6 +203,12 @@ export type SandboxEvent =
 			exitCode: number | null;
 			detail: string;
 	  }
+	| {
+			type: "sandbox_image_rotated";
+			sandbox: string;
+			from: string | null;
+			to: string;
+	  }
 	| { type: "sandbox_counter_reset_failed"; sandbox: string; errorName: string }
 	| { type: "sandbox_force_stopped"; sandbox: string; failures: number }
 	| { type: "sandbox_force_stop_cleanup_lost"; sandbox: string; detail: string }
@@ -494,6 +500,7 @@ export class SandboxBackend {
 		await write({ ...record, state: "starting", updatedAt: now });
 		let started: { sessionId: string; created: boolean };
 		try {
+			await this.rotateStaleImage(sandbox, record, holdsLock);
 			started = await this.resumeAndClean(sandbox, input.repoId, holdsLock);
 		} catch (error) {
 			try {
@@ -517,8 +524,35 @@ export class SandboxBackend {
 				sessionStartedAt: now,
 				updatedAt: now,
 				lastJobEnd: now,
+				...(this.deps.image === undefined ? {} : { image: this.deps.image }),
 			},
 		};
+	}
+
+	/** A persistent sandbox keeps the image it was created from, so one built from
+	 * an older `RUNNER_IMAGE` is deleted here and the resume that follows builds it
+	 * again. Callers hold the lock and have no live session, so no job is running. */
+	private async rotateStaleImage(
+		sandbox: string,
+		record: SbxRecord,
+		holdsLock: () => Promise<boolean>,
+	) {
+		const { image, client } = this.deps;
+		if (image === undefined || record.image === image) return;
+		if ((await client.currentSession(sandbox)) === null) return;
+		if (!(await holdsLock()))
+			throw new SandboxBusyError(sandbox, {
+				cause: new Error(
+					"the admission lock was lost before the image rotation",
+				),
+			});
+		await client.remove(sandbox);
+		await this.emit({
+			type: "sandbox_image_rotated",
+			sandbox,
+			from: record.image ?? null,
+			to: image,
+		});
 	}
 
 	/** Undoes a failed admission. The session is stopped and the sandbox record

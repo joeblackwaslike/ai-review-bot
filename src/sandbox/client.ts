@@ -122,6 +122,8 @@ export interface SandboxClient {
 	): Promise<SessionInfo>;
 	/** Reads the sandbox's current session without resuming it; null when the sandbox does not exist. */
 	currentSession(name: string): Promise<SessionInfo | null>;
+	/** Deletes the sandbox with its snapshots so the next `getOrCreate` builds it from `options.image`. A sandbox that does not exist counts as removed. */
+	remove(name: string): Promise<void>;
 	run(session: SessionRef, command: CommandSpec): Promise<CommandOutcome>;
 	writeFiles(
 		session: SessionRef,
@@ -368,6 +370,14 @@ export function createVercelSandboxClient(
 			} catch (error) {
 				if (isNotFound(error)) return null;
 				throw error;
+			}
+		},
+		async remove(name) {
+			try {
+				const sandbox = await Sandbox.get({ name, resume: false });
+				await sandbox.delete({ deleteOrphanSnapshots: true });
+			} catch (error) {
+				if (!isNotFound(error)) throw error;
 			}
 		},
 		async run(ref, command) {

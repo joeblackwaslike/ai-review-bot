@@ -33,6 +33,10 @@ export type LaunchMode = "normal" | "errorFile" | "silentFailure";
 
 export interface FakeSandboxClient extends SandboxClient {
 	sessionsCreated(name: string): number;
+	/** The image the sandbox was created from; undefined when it was created without one or does not exist. */
+	imageOf(name: string): string | undefined;
+	/** Every sandbox name `remove` was called with, in order. */
+	removals(): string[];
 	stopCalls(): string[];
 	/** Every `forkFrom` call, in order. */
 	forks(): { source: string; name: string }[];
@@ -101,6 +105,8 @@ const bytesOf = (content: string | Uint8Array) =>
 export function createFakeSandboxClient(): FakeSandboxClient {
 	const sandboxes = new Map<string, FakeSandbox>();
 	const stops: string[] = [];
+	const images = new Map<string, string>();
+	const removed: string[] = [];
 	const forks: { source: string; name: string }[] = [];
 	const log: CommandSpec[] = [];
 	const failures = new Map<string, { exitCode: number; stderr: string }>();
@@ -330,6 +336,7 @@ export function createFakeSandboxClient(): FakeSandboxClient {
 					nextPid: 100,
 				};
 				sandboxes.set(name, sandbox);
+				if (options.image !== undefined) images.set(name, options.image);
 				if (options.networkPolicy !== undefined) {
 					policies.set(name, options.networkPolicy);
 					creationPolicies.set(name, options.networkPolicy);
@@ -364,6 +371,14 @@ export function createFakeSandboxClient(): FakeSandboxClient {
 			return newSession(name, copy);
 		},
 		forks: () => [...forks],
+		async remove(name) {
+			removed.push(name);
+			sandboxes.delete(name);
+			images.delete(name);
+			policies.delete(name);
+			creationPolicies.delete(name);
+			pending.delete(name);
+		},
 		async currentSession(name) {
 			const sandbox = sandboxes.get(name);
 			const session = sandbox && current(sandbox);
@@ -435,6 +450,8 @@ export function createFakeSandboxClient(): FakeSandboxClient {
 			return listed;
 		},
 		sessionsCreated: (name) => sandboxes.get(name)?.sessions.length ?? 0,
+		imageOf: (name) => images.get(name),
+		removals: () => [...removed],
 		stopCalls: () => [...stops],
 		endSession(name) {
 			const sandbox = sandboxes.get(name);
