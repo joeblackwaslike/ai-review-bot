@@ -105,18 +105,21 @@ describe("runner image rotation", () => {
 
 	it("does not delete a sandbox whose session still runs when the record lags", async () => {
 		const { backend, client, kv, deps } = createHarness({ image: OLD });
-		await backend.acquireSlot(runInput("r1"));
+		const first = await backend.acquireSlot(runInput("r1"));
 		await kv.set(
 			sbxKey(NAME),
-			JSON.stringify({ ...(await recordOf(kv)), state: "starting" }),
+			JSON.stringify({ ...(await recordOf(kv)), state: "stopped" }),
 		);
 
-		await expect(
-			new SandboxBackend({ ...deps, image: NEW }).acquireSlot(runInput("r2")),
-		).rejects.toBeInstanceOf(SandboxBusyError);
+		const second = await new SandboxBackend({
+			...deps,
+			image: NEW,
+		}).acquireSlot(runInput("r2"));
 
+		expect(second.sessionId).toBe(first.sessionId);
 		expect(client.removals()).toEqual([]);
 		expect(client.imageOf(NAME)).toBe(OLD);
+		expect((await recordOf(kv)).image).toBe(OLD);
 	});
 
 	it("surfaces a failed removal, keeps the old record and rotates on the next try", async () => {

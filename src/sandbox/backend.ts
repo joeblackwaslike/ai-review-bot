@@ -500,13 +500,8 @@ export class SandboxBackend {
 		await write({ ...record, state: "starting", updatedAt: now });
 		let started: { sessionId: string; created: boolean };
 		let base = record;
-		let removedFrom: string | null | undefined;
 		try {
-			({ record: base, removedFrom } = await this.rotateStaleImage(
-				sandbox,
-				record,
-				holdsLock,
-			));
+			base = await this.rotateStaleImage(sandbox, record, holdsLock);
 			started = await this.resumeAndClean(sandbox, input.repoId, holdsLock);
 		} catch (error) {
 			try {
@@ -521,13 +516,6 @@ export class SandboxBackend {
 			}
 			throw error;
 		}
-		if (removedFrom !== undefined && base.image !== undefined)
-			await this.emit({
-				type: "sandbox_image_rotated",
-				sandbox,
-				from: removedFrom,
-				to: base.image,
-			});
 		return {
 			created: started.created,
 			record: {
@@ -546,18 +534,17 @@ export class SandboxBackend {
 	 * again. Only a sandbox whose session has ended is deleted: the record can lag
 	 * behind a session that still runs jobs, and `resumeAndClean` decides about
 	 * those. The returned record carries the image the sandbox will have, so a
-	 * failed admission does not leave a record that triggers another rebuild.
-	 * `removedFrom` is set only when a sandbox was deleted. */
+	 * failed admission does not leave a record that triggers another rebuild. */
 	private async rotateStaleImage(
 		sandbox: string,
 		record: SbxRecord,
 		holdsLock: () => Promise<boolean>,
-	): Promise<{ record: SbxRecord; removedFrom?: string | null }> {
+	): Promise<SbxRecord> {
 		const { image, client } = this.deps;
-		if (image === undefined || record.image === image) return { record };
+		if (image === undefined || record.image === image) return record;
 		const current = await client.currentSession(sandbox);
-		if (current === null) return { record: { ...record, image } };
-		if (current.status !== "ended") return { record };
+		if (current === null) return { ...record, image };
+		if (current.status !== "ended") return record;
 		if (!(await holdsLock()))
 			throw new SandboxBusyError(sandbox, {
 				cause: new Error(
@@ -565,10 +552,13 @@ export class SandboxBackend {
 				),
 			});
 		await client.remove(sandbox);
-		return {
-			record: { ...record, image },
-			removedFrom: record.image ?? null,
-		};
+		await this.emit({
+			type: "sandbox_image_rotated",
+			sandbox,
+			from: record.image ?? null,
+			to: image,
+		});
+		return { ...record, image };
 	}
 
 	/** Undoes a failed admission. The session is stopped and the sandbox record
