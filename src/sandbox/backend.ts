@@ -202,6 +202,12 @@ export type SandboxEvent =
 			exitCode: number | null;
 			detail: string;
 	  }
+	| {
+			type: "sandbox_image_rotated";
+			sandbox: string;
+			from: string | null;
+			to: string;
+	  }
 	| { type: "sandbox_counter_reset_failed"; sandbox: string; errorName: string }
 	| { type: "sandbox_force_stopped"; sandbox: string; failures: number }
 	| { type: "sandbox_force_stop_cleanup_lost"; sandbox: string; detail: string }
@@ -492,14 +498,16 @@ export class SandboxBackend {
 	): Promise<{ record: SbxRecord; created: boolean }> {
 		await write({ ...record, state: "starting", updatedAt: now });
 		let started: { sessionId: string; created: boolean };
+		let base = record;
 		try {
+			base = await this.rotateStaleImage(sandbox, record, holdsLock);
 			started = await this.resumeAndClean(sandbox, input.repoId, holdsLock);
 		} catch (error) {
 			try {
 				await write(
 					error instanceof SandboxBusyError
-						? record
-						: { ...record, state: "stopped", updatedAt: now },
+						? base
+						: { ...base, state: "stopped", updatedAt: now },
 				);
 			} catch (writeError) {
 				if (error instanceof Error && error.cause === undefined)
@@ -510,7 +518,7 @@ export class SandboxBackend {
 		return {
 			created: started.created,
 			record: {
-				...record,
+				...base,
 				state: "running",
 				sessionId: started.sessionId,
 				sessionStartedAt: now,
@@ -518,6 +526,38 @@ export class SandboxBackend {
 				lastJobEnd: now,
 			},
 		};
+	}
+
+	/** A persistent sandbox keeps the image it was created from, so one built from
+	 * an older `RUNNER_IMAGE` is deleted here and the resume that follows builds it
+	 * again. Only a sandbox whose session has ended is deleted: the record can lag
+	 * behind a session that still runs jobs, and `resumeAndClean` decides about
+	 * those. The returned record carries the image the sandbox will have, so a
+	 * failed admission does not leave a record that triggers another rebuild. */
+	private async rotateStaleImage(
+		sandbox: string,
+		record: SbxRecord,
+		holdsLock: () => Promise<boolean>,
+	): Promise<SbxRecord> {
+		const { image, client } = this.deps;
+		if (image === undefined || record.image === image) return record;
+		const current = await client.currentSession(sandbox);
+		if (current === null) return { ...record, image };
+		if (current.status !== "ended") return record;
+		if (!(await holdsLock()))
+			throw new SandboxBusyError(sandbox, {
+				cause: new Error(
+					"the admission lock was lost before the image rotation",
+				),
+			});
+		await client.remove(sandbox);
+		await this.emit({
+			type: "sandbox_image_rotated",
+			sandbox,
+			from: record.image ?? null,
+			to: image,
+		});
+		return { ...record, image };
 	}
 
 	/** Undoes a failed admission. The session is stopped and the sandbox record
@@ -743,7 +783,7 @@ export class SandboxBackend {
 			}
 		}
 
-		const before = record;
+		let before = record;
 		let created = false;
 		if (record.state === "running") record = { ...record, lastJobEnd: now };
 		else {
@@ -757,6 +797,8 @@ export class SandboxBackend {
 			);
 			record = started.record;
 			created = started.created;
+			if (record.image !== undefined)
+				before = { ...before, image: record.image };
 		}
 		const slot: SlotRecord = {
 			runId: input.runId,

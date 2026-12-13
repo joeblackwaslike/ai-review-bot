@@ -624,3 +624,31 @@ describe("readFile", () => {
 		expect(await client.readFile(REF, "/f", 10)).toBeNull();
 	});
 });
+
+describe("remove", () => {
+	it("deletes the sandbox with its orphan snapshots", async () => {
+		const del = vi.fn().mockResolvedValue(undefined);
+		sdk.get.mockResolvedValue({ name: "rb-1", delete: del });
+
+		await createVercelSandboxClient().remove("rb-1");
+
+		expect(sdk.get).toHaveBeenCalledWith({ name: "rb-1", resume: false });
+		expect(del).toHaveBeenCalledWith({ deleteOrphanSnapshots: true });
+	});
+
+	it("counts a sandbox that is already gone as removed", async () => {
+		sdk.get.mockRejectedValue(new APIError({ status: 404 } as never));
+
+		await expect(
+			createVercelSandboxClient().remove("rb-1"),
+		).resolves.toBeUndefined();
+	});
+
+	it("surfaces other errors", async () => {
+		sdk.get.mockRejectedValue(new Error("boom"));
+
+		await expect(createVercelSandboxClient().remove("rb-1")).rejects.toThrow(
+			"boom",
+		);
+	});
+});

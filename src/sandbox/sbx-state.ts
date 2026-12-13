@@ -82,6 +82,7 @@ const sbxSchema = z
 		tokenMintedAt: z.number().optional(),
 		lastJobEnd: z.number().optional(),
 		lastMaintenance: z.number().optional(),
+		image: z.string().min(1).max(500).optional(),
 	})
 	.refine(
 		(record) =>
